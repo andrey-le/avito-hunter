@@ -175,7 +175,72 @@ python public_search_probe.py "<URL>"
 
 Пример запуска `--search-id 1`: 40 карточек, 0 новых объявлений, 40 уже существующих, 40 новых связей, 0 изменений цены/статусов, 1 зафиксированная XHR-ошибка 429 (без повторов).
 
+### Единый запуск (Web UI + Scheduler)
+
+Основная команда:
+
+```powershell
+python app.py
+```
+
+Она запускает полноценный Avito Hunter в одном долгоживущем Python-процессе:
+
+- FastAPI/uvicorn работают в основном потоке;
+- Scheduler работает в отдельном управляемом потоке;
+- Playwright-сборщик остаётся отдельным дочерним процессом;
+- один Scheduler обрабатывает и плановые, и ручные задания;
+- `SchedulerLock` удерживается всё время жизни приложения;
+- при Ctrl+C текущий сбор завершается в рамках `--timeout-seconds`
+  (по умолчанию 180 с), затем поток останавливается, `scheduler_state`
+  обновляется, stop-файл удаляется, lock освобождается;
+- если lock уже занят другим экземпляром, `app.py` завершается с кодом 2.
+
+Опции:
+
+| Аргумент | По умолчанию | Назначение |
+|---|---|---|
+| `--db` | `avito_hunter.db` | Путь к SQLite |
+| `--host` | `127.0.0.1` | Адрес Web UI |
+| `--port` | `8000` | Порт Web UI |
+| `--delay-seconds` | `15` | Пауза между сборами |
+| `--poll-seconds` | `30` | Пауза при пустой очереди |
+| `--timeout-seconds` | `180` | Таймаут одного сбора |
+| `--log-file` | `scheduler.log` | Лог планировщика |
+| `--stop-file` | `scheduler.stop` | Файл запроса остановки |
+| `--no-scheduler` | выключено | Запустить только Web UI |
+
+Только Web UI:
+
+```powershell
+python app.py --no-scheduler
+```
+
+Старые команды сохранены:
+
+```powershell
+python web_app.py          # только Web UI
+python scheduler.py        # отдельный планировщик
+python scheduler.py --once
+python scheduler.py --status
+python scheduler.py --dry-run
+```
+
+В integrated-режиме:
+
+- `POST /api/searches/{id}/run` ставит задание в `search_queries.next_run_at`
+  и вызывает `manager.wake()`, а не запускает `scheduler.py --once`;
+- `POST /api/scheduler/start` и `POST /api/scheduler/stop` управляют встроенным
+  `SchedulerManager`;
+- `maintenance.py` использует `manager.run_guard` вместо повторного захвата
+  `SchedulerLock`;
+- `init_db()` выполняется один раз при старте приложения, а не на каждом
+  HTTP-запросе.
+
 ### Планировщик
+
+Этот раздел описывает standalone-режим. В integrated-режиме (`python app.py`)
+тот же `Scheduler` работает в отдельном потоке под управлением
+`SchedulerManager`; CLI-команды ниже сохранены для диагностики.
 
 Запуск:
 
@@ -216,6 +281,11 @@ Ctrl+C:
 - текущий сбор дожидается завершения (до 30 секунд, затем процесс сборщика завершается);
 - блокировка освобождается.
 
+В integrated-режиме `SchedulerManager.stop()` ждёт текущий сбор до
+`--timeout-seconds` (по умолчанию 180 с), затем завершает дерево процессов
+сборщика (`taskkill /T /F` на Windows, process group на POSIX), повторно
+дожидается потока и только после этого освобождает lock.
+
 Устойчивость:
 
 - `scheduler.stop` удаляется при старте нового планировщика, поэтому старый stop-файл после аварии не блокирует запуск;
@@ -244,7 +314,9 @@ python web_app.py
 http://127.0.0.1:8000
 ```
 
-Сервер слушает только `127.0.0.1`; наружу не открывается. Планировщик запускается отдельно:
+Сервер слушает только `127.0.0.1`; наружу не открывается. Для единого режима
+используйте `python app.py`; `python web_app.py` остаётся режимом «только Web UI».
+Отдельный планировщик для диагностики:
 
 ```powershell
 python scheduler.py
@@ -418,7 +490,9 @@ source.backup(destination)
 
 - `avito_hunter_20261202_121453.db` — перед этапом Telegram-уведомлений;
 - `avito_hunter_20261202_150717.db` — перед этапом обслуживания базы,
-  исправления ссылок и вёрстки страницы «Поиски».
+  исправления ссылок и вёрстки страницы «Поиски»;
+- `avito_hunter_20261202_161000.db` — перед этапом объединения Web UI и
+  Scheduler.
 
 Очистка базы автоматически создаёт ещё одну копию в `backups/` перед
 удалением данных. Резервная копия проверяется через
@@ -453,9 +527,12 @@ python tests\test_telegram.py
 python tests\test_maintenance.py
 python tests\test_dashboard_ui.py
 python tests\test_searches_ui.py
+python tests\test_scheduler_ui.py
+python tests\test_scheduler_manager.py
+python tests\test_app_lifecycle.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 80/80 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Тесты используют отдельные временные БД, mock HTTP и подмену процессов; реальные запросы к Avito и Telegram не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 80/80 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito и Telegram не выполняются.
 
 Фикстуры:
 
@@ -812,17 +889,19 @@ Avito отдаёт дату как относительный текст в `[da
 - Не реализованы команды Telegram-бота, управление через Telegram, групповые сводки и изображения объявлений.
 - Планировщик не делает автоматических повторов после ошибки и не запускает поиски параллельно.
 - Нет Docker, облачного сервера и удалённого доступа к Web UI.
+- `python app.py` запускает uvicorn с одним worker; несколько workers не
+  допускаются, чтобы не запускать несколько Scheduler.
 - Очистка базы доступна только через Web UI и требует явного подтверждения;
   CLI-команды и автоматической очистки нет.
 - Очистка блокируется, пока работает планировщик или сборщик; файл блокировки
   работающего процесса не удаляется.
 - После аварийного завершения планировщика состояние может отображаться как `unknown`; это явный статус, а не выдуманное «работает».
-- Остановка планировщика ждёт текущий сбор до 30 секунд, затем завершает процесс сборщика.
+- Остановка standalone-планировщика ждёт текущий сбор до 30 секунд, затем завершает процесс сборщика. В integrated-режиме `SchedulerManager.stop()` ждёт до `--timeout-seconds` (по умолчанию 180 с), затем завершает дерево процессов сборщика.
 
 ## Проверка
 
 ```powershell
-python -m py_compile public_search_probe.py avito_db.py maintenance.py scheduler.py web_app.py
+python -m py_compile public_search_probe.py avito_db.py maintenance.py scheduler.py scheduler_manager.py web_app.py app.py
 python tests\test_db.py
 python tests\test_search_db.py
 python tests\test_scheduler.py
@@ -832,18 +911,22 @@ python tests\test_telegram.py
 python tests\test_maintenance.py
 python tests\test_dashboard_ui.py
 python tests\test_searches_ui.py
+python tests\test_scheduler_ui.py
+python tests\test_scheduler_manager.py
+python tests\test_app_lifecycle.py
 python public_search_probe.py --search-id 1
 python avito_db.py --db avito_hunter.db search-list
 python avito_db.py --db avito_hunter.db report
 python scheduler.py --status
 python scheduler.py --dry-run
-python web_app.py
+python app.py --help
+python app.py
 ```
 
-`python web_app.py` запускает локальный сервер на `http://127.0.0.1:8000` и работает до Ctrl+C.
+`python app.py` запускает Web UI и встроенный Scheduler на `http://127.0.0.1:8000` и работает до Ctrl+C. `python web_app.py` остаётся режимом «только Web UI».
 
 Ожидаемый результат на текущем уфимском URL: 1 страница, 40 карточек, 40 уникальных объявлений, 6 primary-дат, 7 кандидатов даты, `title_count=40` из `<title>`, `page-title/count=1` отдельно, `scope=regional`, остановка `no_next_page`. Точные числа зависят от момента запуска и сохраняются в `results/report.json`.
 
-Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 68/68 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 34/34 passed.
+Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 69/69 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 35/35 passed; обслуживание базы A–I: 80/80 passed; ссылки на главной A–C: 19/19 passed; страница поисков A–D: 44/44 passed; SchedulerManager A–K: 38/38 passed; integrated lifecycle A–M: 45/45 passed; планировщик UI A–C: 12/12 passed.
 
 `--max-pages` больше 1 будет ограничен единицей. Если 429 приходит на основной документ, сбор останавливается; XHR 429 фиксируется без повторов. Повторяйте запуск после паузы, а не учащайте запросы.

@@ -145,12 +145,70 @@ def configure_logging(log_path: Path) -> logging.Logger:
     return logger
 
 
-def run_collector(
+def _popen_kwargs() -> dict[str, Any]:
+    """Start the collector in its own process group/session.
+
+    This lets the parent terminate the whole collector tree (including
+    Chromium) instead of only the Python wrapper.
+    """
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def terminate_process_tree(process: subprocess.Popen) -> None:
+    """Best-effort termination of the collector and its browser children."""
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            pass
+        try:
+            process.kill()
+        except Exception:
+            pass
+        return
+
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+    except Exception:
+        try:
+            process.terminate()
+        except Exception:
+            pass
+    try:
+        process.wait(timeout=5)
+        return
+    except Exception:
+        pass
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            process.kill()
+        except Exception:
+            pass
+
+
+def _run_collector_impl(
     search_id: int,
     db_path: Path,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+    on_process: Callable[[subprocess.Popen | None], None] | None = None,
 ) -> CollectorResult:
-    """Run the existing collector as a subprocess and read its scan_history row."""
+    """Run the collector subprocess and read its scan_history row.
+
+    ``on_process`` is used by :class:`CollectorRunner` to keep a handle for
+    shutdown.  ``run_collector`` keeps the original public signature.
+    """
     conn = avito_db.connect(db_path)
     try:
         before_id = int(
@@ -174,29 +232,36 @@ def run_collector(
             cwd=str(PROJECT_ROOT),
             stdout=collector_log,
             stderr=subprocess.STDOUT,
+            **_popen_kwargs(),
         )
+        if on_process is not None:
+            on_process(process)
         try:
-            returncode = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            return CollectorResult(
-                returncode=-1,
-                scan_row=None,
-                error=f"collector timeout after {timeout_seconds}s",
-            )
-        except KeyboardInterrupt:
-            # Let the current collection finish before the scheduler exits.
             try:
-                returncode = process.wait(timeout=30)
+                returncode = process.wait(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
-                process.kill()
+                terminate_process_tree(process)
                 process.wait()
                 return CollectorResult(
-                    returncode=-2,
+                    returncode=-1,
                     scan_row=None,
-                    error="collector interrupted and killed",
+                    error=f"collector timeout after {timeout_seconds}s",
                 )
+            except KeyboardInterrupt:
+                # Let the current collection finish before the scheduler exits.
+                try:
+                    returncode = process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    terminate_process_tree(process)
+                    process.wait()
+                    return CollectorResult(
+                        returncode=-2,
+                        scan_row=None,
+                        error="collector interrupted and killed",
+                    )
+        finally:
+            if on_process is not None:
+                on_process(None)
 
     conn = avito_db.connect(db_path)
     try:
@@ -217,6 +282,196 @@ def run_collector(
     return CollectorResult(returncode=returncode, scan_row=scan_row, error=None)
 
 
+def run_collector(
+    search_id: int,
+    db_path: Path,
+    timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+) -> CollectorResult:
+    """Run the existing collector as a subprocess and read its scan_history row."""
+    return _run_collector_impl(
+        search_id, db_path, timeout_seconds=timeout_seconds
+    )
+
+
+class _WindowsJob:
+    """Best-effort Windows Job Object for the collector process tree.
+
+    If the process cannot be assigned to the job (for example because the
+    parent already runs inside a job), the caller falls back to
+    ``taskkill /T /F``.
+    """
+
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+    def __init__(self):
+        self._handle = None
+        self._kernel32 = None
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class LARGE_INTEGER(ctypes.Structure):
+                _fields_ = [("QuadPart", ctypes.c_longlong)]
+
+            class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", LARGE_INTEGER),
+                    ("PerJobUserTimeLimit", LARGE_INTEGER),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_ulonglong),
+                    ("WriteOperationCount", ctypes.c_ulonglong),
+                    ("OtherOperationCount", ctypes.c_ulonglong),
+                    ("ReadTransferCount", ctypes.c_ulonglong),
+                    ("WriteTransferCount", ctypes.c_ulonglong),
+                    ("OtherTransferCount", ctypes.c_ulonglong),
+                ]
+
+            class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            kernel32.CreateJobObjectW.argtypes = [
+                ctypes.c_void_p,
+                wintypes.LPCWSTR,
+            ]
+            kernel32.SetInformationJobObject.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            ]
+            kernel32.AssignProcessToJobObject.argtypes = [
+                wintypes.HANDLE,
+                wintypes.HANDLE,
+            ]
+            kernel32.TerminateJobObject.argtypes = [
+                wintypes.HANDLE,
+                wintypes.UINT,
+            ]
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+            handle = kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return
+            info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = (
+                self.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            )
+            if not kernel32.SetInformationJobObject(
+                handle,
+                self.JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            ):
+                kernel32.CloseHandle(handle)
+                return
+            self._handle = handle
+            self._kernel32 = kernel32
+        except Exception:
+            self._handle = None
+            self._kernel32 = None
+
+    def assign(self, process: subprocess.Popen) -> bool:
+        if not self._handle or self._kernel32 is None:
+            return False
+        try:
+            return bool(
+                self._kernel32.AssignProcessToJobObject(
+                    self._handle, int(process._handle)
+                )
+            )
+        except Exception:
+            return False
+
+    def terminate(self) -> None:
+        if not self._handle or self._kernel32 is None:
+            return
+        try:
+            self._kernel32.TerminateJobObject(self._handle, 1)
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if not self._handle or self._kernel32 is None:
+            return
+        try:
+            self._kernel32.CloseHandle(self._handle)
+        except Exception:
+            pass
+        self._handle = None
+        self._kernel32 = None
+
+
+class CollectorRunner:
+    """Managed collector subprocess used by the integrated application."""
+
+    def __init__(self, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS):
+        self.timeout_seconds = timeout_seconds
+        self._process: subprocess.Popen | None = None
+        self._job: _WindowsJob | None = None
+        self._lock = threading.Lock()
+
+    def __call__(self, search_id: int, db_path: Path) -> CollectorResult:
+        job = _WindowsJob() if os.name == "nt" else None
+        with self._lock:
+            self._job = job
+        try:
+            return _run_collector_impl(
+                search_id,
+                db_path,
+                timeout_seconds=self.timeout_seconds,
+                on_process=self._set_process,
+            )
+        finally:
+            with self._lock:
+                job = self._job
+                self._job = None
+            if job is not None:
+                job.close()
+
+    def _set_process(self, process: subprocess.Popen | None) -> None:
+        with self._lock:
+            self._process = process
+            job = self._job
+        if process is not None and job is not None:
+            job.assign(process)
+
+    def terminate(self) -> None:
+        with self._lock:
+            process = self._process
+            job = self._job
+        if job is not None:
+            job.terminate()
+        if process is not None:
+            terminate_process_tree(process)
+
+    def is_running(self) -> bool:
+        with self._lock:
+            process = self._process
+        return process is not None and process.poll() is None
+
+
 class Scheduler:
     def __init__(
         self,
@@ -227,6 +482,8 @@ class Scheduler:
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         logger: logging.Logger | None = None,
         stop_file: str | Path | None = None,
+        wake_event: threading.Event | None = None,
+        run_guard: threading.Lock | None = None,
     ):
         self.db_path = Path(db_path).resolve()
         self.runner = runner or (
@@ -238,9 +495,24 @@ class Scheduler:
         self.poll_seconds = max(1, int(poll_seconds))
         self.logger = logger or logging.getLogger("avito_scheduler")
         self.stop_event = threading.Event()
+        self.wake_event = wake_event or threading.Event()
+        self.run_guard = run_guard or threading.Lock()
+        self.is_collecting = threading.Event()
+        self.current_search_id: int | None = None
         self.stop_file = (
             Path(stop_file).resolve() if stop_file else DEFAULT_STOP_FILE
         )
+
+    def _wait(self, seconds: float) -> None:
+        """Wait for a delay or until a manual run/stop wakes the scheduler."""
+        deadline = time.monotonic() + max(0.0, float(seconds))
+        while not self.stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self.wake_event.wait(min(remaining, 0.5)):
+                break
+        self.wake_event.clear()
 
     def _connect(self):
         conn = avito_db.connect(self.db_path)
@@ -267,6 +539,33 @@ class Scheduler:
         return not search["next_run_at"] or search["next_run_at"] <= now
 
     def _run_one(self, conn: Any, search: Any) -> RunResult:
+        search_id = int(search["id"])
+        name = search["name"]
+        with self.run_guard:
+            if self.stop_event.is_set():
+                now = utcnow()
+                return RunResult(
+                    search_id=search_id,
+                    name=name,
+                    status="stopped",
+                    returncode=0,
+                    cards_found=0,
+                    new_listings=0,
+                    error=None,
+                    started_at=now,
+                    finished_at=now,
+                    duration_seconds=0.0,
+                    next_run_at=search["next_run_at"],
+                )
+            self.is_collecting.set()
+            self.current_search_id = search_id
+            try:
+                return self._run_one_inner(conn, search)
+            finally:
+                self.is_collecting.clear()
+                self.current_search_id = None
+
+    def _run_one_inner(self, conn: Any, search: Any) -> RunResult:
         search_id = int(search["id"])
         name = search["name"]
         started_at = utcnow()
@@ -491,7 +790,7 @@ class Scheduler:
                     except sqlite3.OperationalError:
                         more = []
                     if more:
-                        self.stop_event.wait(self.delay_seconds)
+                        self._wait(self.delay_seconds)
         finally:
             conn.close()
         return results
@@ -509,7 +808,7 @@ class Scheduler:
                     due = self.due_searches(conn)
                 except sqlite3.OperationalError as exc:
                     self.logger.error("sqlite busy while reading queue: %s", exc)
-                    self.stop_event.wait(self.poll_seconds)
+                    self._wait(self.poll_seconds)
                     continue
                 if not due:
                     try:
@@ -521,7 +820,7 @@ class Scheduler:
                     self.logger.info(
                         "no due searches; sleeping %ss", self.poll_seconds
                     )
-                    self.stop_event.wait(self.poll_seconds)
+                    self._wait(self.poll_seconds)
                     continue
                 search = due[0]
                 current = avito_db.get_search(conn, int(search["id"]))
@@ -532,7 +831,7 @@ class Scheduler:
                     self.stop_event.set()
                     break
                 if self.delay_seconds:
-                    self.stop_event.wait(self.delay_seconds)
+                    self._wait(self.delay_seconds)
         finally:
             conn.close()
 

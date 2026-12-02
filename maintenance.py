@@ -146,6 +146,7 @@ def get_status(
     db_path: str | Path,
     backups_dir: str | Path | None = None,
     lock_path: str | Path | None = None,
+    scheduler_status: Any | None = None,
 ) -> dict[str, Any]:
     """Return counts and whether a cleanup is currently allowed."""
     db_path = Path(db_path).resolve()
@@ -158,15 +159,24 @@ def get_status(
 
     counts = {table: _count(conn, table) for table in ACCUMULATED_TABLES}
     preserved = {table: _count(conn, table) for table in PRESERVED_TABLES}
-    scheduler_running = scheduler_module.is_locked(lock_path)
     active_scan = _running_scans(conn)
 
-    if scheduler_running:
-        reason = "Планировщик работает. Остановите его перед очисткой."
-    elif active_scan:
-        reason = "Выполняется сбор объявлений. Дождитесь завершения."
+    if scheduler_status is not None:
+        scheduler_running = bool(scheduler_status.is_running)
+        collecting = bool(scheduler_status.is_collecting)
+        if collecting or active_scan:
+            reason = "Выполняется сбор объявлений. Дождитесь завершения."
+        else:
+            reason = None
     else:
-        reason = None
+        scheduler_running = scheduler_module.is_locked(lock_path)
+        collecting = False
+        if scheduler_running:
+            reason = "Планировщик работает. Остановите его перед очисткой."
+        elif active_scan:
+            reason = "Выполняется сбор объявлений. Дождитесь завершения."
+        else:
+            reason = None
 
     last_backup = None
     if backups_dir.exists():
@@ -184,6 +194,7 @@ def get_status(
         "total_accumulated": sum(counts.values()),
         "scheduler_running": scheduler_running,
         "active_scan": active_scan,
+        "collecting": collecting,
         "can_cleanup": reason is None,
         "reason": reason,
         "backups_dir": str(backups_dir),
@@ -191,31 +202,11 @@ def get_status(
     }
 
 
-def cleanup_database(
-    db_path: str | Path,
-    backups_dir: str | Path | None = None,
-    lock_path: str | Path | None = None,
+def _cleanup_locked(
+    db_path: Path,
+    backups_dir: Path,
 ) -> dict[str, Any]:
-    """Back up and clear accumulated data in one transaction.
-
-    Raises :class:`MaintenanceError` when the scheduler is running, a collector
-    is active, the backup fails, or the transaction/integrity check fails.
-    """
-    db_path = Path(db_path).resolve()
-    backups_dir = Path(
-        backups_dir if backups_dir is not None else db_path.parent / "backups"
-    ).resolve()
-    lock_path = Path(
-        lock_path if lock_path is not None else db_path.with_suffix(".lock")
-    ).resolve()
-
-    lock = SchedulerLock(lock_path)
-    if not lock.acquire():
-        raise MaintenanceError(
-            "Планировщик уже запущен. Остановите его и повторите очистку.",
-            code="scheduler_running",
-        )
-
+    """Run the backup/cleanup transaction. The caller owns the lock/guard."""
     conn: sqlite3.Connection | None = None
     try:
         try:
@@ -301,4 +292,60 @@ def cleanup_database(
     finally:
         if conn is not None:
             conn.close()
+
+
+def cleanup_database(
+    db_path: str | Path,
+    backups_dir: str | Path | None = None,
+    lock_path: str | Path | None = None,
+    guard: Any | None = None,
+    scheduler_status: Any | None = None,
+) -> dict[str, Any]:
+    """Back up and clear accumulated data in one transaction.
+
+    In integrated mode the application already holds ``SchedulerLock``; the
+    caller passes ``guard=manager.run_guard`` and ``scheduler_status=manager``.
+    In standalone mode the function acquires the file lock itself.
+    """
+    db_path = Path(db_path).resolve()
+    backups_dir = Path(
+        backups_dir if backups_dir is not None else db_path.parent / "backups"
+    ).resolve()
+    lock_path = Path(
+        lock_path if lock_path is not None else db_path.with_suffix(".lock")
+    ).resolve()
+
+    if guard is not None:
+        if scheduler_status is not None and scheduler_status.is_collecting:
+            raise MaintenanceError(
+                "Выполняется сбор объявлений. Дождитесь завершения и "
+                "повторите очистку.",
+                code="active_scan",
+            )
+        if not guard.acquire(blocking=False):
+            raise MaintenanceError(
+                "Выполняется сбор объявлений. Дождитесь завершения и "
+                "повторите очистку.",
+                code="active_scan",
+            )
+        try:
+            if scheduler_status is not None and scheduler_status.is_collecting:
+                raise MaintenanceError(
+                    "Выполняется сбор объявлений. Дождитесь завершения и "
+                    "повторите очистку.",
+                    code="active_scan",
+                )
+            return _cleanup_locked(db_path, backups_dir)
+        finally:
+            guard.release()
+
+    lock = SchedulerLock(lock_path)
+    if not lock.acquire():
+        raise MaintenanceError(
+            "Планировщик уже запущен. Остановите его и повторите очистку.",
+            code="scheduler_running",
+        )
+    try:
+        return _cleanup_locked(db_path, backups_dir)
+    finally:
         lock.release()

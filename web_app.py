@@ -7,10 +7,12 @@ the existing scheduler process, which keeps a single sequential collector.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 import avito_db
 import maintenance
 import scheduler as scheduler_module
+import scheduler_manager as scheduler_manager_module
 import telegram_notifier
 
 ROOT = Path(__file__).resolve().parent
@@ -115,20 +118,92 @@ def stop_scheduler_process(db_path: Path) -> bool:
     return True
 
 
-def create_app(db_path: str | Path | None = None) -> FastAPI:
+def create_app(
+    db_path: str | Path | None = None,
+    start_scheduler: bool = False,
+    scheduler_manager: scheduler_manager_module.SchedulerManager | None = None,
+    logger: logging.Logger | None = None,
+    delay_seconds: int = scheduler_module.DEFAULT_DELAY_SECONDS,
+    poll_seconds: int = scheduler_module.DEFAULT_POLL_SECONDS,
+    timeout_seconds: int = scheduler_module.DEFAULT_TIMEOUT_SECONDS,
+    stop_file: str | Path | None = None,
+    log_path: str | Path | None = None,
+) -> FastAPI:
     resolved_db = Path(db_path or DEFAULT_DB_PATH).resolve()
-    app = FastAPI(title="Avito Hunter", docs_url=None, redoc_url=None)
+    manager = scheduler_manager
+    if manager is None and start_scheduler:
+        manager = scheduler_manager_module.SchedulerManager(
+            db_path=resolved_db,
+            delay_seconds=delay_seconds,
+            poll_seconds=poll_seconds,
+            timeout_seconds=timeout_seconds,
+            logger=logger,
+            stop_file=stop_file if stop_file is not None else STOP_FILE,
+            log_path=log_path,
+        )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        conn = avito_db.connect(resolved_db)
+        try:
+            avito_db.init_db(conn)
+        finally:
+            conn.close()
+        app.state.db_initialized = True
+        if manager is not None:
+            manager.start()
+        try:
+            yield
+        finally:
+            if manager is not None:
+                manager.stop()
+
+    app = FastAPI(
+        title="Avito Hunter",
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan,
+    )
     app.state.db_path = resolved_db
+    app.state.scheduler_manager = manager
+    app.state.db_initialized = False
+    app.state.db_init_lock = threading.Lock()
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def get_conn():
         conn = avito_db.connect(resolved_db)
-        avito_db.init_db(conn)
+        if not app.state.db_initialized:
+            with app.state.db_init_lock:
+                if not app.state.db_initialized:
+                    avito_db.init_db(conn)
+                    app.state.db_initialized = True
         try:
             yield conn
         finally:
             conn.close()
+
+    def scheduler_running() -> bool:
+        if manager is not None:
+            return manager.is_running
+        return scheduler_is_running(resolved_db)
+
+    def start_scheduler(once: bool = False):
+        if manager is not None:
+            if not manager.is_running:
+                manager.start()
+            if once:
+                manager.wake()
+            return None
+        return start_scheduler_process(resolved_db, once=once)
+
+    def stop_scheduler() -> bool:
+        if manager is not None:
+            if not manager.is_running:
+                return False
+            manager.request_stop()
+            return True
+        return stop_scheduler_process(resolved_db)
 
     def render(request: Request, active_page: str) -> HTMLResponse:
         return templates.TemplateResponse(
@@ -317,7 +392,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/scheduler/status")
     def api_scheduler_status(conn=Depends(get_conn)):
-        running = scheduler_is_running(resolved_db)
+        running = scheduler_running()
         state = avito_db.get_scheduler_state(conn)
         started_at = state.get("started_at")
         stopped_at = state.get("stopped_at")
@@ -341,6 +416,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         )
         current_search = None
         current_id = state.get("current_search_id")
+        if manager is not None and manager.current_search_id is not None:
+            current_id = str(manager.current_search_id)
         if running and current_id:
             current_search = avito_db.get_search(conn, int(current_id))
         last_errors = [
@@ -362,6 +439,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         ]
         return {
             "running": running,
+            "collecting": manager.is_collecting if manager is not None else False,
             "state_status": state_status,
             "stop_requested": STOP_FILE.exists(),
             "state": state,
@@ -375,22 +453,26 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/scheduler/start", status_code=202)
     def api_scheduler_start(conn=Depends(get_conn)):
         with _START_LOCK:
-            if scheduler_is_running(resolved_db):
+            if scheduler_running():
                 raise HTTPException(
                     status_code=409, detail="Планировщик уже запущен"
                 )
             STOP_FILE.unlink(missing_ok=True)
             avito_db.set_scheduler_state(conn, "current_search_id", "")
-            start_scheduler_process(resolved_db, once=False)
+            try:
+                start_scheduler(once=False)
+            except scheduler_manager_module.SchedulerAlreadyRunning as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"status": "started"}
 
     @app.post("/api/scheduler/stop", status_code=202)
     def api_scheduler_stop():
-        if not scheduler_is_running(resolved_db):
+        if not scheduler_running():
             raise HTTPException(status_code=409, detail="Планировщик не запущен")
         if STOP_FILE.exists():
             return {"status": "stop_already_requested"}
-        STOP_FILE.write_text("stop", encoding="utf-8")
+        if not stop_scheduler():
+            raise HTTPException(status_code=409, detail="Планировщик не запущен")
         return {"status": "stop_requested"}
 
     @app.post("/api/searches/{search_id}/run", status_code=202)
@@ -401,9 +483,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not search["enabled"]:
             raise HTTPException(status_code=409, detail="Поиск отключён")
 
-        running = scheduler_is_running(resolved_db)
+        running = scheduler_running()
         state = avito_db.get_scheduler_state(conn)
         current_id = state.get("current_search_id")
+        if manager is not None and manager.current_search_id is not None:
+            current_id = str(manager.current_search_id)
         if running and current_id and str(current_id) == str(search_id):
             raise HTTPException(
                 status_code=409, detail="Поиск уже выполняется"
@@ -415,20 +499,34 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         )
         if already_queued:
             if running:
+                if manager is not None:
+                    manager.wake()
                 return {"status": "already_queued"}
             with _START_LOCK:
-                if scheduler_is_running(resolved_db):
+                if scheduler_running():
+                    if manager is not None:
+                        manager.wake()
                     return {"status": "already_queued"}
-                start_scheduler_process(resolved_db, once=True)
+                try:
+                    start_scheduler(once=True)
+                except scheduler_manager_module.SchedulerAlreadyRunning as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
             return {"status": "started"}
 
         avito_db.schedule_search_now(conn, search_id)
         if running:
+            if manager is not None:
+                manager.wake()
             return {"status": "queued"}
         with _START_LOCK:
-            if scheduler_is_running(resolved_db):
+            if scheduler_running():
+                if manager is not None:
+                    manager.wake()
                 return {"status": "queued"}
-            start_scheduler_process(resolved_db, once=True)
+            try:
+                start_scheduler(once=True)
+            except scheduler_manager_module.SchedulerAlreadyRunning as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"status": "started"}
 
     @app.get("/api/scheduler/queue")
@@ -533,7 +631,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/maintenance/status")
     def api_maintenance_status(conn=Depends(get_conn)):
-        return maintenance.get_status(conn, resolved_db)
+        return maintenance.get_status(
+            conn, resolved_db, scheduler_status=manager
+        )
 
     @app.post("/api/maintenance/cleanup")
     def api_maintenance_cleanup(payload: CleanupRequest):
@@ -543,9 +643,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 detail="Требуется явное подтверждение очистки",
             )
         try:
-            return maintenance.cleanup_database(
+            result = maintenance.cleanup_database(
                 resolved_db,
                 backups_dir=resolved_db.parent / "backups",
+                guard=manager.run_guard if manager is not None else None,
+                scheduler_status=manager,
             )
         except maintenance.MaintenanceError as exc:
             status_code = (
@@ -556,6 +658,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=status_code, detail=str(exc)
             ) from exc
+
+        # The cleanup resets scheduler_state.  In integrated mode the
+        # scheduler thread is still alive, so restore its service marker.
+        if manager is not None and manager.is_running:
+            state_conn = avito_db.connect(resolved_db)
+            try:
+                avito_db.set_scheduler_state(
+                    state_conn, "started_at", avito_db.utcnow()
+                )
+                avito_db.set_scheduler_state(
+                    state_conn, "current_search_id", ""
+                )
+            finally:
+                state_conn.close()
+        return result
 
     return app
 

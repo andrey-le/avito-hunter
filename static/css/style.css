@@ -67,6 +67,15 @@ h2 { font-size: 17px; margin: 0 0 12px; }
 }
 .stat .value { font-size: 26px; font-weight: 700; margin-top: 6px; }
 .stat .label { color: var(--muted); font-size: 13px; }
+.scheduler-stats .stat .value {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.scheduler-stats .stat .label { font-size: 12px; }
 .table-wrap { overflow-x: auto; max-width: 100%; }
 table { width: 100%; border-collapse: collapse; min-width: 900px; }
 th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
