@@ -132,6 +132,18 @@ def _ensure_scan_history_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE scan_history ADD COLUMN search_id INTEGER")
 
 
+def _ensure_search_query_columns(conn: sqlite3.Connection) -> None:
+    existing = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(search_queries)").fetchall()
+    }
+    if "ai_profile_id" not in existing:
+        conn.execute(
+            "ALTER TABLE search_queries ADD COLUMN ai_profile_id INTEGER "
+            "REFERENCES ai_profiles(id) ON DELETE SET NULL"
+        )
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Create or safely migrate the schema. Safe to call repeatedly."""
     with conn:
@@ -212,6 +224,39 @@ def init_db(conn: sqlite3.Connection) -> None:
         _ensure_scan_history_columns(conn)
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS ai_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                description TEXT,
+                prompt TEXT NOT NULL,
+                enabled BOOLEAN NOT NULL DEFAULT 1,
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                listing_id TEXT NOT NULL UNIQUE
+                    REFERENCES listings(avito_id) ON DELETE CASCADE,
+                profile_id INTEGER
+                    REFERENCES ai_profiles(id) ON DELETE SET NULL,
+                profile_version INTEGER,
+                model TEXT,
+                schema_version TEXT NOT NULL,
+                score INTEGER NOT NULL,
+                verdict TEXT NOT NULL,
+                confidence TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                analyzed_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS search_queries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
@@ -223,10 +268,13 @@ def init_db(conn: sqlite3.Connection) -> None:
                 last_run_at DATETIME,
                 next_run_at DATETIME,
                 last_status TEXT,
-                last_error TEXT
+                last_error TEXT,
+                ai_profile_id INTEGER REFERENCES ai_profiles(id)
+                    ON DELETE SET NULL
             )
             """
         )
+        _ensure_search_query_columns(conn)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS listing_searches (
@@ -263,6 +311,15 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS telegram_secrets (
+                key TEXT PRIMARY KEY,
+                value BLOB NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ai_secrets (
                 key TEXT PRIMARY KEY,
                 value BLOB NOT NULL,
                 updated_at DATETIME NOT NULL
@@ -354,6 +411,18 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_telegram_history_outbox "
             "ON telegram_delivery_history(outbox_id, attempted_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_analyses_verdict "
+            "ON ai_analyses(verdict)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_analyses_score "
+            "ON ai_analyses(score)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_analyses_analyzed_at "
+            "ON ai_analyses(analyzed_at)"
         )
 
 
@@ -580,12 +649,292 @@ def prices_equal(left: Any, right: Any) -> bool:
     return str(left).strip() == str(right).strip()
 
 
+def create_ai_profile(
+    conn: sqlite3.Connection,
+    name: str,
+    description: str,
+    prompt: str,
+    enabled: bool = True,
+) -> int:
+    name = (name or "").strip()
+    prompt = (prompt or "").strip()
+    if not name:
+        raise ValueError("AI profile name must not be empty")
+    if not prompt:
+        raise ValueError("AI profile prompt must not be empty")
+    now = utcnow()
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO ai_profiles(
+                name, description, prompt, enabled, version,
+                created_at, updated_at
+            ) VALUES(?, ?, ?, ?, 1, ?, ?)
+            """,
+            (
+                name,
+                (description or "").strip(),
+                prompt,
+                int(bool(enabled)),
+                now,
+                now,
+            ),
+        )
+        return int(cursor.lastrowid)
+
+
+def list_ai_profiles(
+    conn: sqlite3.Connection, enabled: bool | None = None
+) -> list[sqlite3.Row]:
+    query = (
+        "SELECT p.*, "
+        "(SELECT COUNT(*) FROM search_queries sq "
+        " WHERE sq.ai_profile_id = p.id) AS usage_count "
+        "FROM ai_profiles p"
+    )
+    params: tuple[Any, ...] = ()
+    if enabled is not None:
+        query += " WHERE p.enabled = ?"
+        params = (int(bool(enabled)),)
+    query += " ORDER BY p.id"
+    return conn.execute(query, params).fetchall()
+
+
+def get_ai_profile(
+    conn: sqlite3.Connection, profile_id: int
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT p.*, "
+        "(SELECT COUNT(*) FROM search_queries sq "
+        " WHERE sq.ai_profile_id = p.id) AS usage_count "
+        "FROM ai_profiles p WHERE p.id = ?",
+        (profile_id,),
+    ).fetchone()
+
+
+def update_ai_profile(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    name: str | None = None,
+    description: str | None = None,
+    prompt: str | None = None,
+    enabled: bool | None = None,
+) -> sqlite3.Row | None:
+    profile = get_ai_profile(conn, profile_id)
+    if profile is None:
+        return None
+    fields: list[str] = []
+    params: list[Any] = []
+    now = utcnow()
+    if name is not None:
+        value = name.strip()
+        if not value:
+            raise ValueError("AI profile name must not be empty")
+        fields.append("name = ?")
+        params.append(value)
+    if description is not None:
+        fields.append("description = ?")
+        params.append(description.strip())
+    if prompt is not None:
+        value = prompt.strip()
+        if not value:
+            raise ValueError("AI profile prompt must not be empty")
+        fields.append("prompt = ?")
+        params.append(value)
+        if value != (profile["prompt"] or "").strip():
+            fields.append("version = version + 1")
+    if enabled is not None:
+        fields.append("enabled = ?")
+        params.append(int(bool(enabled)))
+    fields.append("updated_at = ?")
+    params.append(now)
+    params.append(profile_id)
+    with conn:
+        conn.execute(
+            f"UPDATE ai_profiles SET {', '.join(fields)} WHERE id = ?",
+            params,
+        )
+    return get_ai_profile(conn, profile_id)
+
+
+def set_ai_profile_enabled(
+    conn: sqlite3.Connection, profile_id: int, enabled: bool
+) -> bool:
+    with conn:
+        cursor = conn.execute(
+            "UPDATE ai_profiles SET enabled = ?, updated_at = ? WHERE id = ?",
+            (int(bool(enabled)), utcnow(), profile_id),
+        )
+        return cursor.rowcount > 0
+
+
+def get_ai_profile_usage(
+    conn: sqlite3.Connection, profile_id: int
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT id, name FROM search_queries "
+        "WHERE ai_profile_id = ? ORDER BY id",
+        (profile_id,),
+    ).fetchall()
+
+
+def delete_ai_profile(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    detach_searches: bool = False,
+) -> bool:
+    profile = get_ai_profile(conn, profile_id)
+    if profile is None:
+        return False
+    usage = get_ai_profile_usage(conn, profile_id)
+    if usage and not detach_searches:
+        names = ", ".join(f"«{row['name']}»" for row in usage)
+        raise RuntimeError(
+            f"AI profile is used by searches: {names}"
+        )
+    with conn:
+        if usage:
+            conn.execute(
+                "UPDATE search_queries SET ai_profile_id = NULL, updated_at = ? "
+                "WHERE ai_profile_id = ?",
+                (utcnow(), profile_id),
+            )
+        conn.execute("DELETE FROM ai_profiles WHERE id = ?", (profile_id,))
+    return True
+
+
+def set_search_ai_profile(
+    conn: sqlite3.Connection, search_id: int, profile_id: int | None
+) -> sqlite3.Row | None:
+    search = get_search(conn, search_id)
+    if search is None:
+        return None
+    if profile_id is not None and get_ai_profile(conn, profile_id) is None:
+        raise ValueError(f"AI profile {profile_id} not found")
+    with conn:
+        conn.execute(
+            "UPDATE search_queries SET ai_profile_id = ?, updated_at = ? "
+            "WHERE id = ?",
+            (profile_id, utcnow(), search_id),
+        )
+    return get_search(conn, search_id)
+
+
+def get_ai_analysis(
+    conn: sqlite3.Connection, avito_id: str
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT a.*, p.name AS profile_name
+        FROM ai_analyses a
+        LEFT JOIN ai_profiles p ON p.id = a.profile_id
+        WHERE a.listing_id = ?
+        """,
+        (avito_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    try:
+        item["result"] = json.loads(item.get("result_json") or "{}")
+    except (TypeError, ValueError):
+        item["result"] = {}
+    return item
+
+
+def upsert_ai_analysis(
+    conn: sqlite3.Connection,
+    avito_id: str,
+    profile_id: int | None,
+    profile_version: int | None,
+    model: str | None,
+    schema_version: str,
+    result: dict[str, Any],
+    analyzed_at: str | None = None,
+) -> dict[str, Any]:
+    """Insert or fully update the single current AI result for a listing."""
+    analyzed_at = analyzed_at or utcnow()
+    result_json = json.dumps(result, ensure_ascii=False)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO ai_analyses(
+                listing_id, profile_id, profile_version, model,
+                schema_version, score, verdict, confidence,
+                result_json, analyzed_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(listing_id) DO UPDATE SET
+                profile_id = excluded.profile_id,
+                profile_version = excluded.profile_version,
+                model = excluded.model,
+                schema_version = excluded.schema_version,
+                score = excluded.score,
+                verdict = excluded.verdict,
+                confidence = excluded.confidence,
+                result_json = excluded.result_json,
+                analyzed_at = excluded.analyzed_at
+            """,
+            (
+                avito_id,
+                profile_id,
+                profile_version,
+                model,
+                schema_version,
+                int(result["score"]),
+                str(result["verdict"]),
+                str(result["confidence"]),
+                result_json,
+                analyzed_at,
+            ),
+        )
+    analysis = get_ai_analysis(conn, avito_id)
+    if analysis is None:
+        raise RuntimeError("AI analysis was not saved")
+    return analysis
+
+
+def delete_ai_analysis(conn: sqlite3.Connection, avito_id: str) -> bool:
+    with conn:
+        cursor = conn.execute(
+            "DELETE FROM ai_analyses WHERE listing_id = ?", (avito_id,)
+        )
+        return cursor.rowcount > 0
+
+
+def get_ai_analysis_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    total_analyzed = int(
+        conn.execute("SELECT COUNT(*) FROM ai_analyses").fetchone()[0]
+    )
+    by_verdict = {
+        row["verdict"]: int(row["count"])
+        for row in conn.execute(
+            "SELECT verdict, COUNT(*) AS count FROM ai_analyses "
+            "GROUP BY verdict ORDER BY verdict"
+        ).fetchall()
+    }
+    average = conn.execute("SELECT AVG(score) FROM ai_analyses").fetchone()[0]
+    unanalyzed = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM listings l "
+            "LEFT JOIN ai_analyses a ON a.listing_id = l.avito_id "
+            "WHERE a.id IS NULL"
+        ).fetchone()[0]
+    )
+    return {
+        "total_analyzed": total_analyzed,
+        "by_verdict": by_verdict,
+        "average_score": round(float(average), 1) if average is not None else None,
+        "unanalyzed": unanalyzed,
+    }
+
+
 def create_search(
     conn: sqlite3.Connection,
     name: str,
     url: str,
     interval_minutes: int = 60,
     enabled: bool = True,
+    ai_profile_id: int | None = None,
 ) -> int:
     name = name.strip()
     url = url.strip()
@@ -595,15 +944,26 @@ def create_search(
         raise ValueError("search url must not be empty")
     if interval_minutes < 1:
         raise ValueError("interval_minutes must be >= 1")
+    if ai_profile_id is not None and get_ai_profile(conn, ai_profile_id) is None:
+        raise ValueError(f"AI profile {ai_profile_id} not found")
     now = utcnow()
     with conn:
         cursor = conn.execute(
             """
             INSERT INTO search_queries(
-                name, url, enabled, interval_minutes, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?)
+                name, url, enabled, interval_minutes, created_at, updated_at,
+                ai_profile_id
+            ) VALUES(?, ?, ?, ?, ?, ?, ?)
             """,
-            (name, url, int(bool(enabled)), int(interval_minutes), now, now),
+            (
+                name,
+                url,
+                int(bool(enabled)),
+                int(interval_minutes),
+                now,
+                now,
+                ai_profile_id,
+            ),
         )
         return int(cursor.lastrowid)
 
@@ -611,12 +971,16 @@ def create_search(
 def list_searches(
     conn: sqlite3.Connection, enabled: bool | None = None
 ) -> list[sqlite3.Row]:
-    query = "SELECT * FROM search_queries"
+    query = (
+        "SELECT sq.*, p.name AS ai_profile_name "
+        "FROM search_queries sq "
+        "LEFT JOIN ai_profiles p ON p.id = sq.ai_profile_id"
+    )
     params: tuple[Any, ...] = ()
     if enabled is not None:
-        query += " WHERE enabled = ?"
+        query += " WHERE sq.enabled = ?"
         params = (int(bool(enabled)),)
-    query += " ORDER BY id"
+    query += " ORDER BY sq.id"
     return conn.execute(query, params).fetchall()
 
 
@@ -624,7 +988,11 @@ def get_search(
     conn: sqlite3.Connection, search_id: int
 ) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT * FROM search_queries WHERE id = ?", (search_id,)
+        "SELECT sq.*, p.name AS ai_profile_name "
+        "FROM search_queries sq "
+        "LEFT JOIN ai_profiles p ON p.id = sq.ai_profile_id "
+        "WHERE sq.id = ?",
+        (search_id,),
     ).fetchone()
 
 
@@ -1597,6 +1965,115 @@ def clear_telegram_settings(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM telegram_secrets WHERE key = 'bot_token'")
 
 
+AI_PROVIDER_DEFAULT_NAME = "AI Provider"
+AI_PROVIDER_DEFAULT_TEMPERATURE = 0.1
+AI_PROVIDER_DEFAULT_MAX_TOKENS = 4096
+AI_PROVIDER_DEFAULT_TIMEOUT_SECONDS = 120
+
+
+def _setting_float(
+    conn: sqlite3.Connection, key: str, default: float
+) -> float:
+    value = get_app_setting(conn, key)
+    try:
+        return float(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _setting_int(conn: sqlite3.Connection, key: str, default: int) -> int:
+    value = get_app_setting(conn, key)
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def get_ai_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return AI provider settings without ever returning the API key."""
+    key_row = conn.execute(
+        "SELECT 1 FROM ai_secrets WHERE key = 'api_key'"
+    ).fetchone()
+    return {
+        "provider_name": get_app_setting(conn, "ai_provider_name")
+        or AI_PROVIDER_DEFAULT_NAME,
+        "base_url": get_app_setting(conn, "ai_base_url") or "",
+        "model": get_app_setting(conn, "ai_model") or "",
+        "temperature": _setting_float(
+            conn, "ai_temperature", AI_PROVIDER_DEFAULT_TEMPERATURE
+        ),
+        "max_tokens": _setting_int(
+            conn, "ai_max_tokens", AI_PROVIDER_DEFAULT_MAX_TOKENS
+        ),
+        "timeout_seconds": _setting_int(
+            conn, "ai_timeout_seconds", AI_PROVIDER_DEFAULT_TIMEOUT_SECONDS
+        ),
+        "api_key_configured": key_row is not None,
+    }
+
+
+def get_ai_api_key(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute(
+        "SELECT value FROM ai_secrets WHERE key = 'api_key'"
+    ).fetchone()
+    if row is None:
+        return None
+    return unprotect_secret(row["value"])
+
+
+def set_ai_settings(
+    conn: sqlite3.Connection,
+    provider_name: str,
+    base_url: str,
+    model: str,
+    temperature: float = AI_PROVIDER_DEFAULT_TEMPERATURE,
+    max_tokens: int = AI_PROVIDER_DEFAULT_MAX_TOKENS,
+    timeout_seconds: int = AI_PROVIDER_DEFAULT_TIMEOUT_SECONDS,
+    api_key: str | None = None,
+    clear_api_key: bool = False,
+) -> dict[str, Any]:
+    """Persist AI provider settings; the API key is DPAPI-encrypted."""
+    now = utcnow()
+    values = {
+        "ai_provider_name": provider_name.strip(),
+        "ai_base_url": base_url.strip(),
+        "ai_model": model.strip(),
+        "ai_temperature": str(float(temperature)),
+        "ai_max_tokens": str(int(max_tokens)),
+        "ai_timeout_seconds": str(int(timeout_seconds)),
+    }
+    with conn:
+        for key, value in values.items():
+            conn.execute(
+                """
+                INSERT INTO app_settings(key, value, updated_at)
+                VALUES(?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, value, now),
+            )
+        if clear_api_key:
+            conn.execute("DELETE FROM ai_secrets WHERE key = 'api_key'")
+        elif api_key:
+            encrypted = protect_secret(api_key)
+            conn.execute(
+                """
+                INSERT INTO ai_secrets(key, value, updated_at)
+                VALUES('api_key', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (encrypted, now),
+            )
+    return get_ai_settings(conn)
+
+
+def clear_ai_api_key(conn: sqlite3.Connection) -> None:
+    with conn:
+        conn.execute("DELETE FROM ai_secrets WHERE key = 'api_key'")
+
+
 def schedule_search_now(conn: sqlite3.Connection, search_id: int) -> bool:
     now = utcnow()
     with conn:
@@ -1710,6 +2187,10 @@ def list_listings(
     ready: str | None = None,
     new_only: bool = False,
     price_changed: bool = False,
+    ai_verdict: str | None = None,
+    ai_score_min: int | None = None,
+    ai_score_max: int | None = None,
+    ai_analyzed: bool | None = None,
     sort: str = "first_seen_desc",
     page: int = 1,
     page_size: int = 25,
@@ -1753,6 +2234,19 @@ def list_listings(
         params.append(day_ago)
     if price_changed:
         where.append("l.last_price_change_at IS NOT NULL")
+    if ai_verdict:
+        where.append("a.verdict = ?")
+        params.append(ai_verdict)
+    if ai_score_min is not None:
+        where.append("a.score >= ?")
+        params.append(int(ai_score_min))
+    if ai_score_max is not None:
+        where.append("a.score <= ?")
+        params.append(int(ai_score_max))
+    if ai_analyzed is True:
+        where.append("a.id IS NOT NULL")
+    elif ai_analyzed is False:
+        where.append("a.id IS NULL")
 
     order_by = {
         "first_seen_desc": "l.first_seen_at DESC, l.avito_id",
@@ -1765,16 +2259,26 @@ def list_listings(
     where_sql = " AND ".join(where)
     total = int(
         conn.execute(
-            f"SELECT COUNT(*) FROM listings l WHERE {where_sql}", params
+            f"SELECT COUNT(*) FROM listings l "
+            f"LEFT JOIN ai_analyses a ON a.listing_id = l.avito_id "
+            f"WHERE {where_sql}",
+            params,
         ).fetchone()[0]
     )
     offset = (page - 1) * page_size
     rows = conn.execute(
         f"""
-        SELECT l.*, GROUP_CONCAT(DISTINCT sq.name) AS search_names
+        SELECT l.*, GROUP_CONCAT(DISTINCT sq.name) AS search_names,
+               a.score AS ai_score, a.verdict AS ai_verdict,
+               a.confidence AS ai_confidence, a.analyzed_at AS ai_analyzed_at,
+               a.profile_id AS ai_profile_id,
+               a.profile_version AS ai_profile_version,
+               ap.name AS ai_profile_name
         FROM listings l
         LEFT JOIN listing_searches ls ON ls.avito_id = l.avito_id
         LEFT JOIN search_queries sq ON sq.id = ls.search_id
+        LEFT JOIN ai_analyses a ON a.listing_id = l.avito_id
+        LEFT JOIN ai_profiles ap ON ap.id = a.profile_id
         WHERE {where_sql}
         GROUP BY l.avito_id
         ORDER BY {order_by}
@@ -1826,6 +2330,7 @@ def get_listing_detail(
         "searches": [
             dict(item) for item in get_listing_searches(conn, avito_id)
         ],
+        "ai_analysis": get_ai_analysis(conn, avito_id),
     }
 
 

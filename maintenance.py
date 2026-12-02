@@ -36,6 +36,7 @@ ACCUMULATED_TABLES: tuple[str, ...] = (
     "listing_status_history",
     "listing_searches",
     "scan_history",
+    "ai_analyses",
     "telegram_outbox",
     "telegram_delivery_history",
     "telegram_suppressed_events",
@@ -46,6 +47,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "telegram_delivery_history",
     "telegram_outbox",
     "telegram_suppressed_events",
+    "ai_analyses",
     "listing_searches",
     "price_history",
     "listing_status_history",
@@ -57,6 +59,8 @@ PRESERVED_TABLES: tuple[str, ...] = (
     "search_queries",
     "app_settings",
     "telegram_secrets",
+    "ai_secrets",
+    "ai_profiles",
 )
 
 

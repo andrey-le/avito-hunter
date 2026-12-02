@@ -73,6 +73,20 @@ function telegramStatusBadge(status) {
   return `<span class="badge ${cls}">${escapeHtml(status || "unknown")}</span>`;
 }
 
+function aiBadge(item) {
+  if (!item.ai_verdict) return `<span class="muted">—</span>`;
+  const classes = {
+    priority: "ok",
+    interesting: "ok",
+    questionable: "warn",
+    uninteresting: "danger",
+    insufficient_data: "unknown",
+  };
+  const cls = classes[item.ai_verdict] || "unknown";
+  const score = item.ai_score === null || item.ai_score === undefined ? "—" : item.ai_score;
+  return `<span class="badge ${cls}" title="${escapeHtml(item.ai_verdict)}">${escapeHtml(score)} · ${escapeHtml(item.ai_verdict)}</span>`;
+}
+
 function historyObject(item) {
   const payload = item.payload || {};
   return payload.title || payload.search_name || payload.avito_id || "—";
@@ -165,6 +179,7 @@ async function loadDashboard() {
 }
 
 let searchesCache = [];
+let aiProfilesCache = [];
 
 async function loadSearches() {
   searchesCache = await api("/api/searches");
@@ -181,6 +196,7 @@ async function loadSearches() {
         <td>${fmtDate(s.next_run_at)}</td>
         <td>${fmt(s.last_status)}</td>
         <td>${fmt(s.last_error)}</td>
+        <td>${fmt(s.ai_profile_name || "—")}</td>
         <td class="actions">
           <button class="btn small secondary" data-action="edit" data-id="${s.id}">Изменить</button>
           <button class="btn small secondary" data-action="toggle" data-id="${s.id}">${s.enabled ? "Отключить" : "Включить"}</button>
@@ -188,9 +204,20 @@ async function loadSearches() {
           <button class="btn small danger" data-action="delete" data-id="${s.id}">Удалить</button>
         </td>
       </tr>
-    `).join("") || `<tr><td colspan="10" class="muted">Поисков нет</td></tr>`;
+    `).join("") || `<tr><td colspan="11" class="muted">Поисков нет</td></tr>`;
   }
   populateSearchSelects();
+  populateSearchAIProfiles();
+}
+
+function populateSearchAIProfiles() {
+  const select = $("#search-ai-profile");
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = `<option value="">Нет</option>` + aiProfilesCache.map(
+    (p) => `<option value="${p.id}">${escapeHtml(p.name)}${p.enabled ? "" : " (выкл)"}</option>`
+  ).join("");
+  select.value = current;
 }
 
 function populateSearchSelects() {
@@ -213,6 +240,8 @@ function openSearchModal(search = null) {
   $("#search-url").value = search ? search.url : "";
   $("#search-interval").value = search ? search.interval_minutes : 60;
   $("#search-enabled").checked = search ? Boolean(search.enabled) : true;
+  populateSearchAIProfiles();
+  $("#search-ai-profile").value = search && search.ai_profile_id ? String(search.ai_profile_id) : "";
 }
 
 function closeSearchModal() {
@@ -222,11 +251,14 @@ function closeSearchModal() {
 async function submitSearchForm(event) {
   event.preventDefault();
   const id = $("#search-id").value;
+  const profileValue = $("#search-ai-profile").value;
   const payload = {
     name: $("#search-name").value.trim(),
     url: $("#search-url").value.trim(),
     interval_minutes: Number($("#search-interval").value),
     enabled: $("#search-enabled").checked,
+    ai_profile_id: profileValue ? Number(profileValue) : null,
+    clear_ai_profile: !profileValue,
   };
   try {
     if (id) {
@@ -292,6 +324,14 @@ async function loadListings(pageNumber = 1) {
     const value = document.getElementById(id)?.value;
     if (value) params.set(key, value);
   }
+  const aiVerdict = $("#filter-ai-verdict")?.value;
+  if (aiVerdict) params.set("ai_verdict", aiVerdict);
+  const aiScoreMin = $("#filter-ai-score-min")?.value;
+  if (aiScoreMin) params.set("ai_score_min", aiScoreMin);
+  const aiScoreMax = $("#filter-ai-score-max")?.value;
+  if (aiScoreMax) params.set("ai_score_max", aiScoreMax);
+  const aiAnalyzed = $("#filter-ai-analyzed")?.value;
+  if (aiAnalyzed) params.set("ai_analyzed", aiAnalyzed);
   if ($("#filter-new")?.checked) params.set("new_only", "true");
   if ($("#filter-price-changed")?.checked) params.set("price_changed", "true");
   params.set("sort", $("#filter-sort")?.value || "first_seen_desc");
@@ -308,11 +348,12 @@ async function loadListings(pageNumber = 1) {
       <td>${fmtDate(x.first_seen_at)}</td>
       <td>${fmtDate(x.last_seen_at)}</td>
       <td>${listingStatus(x.status)}</td>
+      <td>${aiBadge(x)}</td>
       <td>${triBadge(x.ready_to_ship)}</td>
       <td>${fmt(x.search_names)}</td>
       <td><a href="${escapeHtml(avitoUrl(x.url))}" target="_blank" rel="noopener">Avito</a></td>
     </tr>
-  `).join("") || `<tr><td colspan="10" class="muted">Нет объявлений</td></tr>`;
+  `).join("") || `<tr><td colspan="11" class="muted">Нет объявлений</td></tr>`;
   renderPagination("#listings-pagination", data, loadListings);
 }
 
@@ -336,6 +377,10 @@ async function loadListingDetail() {
   try {
     const data = await api(`/api/listings/${encodeURIComponent(id)}`);
     const l = data.listing;
+    let profiles = [];
+    try {
+      profiles = await api("/api/ai/profiles");
+    } catch (_) {}
     root.innerHTML = `
       <div class="panel">
         <h2>${fmt(l.title)}</h2>
@@ -354,14 +399,92 @@ async function loadListingDetail() {
         </div>
         <p class="muted">Поиски: ${fmt(l.search_names)}</p>
       </div>
+      <div class="panel" id="ai-analysis-panel">
+        <h2>AI-анализ</h2>
+        ${renderAIAnalysisPanel(data.ai_analysis, profiles, l.avito_id)}
+      </div>
       <div class="grid-2">
         <div class="panel"><h2>История цен</h2>${renderHistoryTable(data.price_history, ["observed_at", "price"])}</div>
         <div class="panel"><h2>История статусов</h2>${renderHistoryTable(data.status_history, ["observed_at", "status_type", "old_value", "new_value", "source_text"])}</div>
       </div>
       <div class="panel"><h2>Поисковые запросы</h2>${renderHistoryTable(data.searches, ["search_id", "search_name", "first_found_at", "last_found_at"])}</div>
     `;
+    $("#ai-analyze-button")?.addEventListener("click", () => runListingAIAnalysis(l.avito_id));
   } catch (error) {
     root.innerHTML = `<p class="muted">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function renderAIAnalysisPanel(analysis, profiles, avitoId) {
+  const activeProfiles = (profiles || []).filter((p) => p.enabled);
+  const profileOptions = activeProfiles.map(
+    (p) => `<option value="${p.id}">${escapeHtml(p.name)} (v${p.version})</option>`
+  ).join("");
+  const controls = `
+    <div class="ai-analysis-controls">
+      <label>Профиль для анализа
+        <select id="ai-analysis-profile">
+          <option value="">Авто (по привязанным поискам)</option>
+          ${profileOptions}
+        </select>
+      </label>
+      <button class="btn" id="ai-analyze-button" data-avito-id="${escapeHtml(avitoId)}">${analysis ? "Повторить анализ" : "Анализировать"}</button>
+    </div>
+    <p class="muted" id="ai-analysis-status"></p>
+  `;
+  if (!analysis) {
+    return `${controls}<p class="muted">AI-анализ ещё не выполнялся.</p>`;
+  }
+  const result = analysis.result || {};
+  return `
+    ${controls}
+    <div class="ai-result-grid">
+      <div class="item"><div class="label">Score</div><div class="value">${escapeHtml(result.score ?? "—")}</div></div>
+      <div class="item"><div class="label">Verdict</div><div class="value">${escapeHtml(result.verdict || "—")}</div></div>
+      <div class="item"><div class="label">Confidence</div><div class="value">${escapeHtml(result.confidence || "—")}</div></div>
+      <div class="item"><div class="label">Профиль</div><div class="value">${escapeHtml(analysis.profile_name || "—")} v${escapeHtml(analysis.profile_version ?? "—")}</div></div>
+      <div class="item"><div class="label">Модель</div><div class="value">${escapeHtml(analysis.model || "—")}</div></div>
+      <div class="item"><div class="label">Проанализировано</div><div class="value">${fmtDate(analysis.analyzed_at)}</div></div>
+    </div>
+    <div class="ai-result-section"><h3>Заключение</h3><p>${escapeHtml(result.summary || "—")}</p></div>
+    ${renderAIList("Положительные факторы", result.positive_factors)}
+    ${renderAIList("Отрицательные факторы", result.negative_factors)}
+    ${renderAIList("Неизвестные факторы", result.unknown_factors)}
+    ${renderAIList("Риски", result.risks)}
+    ${renderAIList("Evidence", result.evidence)}
+    <div class="ai-result-section"><h3>Рекомендация</h3><p>${escapeHtml(result.recommendation || "—")}</p></div>
+  `;
+}
+
+async function runListingAIAnalysis(avitoId) {
+  const button = $("#ai-analyze-button");
+  const status = $("#ai-analysis-status");
+  const select = $("#ai-analysis-profile");
+  const profileId = select && select.value ? Number(select.value) : null;
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Анализ выполняется…";
+  try {
+    const data = await api(`/api/listings/${encodeURIComponent(avitoId)}/ai-analysis`, {
+      method: "POST",
+      body: JSON.stringify({ profile_id: profileId }),
+    });
+    if (!data.ok) {
+      if (data.error_code === "ambiguous_profile" && data.profiles && select) {
+        select.innerHTML = `<option value="">Выберите профиль</option>` + data.profiles
+          .map((p) => `<option value="${p.id}">${escapeHtml(p.name)} (v${p.version})</option>`)
+          .join("");
+        if (status) status.textContent = "Объявление найдено несколькими профилями. Выберите профиль и повторите.";
+      } else if (status) {
+        status.textContent = `Ошибка (${data.error_code || "unknown"}): ${data.error || "неизвестная ошибка"}`;
+      }
+      return;
+    }
+    await loadListingDetail();
+    toast("AI-анализ сохранён");
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -588,6 +711,345 @@ async function saveTimezone(event) {
   }
 }
 
+function aiPayload() {
+  return {
+    provider_name: $("#ai-provider-name").value.trim(),
+    base_url: $("#ai-base-url").value.trim(),
+    model: $("#ai-model").value.trim(),
+    temperature: Number($("#ai-temperature").value || 0.1),
+    max_tokens: Number($("#ai-max-tokens").value || 4096),
+    timeout_seconds: Number($("#ai-timeout").value || 120),
+    api_key: $("#ai-api-key").value.trim() || null,
+    clear_api_key: false,
+  };
+}
+
+async function loadAI() {
+  const data = await api("/api/settings/ai");
+  $("#ai-provider-name").value = data.provider_name || "";
+  $("#ai-base-url").value = data.base_url || "";
+  $("#ai-model").value = data.model || "";
+  $("#ai-temperature").value = data.temperature ?? 0.1;
+  $("#ai-max-tokens").value = data.max_tokens ?? 4096;
+  $("#ai-timeout").value = data.timeout_seconds ?? 120;
+  $("#ai-api-key").value = "";
+  $("#ai-api-key").placeholder = data.api_key_configured
+    ? "Сохранён (не отображается)"
+    : "Не настроено";
+  $("#ai-status").textContent = data.api_key_configured
+    ? "API Key сохранён"
+    : "API Key не настроен";
+  $("#ai-connection").textContent = "";
+  $("#ai-models-status").textContent = "";
+}
+
+async function saveAISettings() {
+  const data = await api("/api/settings/ai", {
+    method: "PUT",
+    body: JSON.stringify(aiPayload()),
+  });
+  $("#ai-api-key").value = "";
+  $("#ai-api-key").placeholder = data.api_key_configured
+    ? "Сохранён (не отображается)"
+    : "Не настроено";
+  $("#ai-status").textContent = data.api_key_configured
+    ? "API Key сохранён"
+    : "API Key не настроен";
+  return data;
+}
+
+async function saveAI(event) {
+  event.preventDefault();
+  try {
+    await saveAISettings();
+    toast("Настройки AI-провайдера сохранены");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function checkAI() {
+  try {
+    await saveAISettings();
+    $("#ai-connection").textContent = "Проверка подключения…";
+    const result = await api("/api/settings/ai/check", { method: "POST" });
+    if (result.ok) {
+      const method = result.method === "models" ? "через /models" : "тестовым запросом";
+      $("#ai-connection").textContent = `Подключение успешно (${method}); модель: ${result.model || "—"}`;
+    } else {
+      $("#ai-connection").textContent = `Ошибка (${result.error_code}): ${result.error}`;
+    }
+  } catch (error) {
+    $("#ai-connection").textContent = `Ошибка: ${error.message}`;
+  }
+}
+
+async function loadAIModels() {
+  try {
+    await saveAISettings();
+    $("#ai-models-status").textContent = "Загрузка моделей…";
+    const result = await api("/api/settings/ai/models");
+    if (!result.ok) {
+      $("#ai-models-status").textContent = `Список моделей недоступен (${result.error_code}): ${result.error}. Укажите модель вручную.`;
+      return;
+    }
+    $("#ai-model-options").innerHTML = result.models
+      .map((model) => `<option value="${escapeHtml(model)}"></option>`)
+      .join("");
+    $("#ai-models-status").textContent = result.models.length
+      ? `Получено моделей: ${result.models.length}. Начните вводить название модели.`
+      : "Сервер вернул пустой список моделей. Укажите модель вручную.";
+  } catch (error) {
+    $("#ai-models-status").textContent = `Ошибка: ${error.message}`;
+  }
+}
+
+async function clearAIKey() {
+  if (!confirm("Удалить сохранённый API Key AI-провайдера?")) return;
+  try {
+    const data = await api("/api/settings/ai/key", { method: "DELETE" });
+    $("#ai-api-key").value = "";
+    $("#ai-api-key").placeholder = data.api_key_configured
+      ? "Сохранён (не отображается)"
+      : "Не настроено";
+    $("#ai-status").textContent = data.api_key_configured
+      ? "API Key сохранён"
+      : "API Key не настроен";
+    toast("API Key удалён");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function toggleAIKey() {
+  const input = $("#ai-api-key");
+  input.type = input.type === "password" ? "text" : "password";
+  $("#toggle-ai-key").textContent = input.type === "password" ? "Показать" : "Скрыть";
+}
+
+async function loadAIProfiles() {
+  aiProfilesCache = await api("/api/ai/profiles");
+  const tbody = $("#ai-profiles-table");
+  if (tbody) {
+    tbody.innerHTML = aiProfilesCache.map((p) => `
+      <tr>
+        <td>${p.id}</td>
+        <td>${fmt(p.name)}</td>
+        <td class="prompt-cell" title="${escapeHtml(p.description || "")}">${fmt(p.description || "—")}</td>
+        <td>${p.version}</td>
+        <td>${p.enabled ? '<span class="badge ok">вкл</span>' : '<span class="badge unknown">выкл</span>'}</td>
+        <td>${p.usage_count ?? 0}</td>
+        <td>${fmtDate(p.updated_at)}</td>
+        <td class="actions">
+          <button class="btn small secondary" data-ai-action="edit" data-id="${p.id}">Изменить</button>
+          <button class="btn small secondary" data-ai-action="toggle" data-id="${p.id}">${p.enabled ? "Отключить" : "Включить"}</button>
+          <button class="btn small" data-ai-action="test" data-id="${p.id}">Тест</button>
+          <button class="btn small danger" data-ai-action="delete" data-id="${p.id}">Удалить</button>
+        </td>
+      </tr>
+    `).join("") || `<tr><td colspan="8" class="muted">Профилей нет</td></tr>`;
+  }
+  populateSearchAIProfiles();
+}
+
+async function loadAIProviderState() {
+  const el = $("#ai-provider-state");
+  if (!el) return;
+  try {
+    const data = await api("/api/settings/ai");
+    if (!data.base_url || !data.model) {
+      el.textContent = "AI-провайдер не настроен: укажите Base URL и Model в разделе «Настройки» → «AI-провайдер».";
+    } else {
+      el.textContent = `AI-провайдер: ${data.provider_name || "AI Provider"}, модель: ${data.model}. Тест профиля использует эти настройки.`;
+    }
+  } catch (error) {
+    el.textContent = `Не удалось получить состояние AI-провайдера: ${error.message}`;
+  }
+}
+
+async function loadAIStats() {
+  const root = $("#ai-stats");
+  if (!root) return;
+  try {
+    const data = await api("/api/ai/stats");
+    const verdicts = data.by_verdict || {};
+    root.innerHTML = [
+      statCard("Проанализировано", data.total_analyzed ?? 0),
+      statCard("Средний score", data.average_score ?? "—"),
+      statCard("Без анализа", data.unanalyzed ?? 0),
+      statCard("priority", verdicts.priority ?? 0),
+      statCard("interesting", verdicts.interesting ?? 0),
+      statCard("questionable", verdicts.questionable ?? 0),
+      statCard("uninteresting", verdicts.uninteresting ?? 0),
+      statCard("insufficient_data", verdicts.insufficient_data ?? 0),
+    ].join("");
+  } catch (error) {
+    root.innerHTML = `<p class="muted">Не удалось получить AI-статистику: ${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function openAIProfileModal(profile = null) {
+  $("#ai-profile-modal").classList.remove("hidden");
+  $("#ai-profile-modal-title").textContent = profile ? "Изменить AI-профиль" : "Новый AI-профиль";
+  $("#ai-profile-id").value = profile ? profile.id : "";
+  $("#ai-profile-name").value = profile ? profile.name : "";
+  $("#ai-profile-description").value = profile ? profile.description || "" : "";
+  $("#ai-profile-prompt").value = profile ? profile.prompt : "";
+  $("#ai-profile-enabled").checked = profile ? Boolean(profile.enabled) : true;
+}
+
+function closeAIProfileModal() {
+  $("#ai-profile-modal").classList.add("hidden");
+}
+
+async function submitAIProfileForm(event) {
+  event.preventDefault();
+  const id = $("#ai-profile-id").value;
+  const payload = {
+    name: $("#ai-profile-name").value.trim(),
+    description: $("#ai-profile-description").value.trim(),
+    prompt: $("#ai-profile-prompt").value.trim(),
+    enabled: $("#ai-profile-enabled").checked,
+  };
+  try {
+    if (id) {
+      await api(`/api/ai/profiles/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+    } else {
+      await api("/api/ai/profiles", { method: "POST", body: JSON.stringify(payload) });
+    }
+    closeAIProfileModal();
+    await loadAIProfiles();
+    toast("AI-профиль сохранён");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function deleteAIProfile(profile) {
+  const usage = Number(profile.usage_count || 0);
+  let detach = false;
+  if (usage > 0) {
+    if (!confirm(`Профиль «${profile.name}» используется ${usage} поисками. Отвязать профиль от поисков и удалить?`)) return;
+    detach = true;
+  } else if (!confirm(`Удалить AI-профиль «${profile.name}»?`)) {
+    return;
+  }
+  try {
+    await api(`/api/ai/profiles/${profile.id}${detach ? "?detach_searches=true" : ""}`, { method: "DELETE" });
+    await loadAIProfiles();
+    toast("AI-профиль удалён");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function handleAIProfileAction(event) {
+  const button = event.target.closest("button[data-ai-action]");
+  if (!button) return;
+  const id = Number(button.dataset.id);
+  const action = button.dataset.aiAction;
+  const profile = aiProfilesCache.find((p) => p.id === id);
+  if (!profile) return;
+  try {
+    if (action === "edit") {
+      openAIProfileModal(profile);
+    } else if (action === "toggle") {
+      await api(`/api/ai/profiles/${id}/${profile.enabled ? "disable" : "enable"}`, { method: "POST" });
+      await loadAIProfiles();
+      toast(profile.enabled ? "AI-профиль отключён" : "AI-профиль включён");
+    } else if (action === "test") {
+      await openAITestModal(profile);
+    } else if (action === "delete") {
+      await deleteAIProfile(profile);
+    }
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function openAITestModal(profile) {
+  $("#ai-test-modal").classList.remove("hidden");
+  $("#ai-test-modal").dataset.profileId = profile.id;
+  $("#ai-test-profile").textContent = `Профиль: ${profile.name} (версия ${profile.version})`;
+  $("#ai-test-status").textContent = "";
+  $("#ai-test-result").classList.add("hidden");
+  $("#ai-test-result").innerHTML = "";
+  try {
+    const data = await api("/api/listings?page_size=100&sort=first_seen_desc");
+    $("#ai-test-listing").innerHTML = data.items.map(
+      (x) => `<option value="${escapeHtml(x.avito_id)}">${escapeHtml(x.avito_id)} — ${escapeHtml(x.title || "")}</option>`
+    ).join("") || `<option value="">Нет объявлений</option>`;
+  } catch (error) {
+    $("#ai-test-status").textContent = `Не удалось загрузить объявления: ${error.message}`;
+  }
+}
+
+function closeAITestModal() {
+  $("#ai-test-modal").classList.add("hidden");
+}
+
+function renderAIList(title, items) {
+  if (!items || !items.length) return "";
+  return `<div class="ai-result-section"><h3>${escapeHtml(title)}</h3><ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>`;
+}
+
+function renderAITestResult(data) {
+  const status = $("#ai-test-status");
+  const root = $("#ai-test-result");
+  if (!data.ok) {
+    status.textContent = `Ошибка (${data.error_code || "unknown"}): ${data.error || "неизвестная ошибка"}`;
+    root.classList.add("hidden");
+    root.innerHTML = "";
+    return;
+  }
+  const result = data.result || {};
+  status.textContent = `JSON валиден, схема ${result.schema_version || "—"}.`;
+  root.innerHTML = `
+    <div class="ai-result-grid">
+      <div class="item"><div class="label">Профиль</div><div class="value">${escapeHtml(data.profile?.name || "—")} v${escapeHtml(data.profile?.version ?? "—")}</div></div>
+      <div class="item"><div class="label">Объявление</div><div class="value">${escapeHtml(data.listing?.avito_id || "—")}</div></div>
+      <div class="item"><div class="label">Score</div><div class="value">${escapeHtml(result.score ?? "—")}</div></div>
+      <div class="item"><div class="label">Verdict</div><div class="value">${escapeHtml(result.verdict || "—")}</div></div>
+      <div class="item"><div class="label">Confidence</div><div class="value">${escapeHtml(result.confidence || "—")}</div></div>
+      <div class="item"><div class="label">Модель</div><div class="value">${escapeHtml(data.model || "—")}</div></div>
+    </div>
+    <div class="ai-result-section"><h3>Заключение</h3><p>${escapeHtml(result.summary || "—")}</p></div>
+    ${renderAIList("Положительные факторы", result.positive_factors)}
+    ${renderAIList("Отрицательные факторы", result.negative_factors)}
+    ${renderAIList("Неизвестные факторы", result.unknown_factors)}
+    ${renderAIList("Риски", result.risks)}
+    ${renderAIList("Evidence", result.evidence)}
+    <div class="ai-result-section"><h3>Рекомендация</h3><p>${escapeHtml(result.recommendation || "—")}</p></div>
+    <details><summary>JSON результата</summary><pre class="ai-json">${escapeHtml(JSON.stringify(result, null, 2))}</pre></details>
+    <details><summary>Сырой ответ AI</summary><pre class="ai-json">${escapeHtml(data.raw_content || "")}</pre></details>
+  `;
+  root.classList.remove("hidden");
+}
+
+async function runAITest() {
+  const profileId = $("#ai-test-modal").dataset.profileId;
+  const avitoId = $("#ai-test-listing").value;
+  const status = $("#ai-test-status");
+  if (!avitoId) {
+    status.textContent = "Выберите объявление для теста.";
+    return;
+  }
+  const button = $("#ai-test-run");
+  button.disabled = true;
+  status.textContent = "Запрос к AI-провайдеру…";
+  try {
+    const data = await api(`/api/ai/profiles/${profileId}/test`, {
+      method: "POST",
+      body: JSON.stringify({ avito_id: avitoId }),
+    });
+    renderAITestResult(data);
+  } catch (error) {
+    status.textContent = `Ошибка: ${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function loadMaintenance() {
   const status = $("#maintenance-status");
   if (!status) return;
@@ -596,7 +1058,7 @@ async function loadMaintenance() {
     const counts = data.counts || {};
     const total = data.total_accumulated ?? 0;
     status.textContent = data.can_cleanup
-      ? `Накоплено записей: ${total}. Объявления: ${counts.listings ?? 0}, история цен: ${counts.price_history ?? 0}, история статусов: ${counts.listing_status_history ?? 0}, связи: ${counts.listing_searches ?? 0}, запуски: ${counts.scan_history ?? 0}, Telegram: ${(counts.telegram_outbox ?? 0) + (counts.telegram_delivery_history ?? 0) + (counts.telegram_suppressed_events ?? 0)}.`
+      ? `Накоплено записей: ${total}. Объявления: ${counts.listings ?? 0}, история цен: ${counts.price_history ?? 0}, история статусов: ${counts.listing_status_history ?? 0}, связи: ${counts.listing_searches ?? 0}, запуски: ${counts.scan_history ?? 0}, AI-анализы: ${counts.ai_analyses ?? 0}, Telegram: ${(counts.telegram_outbox ?? 0) + (counts.telegram_delivery_history ?? 0) + (counts.telegram_suppressed_events ?? 0)}.`
       : `Очистка недоступна: ${data.reason || "не удалось подтвердить отсутствие активного сбора"}.`;
     const button = $("#db-cleanup");
     if (button) button.disabled = !data.can_cleanup;
@@ -628,6 +1090,7 @@ function renderCleanupResult(result) {
     listing_status_history: "История статусов",
     listing_searches: "Связи объявление-поиск",
     scan_history: "История запусков",
+    ai_analyses: "AI-анализы",
     telegram_outbox: "Очередь Telegram",
     telegram_delivery_history: "История доставки Telegram",
     telegram_suppressed_events: "Подавленные уведомления",
@@ -697,6 +1160,18 @@ function bindCommon() {
   $("#telegram-check")?.addEventListener("click", checkTelegram);
   $("#telegram-test")?.addEventListener("click", testTelegram);
   $("#timezone-form")?.addEventListener("submit", saveTimezone);
+  $("#ai-form")?.addEventListener("submit", saveAI);
+  $("#ai-check")?.addEventListener("click", checkAI);
+  $("#ai-models")?.addEventListener("click", loadAIModels);
+  $("#ai-clear-key")?.addEventListener("click", clearAIKey);
+  $("#toggle-ai-key")?.addEventListener("click", toggleAIKey);
+  $("#add-ai-profile")?.addEventListener("click", () => openAIProfileModal());
+  $("#refresh-ai-profiles")?.addEventListener("click", () => loadAIProfiles().catch((e) => toast(e.message, true)));
+  $("#ai-profile-cancel")?.addEventListener("click", closeAIProfileModal);
+  $("#ai-profile-form")?.addEventListener("submit", submitAIProfileForm);
+  $("#ai-profiles-table")?.addEventListener("click", handleAIProfileAction);
+  $("#ai-test-close")?.addEventListener("click", closeAITestModal);
+  $("#ai-test-run")?.addEventListener("click", runAITest);
   $("#db-cleanup")?.addEventListener("click", openCleanupModal);
   $("#cleanup-cancel")?.addEventListener("click", closeCleanupModal);
   $("#cleanup-confirm")?.addEventListener("click", runCleanup);
@@ -712,11 +1187,12 @@ async function init() {
   bindCommon();
   try {
     if (page === "dashboard") await loadDashboard();
-    if (page === "searches") await loadSearches();
+    if (page === "searches") { await loadAIProfiles(); await loadSearches(); }
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") await loadScheduler();
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadMaintenance(); }
+    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadMaintenance(); }
+    if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {
     toast(error.message, true);

@@ -41,7 +41,7 @@
         <tr>
           <th>ID</th><th>Название</th><th>URL</th><th>Интервал</th>
           <th>Вкл.</th><th>Последний запуск</th><th>Следующий запуск</th>
-          <th>Статус</th><th>Ошибка</th><th>Действия</th>
+          <th>Статус</th><th>Ошибка</th><th>AI-профиль</th><th>Действия</th>
         </tr>
       </thead>
       <tbody id="searches-table"></tbody>
@@ -57,6 +57,9 @@
       <label>Название<input id="search-name" required maxlength="200"></label>
       <label>URL<input id="search-url" required maxlength="2000"></label>
       <label>Интервал, минут<input id="search-interval" type="number" min="1" max="10080" value="60" required></label>
+      <label>AI-профиль
+        <select id="search-ai-profile"><option value="">Нет</option></select>
+      </label>
       <label class="checkbox"><input id="search-enabled" type="checkbox" checked> Включён</label>
       <div class="modal-actions">
         <button type="button" class="btn secondary" id="search-cancel">Отмена</button>
@@ -102,6 +105,25 @@
         <option value="unknown">Неизвестно</option>
       </select>
     </label>
+    <label>AI verdict
+      <select id="filter-ai-verdict">
+        <option value="">Все</option>
+        <option value="priority">priority</option>
+        <option value="interesting">interesting</option>
+        <option value="questionable">questionable</option>
+        <option value="uninteresting">uninteresting</option>
+        <option value="insufficient_data">insufficient_data</option>
+      </select>
+    </label>
+    <label>AI score от<input id="filter-ai-score-min" type="number" min="0" max="100"></label>
+    <label>AI score до<input id="filter-ai-score-max" type="number" min="0" max="100"></label>
+    <label>AI-анализ
+      <select id="filter-ai-analyzed">
+        <option value="">Все</option>
+        <option value="true">Только проанализированные</option>
+        <option value="false">Только без анализа</option>
+      </select>
+    </label>
     <label>Сортировка
       <select id="filter-sort">
         <option value="first_seen_desc">Новые обнаружения</option>
@@ -121,7 +143,7 @@
         <tr>
           <th>Название</th><th>Цена</th><th>Город</th><th>Публикация</th>
           <th>Первое обнаружение</th><th>Последнее обнаружение</th>
-          <th>Статус</th><th>Готов к отправке</th>
+          <th>Статус</th><th>AI</th><th>Готов к отправке</th>
           <th>Поиски</th><th>Ссылка</th>
         </tr>
       </thead>
@@ -241,6 +263,42 @@
     </div>
   </div>
 
+  <div class="panel narrow" id="ai-settings">
+    <h2>AI-провайдер</h2>
+    <p class="muted">
+      OpenAI Compatible API. Один активный провайдер. API Key хранится через
+      DPAPI и не возвращается в интерфейс.
+    </p>
+    <form id="ai-form">
+      <label>Provider name<input id="ai-provider-name" maxlength="200" placeholder="AI Provider"></label>
+      <label>Base URL<input id="ai-base-url" maxlength="2000" placeholder="https://api.example.com/v1"></label>
+      <label>API Key
+        <div class="token-row">
+          <input id="ai-api-key" type="password" autocomplete="new-password" maxlength="2000" placeholder="Не настроено">
+          <button type="button" class="btn secondary" id="toggle-ai-key">Показать</button>
+        </div>
+      </label>
+      <label>Model
+        <input id="ai-model" list="ai-model-options" maxlength="200" placeholder="model-name">
+        <datalist id="ai-model-options"></datalist>
+      </label>
+      <div class="ai-params">
+        <label>Temperature<input id="ai-temperature" type="number" min="0" max="2" step="0.1" value="0.1"></label>
+        <label>Max tokens<input id="ai-max-tokens" type="number" min="1" max="200000" value="4096"></label>
+        <label>Timeout, сек<input id="ai-timeout" type="number" min="1" max="600" value="120"></label>
+      </div>
+      <p class="muted" id="ai-status">Не настроено</p>
+      <p class="muted" id="ai-connection"></p>
+      <p class="muted" id="ai-models-status"></p>
+      <div class="actions">
+        <button type="submit" class="btn">Сохранить</button>
+        <button type="button" class="btn secondary" id="ai-check">Проверить подключение</button>
+        <button type="button" class="btn secondary" id="ai-models">Получить модели</button>
+        <button type="button" class="btn danger" id="ai-clear-key">Удалить ключ</button>
+      </div>
+    </form>
+  </div>
+
   <div class="panel telegram-history-panel">
     <h2>История Telegram</h2>
     <div class="telegram-history-scroll">
@@ -321,6 +379,66 @@
       <button type="button" class="btn secondary" id="cleanup-cancel">Отмена</button>
       <button type="button" class="btn danger" id="cleanup-confirm">Очистить базу</button>
     </div>
+  </div>
+</div>
+{% endif %}
+
+{% if active_page == 'ai_profiles' %}
+<section>
+  <div class="page-head">
+    <h1>AI-профили</h1>
+    <div class="actions">
+      <button class="btn" id="add-ai-profile">Добавить профиль</button>
+      <button class="btn secondary" id="refresh-ai-profiles">Обновить</button>
+    </div>
+  </div>
+  <p class="muted" id="ai-provider-state">Проверка AI-провайдера…</p>
+  <div id="ai-stats" class="stats-grid"></div>
+  <div class="panel table-wrap">
+    <table class="ai-profiles-table">
+      <thead>
+        <tr>
+          <th>ID</th><th>Название</th><th>Описание</th><th>Версия</th>
+          <th>Вкл.</th><th>Поисков</th><th>Обновлён</th><th>Действия</th>
+        </tr>
+      </thead>
+      <tbody id="ai-profiles-table"></tbody>
+    </table>
+  </div>
+</section>
+
+<div class="modal hidden" id="ai-profile-modal">
+  <div class="modal-card">
+    <h2 id="ai-profile-modal-title">AI-профиль</h2>
+    <form id="ai-profile-form">
+      <input type="hidden" id="ai-profile-id">
+      <label>Название<input id="ai-profile-name" required maxlength="200"></label>
+      <label>Описание<input id="ai-profile-description" maxlength="2000"></label>
+      <label>Критерии интереса (промт)
+        <textarea id="ai-profile-prompt" rows="12" required maxlength="20000" placeholder="Опишите обычным текстом, что вас интересует в объявлениях..."></textarea>
+      </label>
+      <label class="checkbox"><input id="ai-profile-enabled" type="checkbox" checked> Профиль активен</label>
+      <div class="modal-actions">
+        <button type="button" class="btn secondary" id="ai-profile-cancel">Отмена</button>
+        <button type="submit" class="btn">Сохранить</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal hidden" id="ai-test-modal">
+  <div class="modal-card ai-test-card">
+    <h2>Тест AI-профиля</h2>
+    <p class="muted" id="ai-test-profile"></p>
+    <label>Объявление
+      <select id="ai-test-listing"></select>
+    </label>
+    <div class="actions">
+      <button type="button" class="btn" id="ai-test-run">Запустить тест</button>
+      <button type="button" class="btn secondary" id="ai-test-close">Закрыть</button>
+    </div>
+    <p class="muted" id="ai-test-status"></p>
+    <div id="ai-test-result" class="ai-test-result hidden"></div>
   </div>
 </div>
 {% endif %}

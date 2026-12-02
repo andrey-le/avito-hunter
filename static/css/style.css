@@ -177,6 +177,74 @@ form label { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12p
 .listing-status .status-text { color: var(--text); }
 .listing-status.gray .status-text { color: var(--muted); }
 #timezone-select { width: 100%; }
+.ai-params {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.ai-params label { margin-bottom: 0; }
+@media (max-width: 700px) {
+  .ai-params { grid-template-columns: 1fr; }
+}
+textarea {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 9px;
+  font-size: 13px;
+  font-family: inherit;
+  background: #fff;
+  color: var(--text);
+  resize: vertical;
+}
+.ai-profiles-table { min-width: 980px; }
+.ai-profiles-table td.prompt-cell {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-test-card { width: min(920px, 100%); }
+.ai-analysis-controls {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: end;
+  margin-bottom: 10px;
+}
+.ai-analysis-controls label { margin-bottom: 0; }
+.ai-analysis-controls select { min-width: 220px; }
+.ai-test-result {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.ai-result-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.ai-result-grid .item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.ai-result-grid .label { color: var(--muted); font-size: 12px; }
+.ai-result-grid .value { font-size: 18px; font-weight: 700; margin-top: 4px; }
+.ai-result-section { margin-top: 10px; }
+.ai-result-section h3 { font-size: 14px; margin: 0 0 6px; }
+.ai-result-section ul { margin: 0; padding-left: 20px; }
+.ai-result-section li { margin-bottom: 3px; }
+.ai-json {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: #0f172a;
+  color: #d1e7ff;
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 12px;
+}
 .telegram-history-panel { overflow: hidden; }
 .telegram-history-scroll {
   max-height: 380px;

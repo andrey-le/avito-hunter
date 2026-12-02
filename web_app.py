@@ -24,6 +24,9 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
 
 import avito_db
+import ai_analysis
+import ai_analysis_service
+import ai_provider
 import maintenance
 import scheduler as scheduler_module
 import scheduler_manager as scheduler_manager_module
@@ -39,6 +42,7 @@ STOP_FILE = ROOT / "scheduler.stop"
 HOST = "127.0.0.1"
 PORT = 8000
 _START_LOCK = threading.Lock()
+AI_LOGGER = logging.getLogger("avito_ai")
 
 
 class SearchCreate(BaseModel):
@@ -46,6 +50,7 @@ class SearchCreate(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
     interval_minutes: int = Field(default=60, ge=1, le=10080)
     enabled: bool = True
+    ai_profile_id: int | None = None
 
     @field_validator("url")
     @classmethod
@@ -61,6 +66,8 @@ class SearchUpdate(BaseModel):
     url: str | None = Field(default=None, min_length=1, max_length=2000)
     interval_minutes: int | None = Field(default=None, ge=1, le=10080)
     enabled: bool | None = None
+    ai_profile_id: int | None = None
+    clear_ai_profile: bool = False
 
     @field_validator("url")
     @classmethod
@@ -90,6 +97,47 @@ class TelegramSettingsUpdate(BaseModel):
 
 class TimezoneUpdate(BaseModel):
     timezone: str = Field(min_length=1, max_length=100)
+
+
+class AISettingsUpdate(BaseModel):
+    provider_name: str = Field(default="AI Provider", max_length=200)
+    base_url: str = Field(default="", max_length=2000)
+    model: str = Field(default="", max_length=200)
+    temperature: float = Field(default=0.1, ge=0, le=2)
+    max_tokens: int = Field(default=4096, ge=1, le=200000)
+    timeout_seconds: int = Field(default=120, ge=1, le=600)
+    api_key: str | None = Field(default=None, max_length=2000)
+    clear_api_key: bool = False
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if value and not value.startswith(("http://", "https://")):
+            raise ValueError("Base URL must start with http:// or https://")
+        return value
+
+
+class AIProfileCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    prompt: str = Field(min_length=1, max_length=20000)
+    enabled: bool = True
+
+
+class AIProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    prompt: str | None = Field(default=None, min_length=1, max_length=20000)
+    enabled: bool | None = None
+
+
+class AIProfileTestRequest(BaseModel):
+    avito_id: str = Field(min_length=1, max_length=200)
+
+
+class AIAnalysisRequest(BaseModel):
+    profile_id: int | None = None
 
 
 class CleanupRequest(BaseModel):
@@ -201,6 +249,17 @@ def create_app(
             value, avito_db.get_display_timezone(conn)
         )
 
+    def ai_config(conn) -> ai_provider.AIConfig:
+        settings = avito_db.get_ai_settings(conn)
+        try:
+            api_key = avito_db.get_ai_api_key(conn)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Не удалось прочитать сохранённый API Key",
+            ) from exc
+        return ai_provider.AIConfig.from_settings(settings, api_key)
+
     def scheduler_running() -> bool:
         if manager is not None:
             return manager.is_running
@@ -262,6 +321,10 @@ def create_app(
     def page_settings(request: Request):
         return render(request, "settings")
 
+    @app.get("/ai-profiles", response_class=HTMLResponse)
+    def page_ai_profiles(request: Request):
+        return render(request, "ai_profiles")
+
     @app.get("/api/stats")
     def api_stats(conn=Depends(get_conn)):
         return localize(
@@ -276,15 +339,26 @@ def create_app(
     def api_searches(conn=Depends(get_conn)):
         return localize([dict(row) for row in avito_db.list_searches(conn)], conn)
 
+    @app.get("/api/searches/{search_id}")
+    def api_get_search(search_id: int, conn=Depends(get_conn)):
+        row = avito_db.get_search(conn, search_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Поиск не найден")
+        return localize(dict(row), conn)
+
     @app.post("/api/searches", status_code=201)
     def api_create_search(payload: SearchCreate, conn=Depends(get_conn)):
-        search_id = avito_db.create_search(
-            conn,
-            name=payload.name,
-            url=payload.url,
-            interval_minutes=payload.interval_minutes,
-            enabled=payload.enabled,
-        )
+        try:
+            search_id = avito_db.create_search(
+                conn,
+                name=payload.name,
+                url=payload.url,
+                interval_minutes=payload.interval_minutes,
+                enabled=payload.enabled,
+                ai_profile_id=payload.ai_profile_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return localize(dict(avito_db.get_search(conn, search_id)), conn)
 
     @app.put("/api/searches/{search_id}")
@@ -301,6 +375,15 @@ def create_app(
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Поиск не найден")
+        if payload.clear_ai_profile:
+            row = avito_db.set_search_ai_profile(conn, search_id, None)
+        elif payload.ai_profile_id is not None:
+            try:
+                row = avito_db.set_search_ai_profile(
+                    conn, search_id, payload.ai_profile_id
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         return localize(dict(row), conn)
 
     @app.post("/api/searches/{search_id}/enable")
@@ -337,6 +420,10 @@ def create_app(
         ready: str | None = None,
         new_only: bool = False,
         price_changed: bool = False,
+        ai_verdict: str | None = None,
+        ai_score_min: int | None = Query(default=None, ge=0, le=100),
+        ai_score_max: int | None = Query(default=None, ge=0, le=100),
+        ai_analyzed: bool | None = None,
         sort: str = "first_seen_desc",
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=25, ge=1, le=100),
@@ -352,6 +439,20 @@ def create_app(
                     status_code=422,
                     detail=f"{name} must be true, false or unknown",
                 )
+        if ai_verdict is not None and ai_verdict not in ai_analysis.VERDICTS:
+            raise HTTPException(
+                status_code=422,
+                detail="ai_verdict must be a supported verdict",
+            )
+        if (
+            ai_score_min is not None
+            and ai_score_max is not None
+            and ai_score_min > ai_score_max
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="ai_score_min must be <= ai_score_max",
+            )
         if sort not in (
             "first_seen_desc",
             "published_desc",
@@ -372,6 +473,10 @@ def create_app(
                 ready=ready,
                 new_only=new_only,
                 price_changed=price_changed,
+                ai_verdict=ai_verdict,
+                ai_score_min=ai_score_min,
+                ai_score_max=ai_score_max,
+                ai_analyzed=ai_analyzed,
                 sort=sort,
                 page=page,
                 page_size=page_size,
@@ -385,6 +490,36 @@ def create_app(
         if detail is None:
             raise HTTPException(status_code=404, detail="Объявление не найдено")
         return localize(detail, conn)
+
+    @app.get("/api/listings/{avito_id}/ai-analysis")
+    def api_get_listing_ai_analysis(avito_id: str, conn=Depends(get_conn)):
+        if avito_db.get_listing(conn, avito_id) is None:
+            raise HTTPException(status_code=404, detail="Объявление не найдено")
+        return {"analysis": avito_db.get_ai_analysis(conn, avito_id)}
+
+    @app.post("/api/listings/{avito_id}/ai-analysis")
+    def api_run_listing_ai_analysis(
+        avito_id: str, payload: AIAnalysisRequest | None = None
+    ):
+        profile_id = payload.profile_id if payload is not None else None
+        result = ai_analysis_service.analyze_listing_and_save(
+            resolved_db, avito_id, profile_id=profile_id
+        )
+        if not result.get("ok"):
+            code = result.get("error_code")
+            if code == "listing_not_found":
+                raise HTTPException(
+                    status_code=404, detail=result.get("error")
+                )
+            if code == "analysis_in_progress":
+                raise HTTPException(
+                    status_code=409, detail=result.get("error")
+                )
+        return result
+
+    @app.get("/api/ai/stats")
+    def api_ai_stats(conn=Depends(get_conn)):
+        return avito_db.get_ai_analysis_stats(conn)
 
     @app.get("/api/listings/{avito_id}/price-history")
     def api_price_history(avito_id: str, conn=Depends(get_conn)):
@@ -639,6 +774,243 @@ def create_app(
             "timezone": value,
             "default": avito_db.DEFAULT_TIMEZONE,
             "options": avito_db.get_timezone_options(),
+        }
+
+    @app.get("/api/settings/ai")
+    def api_get_ai(conn=Depends(get_conn)):
+        return avito_db.get_ai_settings(conn)
+
+    @app.put("/api/settings/ai")
+    def api_set_ai(payload: AISettingsUpdate, conn=Depends(get_conn)):
+        try:
+            return avito_db.set_ai_settings(
+                conn,
+                provider_name=payload.provider_name,
+                base_url=payload.base_url,
+                model=payload.model,
+                temperature=payload.temperature,
+                max_tokens=payload.max_tokens,
+                timeout_seconds=payload.timeout_seconds,
+                api_key=payload.api_key,
+                clear_api_key=payload.clear_api_key,
+            )
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Не удалось сохранить API Key AI-провайдера",
+            ) from exc
+
+    @app.delete("/api/settings/ai/key")
+    def api_clear_ai_key(conn=Depends(get_conn)):
+        avito_db.clear_ai_api_key(conn)
+        return avito_db.get_ai_settings(conn)
+
+    @app.post("/api/settings/ai/check")
+    def api_check_ai(conn=Depends(get_conn)):
+        config = ai_config(conn)
+        return ai_provider.check_connection(config)
+
+    @app.get("/api/settings/ai/models")
+    def api_ai_models(conn=Depends(get_conn)):
+        config = ai_config(conn)
+        return ai_provider.models_result(config)
+
+    @app.get("/api/ai/profiles")
+    def api_ai_profiles(conn=Depends(get_conn)):
+        return localize(
+            [dict(row) for row in avito_db.list_ai_profiles(conn)], conn
+        )
+
+    @app.post("/api/ai/profiles", status_code=201)
+    def api_create_ai_profile(
+        payload: AIProfileCreate, conn=Depends(get_conn)
+    ):
+        try:
+            profile_id = avito_db.create_ai_profile(
+                conn,
+                name=payload.name,
+                description=payload.description,
+                prompt=payload.prompt,
+                enabled=payload.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return localize(
+            dict(avito_db.get_ai_profile(conn, profile_id)), conn
+        )
+
+    @app.get("/api/ai/profiles/{profile_id}")
+    def api_get_ai_profile(profile_id: int, conn=Depends(get_conn)):
+        row = avito_db.get_ai_profile(conn, profile_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="AI-профиль не найден")
+        return localize(dict(row), conn)
+
+    @app.put("/api/ai/profiles/{profile_id}")
+    def api_update_ai_profile(
+        profile_id: int,
+        payload: AIProfileUpdate,
+        conn=Depends(get_conn),
+    ):
+        try:
+            row = avito_db.update_ai_profile(
+                conn,
+                profile_id,
+                name=payload.name,
+                description=payload.description,
+                prompt=payload.prompt,
+                enabled=payload.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail="AI-профиль не найден")
+        return localize(dict(row), conn)
+
+    @app.delete("/api/ai/profiles/{profile_id}")
+    def api_delete_ai_profile(
+        profile_id: int,
+        detach_searches: bool = False,
+        conn=Depends(get_conn),
+    ):
+        try:
+            deleted = avito_db.delete_ai_profile(
+                conn, profile_id, detach_searches=detach_searches
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="AI-профиль не найден")
+        return {"deleted": True}
+
+    @app.post("/api/ai/profiles/{profile_id}/enable")
+    def api_enable_ai_profile(profile_id: int, conn=Depends(get_conn)):
+        if not avito_db.set_ai_profile_enabled(conn, profile_id, True):
+            raise HTTPException(status_code=404, detail="AI-профиль не найден")
+        return localize(
+            dict(avito_db.get_ai_profile(conn, profile_id)), conn
+        )
+
+    @app.post("/api/ai/profiles/{profile_id}/disable")
+    def api_disable_ai_profile(profile_id: int, conn=Depends(get_conn)):
+        if not avito_db.set_ai_profile_enabled(conn, profile_id, False):
+            raise HTTPException(status_code=404, detail="AI-профиль не найден")
+        return localize(
+            dict(avito_db.get_ai_profile(conn, profile_id)), conn
+        )
+
+    @app.get("/api/ai/profiles/{profile_id}/usage")
+    def api_ai_profile_usage(profile_id: int, conn=Depends(get_conn)):
+        if avito_db.get_ai_profile(conn, profile_id) is None:
+            raise HTTPException(status_code=404, detail="AI-профиль не найден")
+        return {
+            "profile_id": profile_id,
+            "searches": [
+                dict(row)
+                for row in avito_db.get_ai_profile_usage(conn, profile_id)
+            ],
+        }
+
+    @app.post("/api/ai/profiles/{profile_id}/test")
+    def api_test_ai_profile(
+        profile_id: int, payload: AIProfileTestRequest
+    ):
+        # Read everything in a short-lived connection and close it before the
+        # network call, so a slow AI request cannot hold a SQLite lock.
+        read_conn = avito_db.connect(resolved_db)
+        try:
+            profile = avito_db.get_ai_profile(read_conn, profile_id)
+            if profile is None:
+                raise HTTPException(
+                    status_code=404, detail="AI-профиль не найден"
+                )
+            listing = avito_db.get_listing(read_conn, payload.avito_id)
+            if listing is None:
+                raise HTTPException(
+                    status_code=404, detail="Объявление не найдено"
+                )
+            settings = avito_db.get_ai_settings(read_conn)
+            try:
+                api_key = avito_db.get_ai_api_key(read_conn)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Не удалось прочитать сохранённый API Key",
+                ) from exc
+        finally:
+            read_conn.close()
+
+        if not profile["enabled"]:
+            return {
+                "ok": False,
+                "error_code": "profile_disabled",
+                "error": "AI-профиль отключён",
+            }
+        if not settings["base_url"] or not settings["model"]:
+            return {
+                "ok": False,
+                "error_code": "ai_not_configured",
+                "error": (
+                    "AI-провайдер не настроен: укажите Base URL и Model "
+                    "в разделе «AI-провайдер»"
+                ),
+            }
+
+        config = ai_provider.AIConfig.from_settings(settings, api_key)
+        listing_payload = ai_analysis.build_listing_payload(listing)
+        try:
+            analysis = ai_analysis.analyze_listing(
+                config, profile, listing_payload
+            )
+        except ai_provider.AIProviderError as exc:
+            safe_message = ai_provider.sanitize_text(exc.message, api_key)
+            AI_LOGGER.warning(
+                "AI profile test failed stage=provider code=%s status=%s error=%s",
+                exc.code,
+                exc.status_code,
+                safe_message,
+            )
+            return {
+                "ok": False,
+                "error_code": exc.code,
+                "error": safe_message,
+                "status_code": exc.status_code,
+            }
+        except ai_analysis.AnalysisValidationError as exc:
+            AI_LOGGER.warning(
+                "AI profile test failed stage=validation error=%s", str(exc)
+            )
+            return {
+                "ok": False,
+                "error_code": "invalid_analysis",
+                "error": str(exc),
+            }
+        except Exception as exc:
+            AI_LOGGER.exception(
+                "AI profile test failed stage=unknown error_type=%s",
+                type(exc).__name__,
+            )
+            return {
+                "ok": False,
+                "error_code": "unknown_error",
+                "error": "Неизвестная ошибка AI-провайдера",
+            }
+
+        return {
+            "ok": True,
+            "profile": {
+                "id": profile["id"],
+                "name": profile["name"],
+                "version": profile["version"],
+            },
+            "listing": {
+                "avito_id": listing["avito_id"],
+                "title": listing["title"],
+            },
+            "result": analysis["result"],
+            "raw_content": analysis["raw_content"],
+            "model": analysis["model"],
+            "usage": analysis["usage"],
         }
 
     @app.get("/api/telegram/status")
