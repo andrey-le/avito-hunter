@@ -258,7 +258,7 @@ python scheduler.py
 - `/listings/{id}` — карточка, история цен и статусов, поиски;
 - `/scheduler` — состояние планировщика, очередь, ошибки, журнал, запуск/остановка;
 - `/history` — `scan_history` с фильтрами;
-- `/settings` — Telegram-настройки.
+- `/settings` — Telegram-настройки и обслуживание базы данных.
 
 UI обновляет локальные данные раз в 20 секунд; запросы к Avito из браузера не выполняются.
 
@@ -271,6 +271,8 @@ UI обновляет локальные данные раз в 20 секунд;
 - `/api/scans` — история запусков;
 - `/api/scheduler/status`, `/api/scheduler/start`, `/api/scheduler/stop`, `/api/scheduler/queue`, `/api/scheduler/log`;
 - `/api/settings/telegram` — настройки без возврата токена;
+- `/api/maintenance/status` — счётчики накопленных данных и доступность очистки;
+- `/api/maintenance/cleanup` — очистка базы только с `{"confirm": true}`;
 - `/api/telegram/status`, `/api/telegram/history`, `/api/telegram/check`, `/api/telegram/test`, `/api/telegram/outbox/{id}/retry`.
 
 FastAPI не запускает Playwright внутри веб-сервера. Ручной запуск:
@@ -355,16 +357,73 @@ FastAPI не запускает Playwright внутри веб-сервера. �
 История отправок доступна на `/settings` и через `/api/telegram/history`.
 Failed-уведомление можно вернуть в очередь кнопкой «Повторить».
 
+### Обслуживание базы данных
+
+На `/settings` есть отдельный блок «Обслуживание базы данных» с кнопкой
+«Очистить базу». Очистка выполняется только после явного подтверждения в
+модальном диалоге и только через Web UI; CLI-команды и автоматической очистки
+нет.
+
+Перед очисткой:
+
+1. Проверяется, что планировщик не удерживает `avito_hunter.lock`.
+2. Проверяется, что в `scan_history` нет записи со статусом `running`.
+3. Создаётся резервная копия в `backups/` через SQLite Backup API
+   (`Connection.backup`), а не простым копированием файла. Это учитывает WAL.
+4. Очистка выполняется в одной транзакции `BEGIN IMMEDIATE`; при любой ошибке
+   выполняется `ROLLBACK`.
+5. До и после очистки выполняется `PRAGMA integrity_check`.
+
+Очищаются только накопленные данные:
+
+- `listings`;
+- `price_history`;
+- `listing_status_history`;
+- `listing_searches`;
+- `scan_history`;
+- `telegram_outbox`;
+- `telegram_delivery_history`.
+
+Сохраняются:
+
+- `search_queries` — URL, `enabled`, интервалы, `next_run_at`, `created_at`;
+- `app_settings` — настройки приложения и Telegram;
+- `telegram_secrets` — зашифрованный Bot Token;
+- Chat ID и имя бота (в `app_settings`).
+
+У `search_queries` сбрасываются только `last_run_at`, `last_status` и
+`last_error`. `scheduler_state` очищается, но файл блокировки работающего
+процесса не удаляется и планировщик принудительно не завершается.
+
+Если планировщик работает или обнаружен активный сбор, API возвращает `409` с
+понятной ошибкой, а данные не изменяются. Повторная очистка пустой базы
+безопасна и создаёт ещё одну резервную копию.
+
+Результат очистки содержит путь к резервной копии, количество удалённых записей
+по каждой таблице, число сброшенных поисков, число очищенных записей
+`scheduler_state` и результат `PRAGMA integrity_check`.
+
 ### Резервное копирование
 
-Перед изменениями создаётся копия:
+Для работающей WAL-базы используется SQLite Backup API, а не копирование
+файла:
 
-```powershell
-Copy-Item avito_hunter.db "backups\avito_hunter_$(Get-Date -Format yyyyMMdd_HHmmss).db"
+```python
+source = sqlite3.connect("avito_hunter.db")
+destination = sqlite3.connect("backups/avito_hunter_YYYYmmdd_HHMMSS.db")
+source.backup(destination)
 ```
 
-Каталог `backups/` содержит копии production-базы, включая
-`avito_hunter_20261202_121453.db`, снятую перед этапом Telegram-уведомлений.
+Каталог `backups/` содержит копии production-базы, включая:
+
+- `avito_hunter_20261202_121453.db` — перед этапом Telegram-уведомлений;
+- `avito_hunter_20261202_150717.db` — перед этапом обслуживания базы,
+  исправления ссылок и вёрстки страницы «Поиски».
+
+Очистка базы автоматически создаёт ещё одну копию в `backups/` перед
+удалением данных. Резервная копия проверяется через
+`PRAGMA integrity_check` и переводится в режим `journal_mode=DELETE`, чтобы
+оставаться одним самодостаточным файлом.
 
 ### Резервирование
 
@@ -391,9 +450,12 @@ python tests\test_scheduler.py
 python tests\test_web.py
 python tests\test_integration.py
 python tests\test_telegram.py
+python tests\test_maintenance.py
+python tests\test_dashboard_ui.py
+python tests\test_searches_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 68/68 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 34/34 passed. Тесты используют отдельные временные БД, mock HTTP и подмену процессов; реальные запросы к Avito и Telegram не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 80/80 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Тесты используют отдельные временные БД, mock HTTP и подмену процессов; реальные запросы к Avito и Telegram не выполняются.
 
 Фикстуры:
 
@@ -750,19 +812,26 @@ Avito отдаёт дату как относительный текст в `[da
 - Не реализованы команды Telegram-бота, управление через Telegram, групповые сводки и изображения объявлений.
 - Планировщик не делает автоматических повторов после ошибки и не запускает поиски параллельно.
 - Нет Docker, облачного сервера и удалённого доступа к Web UI.
+- Очистка базы доступна только через Web UI и требует явного подтверждения;
+  CLI-команды и автоматической очистки нет.
+- Очистка блокируется, пока работает планировщик или сборщик; файл блокировки
+  работающего процесса не удаляется.
 - После аварийного завершения планировщика состояние может отображаться как `unknown`; это явный статус, а не выдуманное «работает».
 - Остановка планировщика ждёт текущий сбор до 30 секунд, затем завершает процесс сборщика.
 
 ## Проверка
 
 ```powershell
-python -m py_compile public_search_probe.py avito_db.py scheduler.py web_app.py
+python -m py_compile public_search_probe.py avito_db.py maintenance.py scheduler.py web_app.py
 python tests\test_db.py
 python tests\test_search_db.py
 python tests\test_scheduler.py
 python tests\test_web.py
 python tests\test_integration.py
 python tests\test_telegram.py
+python tests\test_maintenance.py
+python tests\test_dashboard_ui.py
+python tests\test_searches_ui.py
 python public_search_probe.py --search-id 1
 python avito_db.py --db avito_hunter.db search-list
 python avito_db.py --db avito_hunter.db report
@@ -775,6 +844,6 @@ python web_app.py
 
 Ожидаемый результат на текущем уфимском URL: 1 страница, 40 карточек, 40 уникальных объявлений, 6 primary-дат, 7 кандидатов даты, `title_count=40` из `<title>`, `page-title/count=1` отдельно, `scope=regional`, остановка `no_next_page`. Точные числа зависят от момента запуска и сохраняются в `results/report.json`.
 
-Ожидаемый отчёт production-базы после двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 68/68 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 34/34 passed.
+Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 68/68 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 34/34 passed.
 
 `--max-pages` больше 1 будет ограничен единицей. Если 429 приходит на основной документ, сбор останавливается; XHR 429 фиксируется без повторов. Повторяйте запуск после паузы, а не учащайте запросы.

@@ -164,19 +164,19 @@ def snapshot(conn: sqlite3.Connection) -> dict:
 
 
 def main() -> int:
-    for path in (DB_PATH, ACTIVE_DB, LOCK_DB, ROLLBACK_DB):
+    for path in (ACTIVE_DB, LOCK_DB, ROLLBACK_DB):
         remove_db(path)
-    for path in (BACKUPS_DIR, ACTIVE_BACKUPS, LOCK_BACKUPS, ROLLBACK_BACKUPS):
+    for path in (ACTIVE_BACKUPS, LOCK_BACKUPS, ROLLBACK_BACKUPS):
         fresh_dir(path)
     if API_DIR.exists():
         shutil.rmtree(API_DIR)
     API_DIR.mkdir(parents=True, exist_ok=True)
 
     # A — status endpoint and explicit confirmation.
-    conn = fresh_db(DB_PATH)
+    conn = fresh_db(API_DB)
     seed(conn)
     before = snapshot(conn)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(API_DB))
     response = client.get("/api/maintenance/status")
     check("A: status 200", response.status_code == 200, response.text)
     status = response.json()
@@ -186,6 +186,7 @@ def main() -> int:
     response = client.post("/api/maintenance/cleanup", json={})
     check("A: confirmation required", response.status_code == 400, response.text)
     check("A: data unchanged after refusal", count(conn, "listings") == 40)
+    conn.close()
 
     # B — cleanup through the Web API creates a backup and clears data.
     response = client.post(
@@ -428,15 +429,36 @@ def main() -> int:
     finally:
         lock.release()
 
+    # H2 — API refuses cleanup while a collector has a running scan.
+    conn4 = avito_db.connect(API_DB)
+    running_scan_id = avito_db.start_scan(conn4, search_id=1)
+    conn4.close()
+    response = client.post(
+        "/api/maintenance/cleanup", json={"confirm": True}
+    )
+    check("H2: API active scan 409", response.status_code == 409, response.text)
+    check(
+        "H2: API error mentions collection",
+        "сбор" in response.text.lower(),
+        response.text,
+    )
+    conn4 = avito_db.connect(API_DB)
+    avito_db.finish_scan(
+        conn4,
+        running_scan_id,
+        status="failed",
+        errors=["test cleanup"],
+    )
+    conn4.close()
+
     # I — tests never use the production database.
     production = ROOT / "avito_hunter.db"
-    check("I: temp DB is not production", DB_PATH.resolve() != production.resolve())
     check("I: API DB is not production", API_DB.resolve() != production.resolve())
 
     # Cleanup.
-    for path in (DB_PATH, ACTIVE_DB, LOCK_DB, ROLLBACK_DB):
+    for path in (ACTIVE_DB, LOCK_DB, ROLLBACK_DB):
         remove_db(path)
-    for path in (BACKUPS_DIR, ACTIVE_BACKUPS, LOCK_BACKUPS, ROLLBACK_BACKUPS):
+    for path in (ACTIVE_BACKUPS, LOCK_BACKUPS, ROLLBACK_BACKUPS):
         if path.exists():
             shutil.rmtree(path)
     if API_DIR.exists():

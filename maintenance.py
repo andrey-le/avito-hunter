@@ -57,19 +57,6 @@ PRESERVED_TABLES: tuple[str, ...] = (
     "telegram_secrets",
 )
 
-TABLE_LABELS: dict[str, str] = {
-    "listings": "Объявления",
-    "price_history": "История цен",
-    "listing_status_history": "История статусов",
-    "listing_searches": "Связи объявление-поиск",
-    "scan_history": "История запусков",
-    "telegram_outbox": "Очередь Telegram",
-    "telegram_delivery_history": "История доставки Telegram",
-    "search_queries": "Поисковые запросы",
-    "app_settings": "Настройки приложения",
-    "telegram_secrets": "Telegram Token",
-}
-
 
 class MaintenanceError(RuntimeError):
     """A safe, user-facing maintenance failure."""
