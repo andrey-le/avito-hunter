@@ -1,0 +1,285 @@
+{% extends "base.html" %}
+{% block content %}
+{% if active_page == 'dashboard' %}
+<section>
+  <div class="page-head">
+    <h1>Главная</h1>
+    <button class="btn secondary" id="refresh-dashboard">Обновить</button>
+  </div>
+  <div id="stats-grid" class="stats-grid"></div>
+  <div class="grid-2">
+    <div class="panel">
+      <h2>Последние новые объявления</h2>
+      <div id="events-new" class="event-list"></div>
+    </div>
+    <div class="panel">
+      <h2>Изменения цен</h2>
+      <div id="events-prices" class="event-list"></div>
+    </div>
+    <div class="panel">
+      <h2>Изменения резервирования</h2>
+      <div id="events-reservations" class="event-list"></div>
+    </div>
+    <div class="panel">
+      <h2>Ошибки и завершённые поиски</h2>
+      <div id="events-errors" class="event-list"></div>
+      <div id="events-scans" class="event-list"></div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if active_page == 'searches' %}
+<section>
+  <div class="page-head">
+    <h1>Поисковые запросы</h1>
+    <button class="btn" id="add-search">Добавить поиск</button>
+  </div>
+  <div class="panel table-wrap">
+    <table class="searches-table">
+      <thead>
+        <tr>
+          <th>ID</th><th>Название</th><th>URL</th><th>Интервал</th>
+          <th>Вкл.</th><th>Последний запуск</th><th>Следующий запуск</th>
+          <th>Статус</th><th>Ошибка</th><th>Действия</th>
+        </tr>
+      </thead>
+      <tbody id="searches-table"></tbody>
+    </table>
+  </div>
+</section>
+
+<div class="modal hidden" id="search-modal">
+  <div class="modal-card">
+    <h2 id="search-modal-title">Поиск</h2>
+    <form id="search-form">
+      <input type="hidden" id="search-id">
+      <label>Название<input id="search-name" required maxlength="200"></label>
+      <label>URL<input id="search-url" required maxlength="2000"></label>
+      <label>Интервал, минут<input id="search-interval" type="number" min="1" max="10080" value="60" required></label>
+      <label class="checkbox"><input id="search-enabled" type="checkbox" checked> Включён</label>
+      <div class="modal-actions">
+        <button type="button" class="btn secondary" id="search-cancel">Отмена</button>
+        <button type="submit" class="btn">Сохранить</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if active_page == 'listings' %}
+<section>
+  <div class="page-head">
+    <h1>Объявления</h1>
+    <button class="btn secondary" id="refresh-listings">Обновить</button>
+  </div>
+  <form class="panel filters" id="listing-filters">
+    <label>Поиск<select id="filter-search"><option value="">Все</option></select></label>
+    <label>Цена от<input id="filter-price-min" type="number" min="0"></label>
+    <label>Цена до<input id="filter-price-max" type="number" min="0"></label>
+    <label>Местоположение<input id="filter-location" placeholder="город"></label>
+    <label>Резерв
+      <select id="filter-reserved">
+        <option value="">Все</option>
+        <option value="true">Зарезервировано</option>
+        <option value="false">Не зарезервировано</option>
+        <option value="unknown">Неизвестно</option>
+      </select>
+    </label>
+    <label>Доставка
+      <select id="filter-shipping">
+        <option value="">Все</option>
+        <option value="true">Есть</option>
+        <option value="false">Нет</option>
+        <option value="unknown">Неизвестно</option>
+      </select>
+    </label>
+    <label>Готов к отправке
+      <select id="filter-ready">
+        <option value="">Все</option>
+        <option value="true">Да</option>
+        <option value="false">Нет</option>
+        <option value="unknown">Неизвестно</option>
+      </select>
+    </label>
+    <label>Сортировка
+      <select id="filter-sort">
+        <option value="first_seen_desc">Новые обнаружения</option>
+        <option value="published_desc">Дата публикации</option>
+        <option value="price_asc">Цена ↑</option>
+        <option value="price_desc">Цена ↓</option>
+        <option value="price_changed_desc">Изменение цены</option>
+      </select>
+    </label>
+    <label class="checkbox"><input id="filter-new" type="checkbox"> Только новые 24ч</label>
+    <label class="checkbox"><input id="filter-price-changed" type="checkbox"> С изменением цены</label>
+    <button class="btn" type="submit">Применить</button>
+  </form>
+  <div class="panel table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Название</th><th>Цена</th><th>Город</th><th>Публикация</th>
+          <th>Первое обнаружение</th><th>Последнее обнаружение</th>
+          <th>Резерв</th><th>Доставка</th><th>Готов к отправке</th>
+          <th>Поиски</th><th>Ссылка</th>
+        </tr>
+      </thead>
+      <tbody id="listings-table"></tbody>
+    </table>
+  </div>
+  <div class="pagination" id="listings-pagination"></div>
+</section>
+{% endif %}
+
+{% if active_page == 'scheduler' %}
+<section>
+  <div class="page-head">
+    <h1>Планировщик</h1>
+    <div class="actions">
+      <button class="btn" id="scheduler-start">Запустить</button>
+      <button class="btn danger" id="scheduler-stop">Остановить</button>
+      <button class="btn secondary" id="scheduler-refresh">Обновить</button>
+    </div>
+  </div>
+  <div id="scheduler-status" class="stats-grid"></div>
+  <div class="grid-2">
+    <div class="panel">
+      <h2>Очередь</h2>
+      <div id="scheduler-queue" class="event-list"></div>
+    </div>
+    <div class="panel">
+      <h2>Последние ошибки</h2>
+      <div id="scheduler-errors" class="event-list"></div>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>Журнал scheduler.log</h2>
+    <pre id="scheduler-log" class="log"></pre>
+  </div>
+</section>
+{% endif %}
+
+{% if active_page == 'history' %}
+<section>
+  <div class="page-head">
+    <h1>История запусков</h1>
+    <button class="btn secondary" id="refresh-scans">Обновить</button>
+  </div>
+  <form class="panel filters" id="scan-filters">
+    <label>Поиск<select id="scan-search"><option value="">Все</option></select></label>
+    <label>Статус
+      <select id="scan-status">
+        <option value="">Все</option>
+        <option value="success">success</option>
+        <option value="failed">failed</option>
+        <option value="running">running</option>
+      </select>
+    </label>
+    <button class="btn" type="submit">Применить</button>
+  </form>
+  <div class="panel table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th><th>Начало</th><th>Поиск</th><th>Статус</th>
+          <th>Карточек</th><th>Новых</th><th>Обновлено</th>
+          <th>Ошибки</th><th>Длительность</th>
+        </tr>
+      </thead>
+      <tbody id="scans-table"></tbody>
+    </table>
+  </div>
+  <div class="pagination" id="scans-pagination"></div>
+</section>
+{% endif %}
+
+{% if active_page == 'settings' %}
+<section>
+  <div class="page-head"><h1>Настройки</h1></div>
+  <div class="panel narrow">
+    <h2>Telegram</h2>
+    <p class="muted">Уведомления пока не отправляются. Сохраняются только настройки.</p>
+    <form id="telegram-form">
+      <label>Название бота<input id="telegram-bot-name" placeholder="@AvitoHunterBot" maxlength="200"></label>
+      <label>Chat ID<input id="telegram-chat-id" maxlength="100"></label>
+      <label>Bot Token
+        <div class="token-row">
+          <input id="telegram-token" type="password" autocomplete="new-password" maxlength="500" placeholder="Не настроено">
+          <button type="button" class="btn secondary" id="toggle-token">Показать</button>
+        </div>
+      </label>
+      <label class="checkbox"><input id="telegram-enabled" type="checkbox"> Telegram-уведомления включены</label>
+      <div class="toggle-grid">
+        <label class="checkbox"><input id="telegram-notify-new" type="checkbox"> Новые объявления</label>
+        <label class="checkbox"><input id="telegram-notify-price-drop" type="checkbox"> Снижение цены</label>
+        <label class="checkbox"><input id="telegram-notify-reserved" type="checkbox"> Резервирование</label>
+        <label class="checkbox"><input id="telegram-notify-errors" type="checkbox"> Ошибки поиска</label>
+        <label class="checkbox"><input id="telegram-notify-429" type="checkbox"> HTTP 429</label>
+      </div>
+      <p class="muted" id="telegram-status">Не настроено</p>
+      <p class="muted" id="telegram-connection"></p>
+      <div class="actions">
+        <button type="submit" class="btn">Сохранить</button>
+        <button type="button" class="btn secondary" id="telegram-check">Проверить подключение</button>
+        <button type="button" class="btn secondary" id="telegram-test">Тестовое сообщение</button>
+        <button type="button" class="btn danger" id="telegram-clear">Очистить</button>
+      </div>
+    </form>
+    <div class="panel">
+      <h2>Очередь Telegram</h2>
+      <div id="telegram-queue" class="stats-grid"></div>
+      <p class="muted" id="telegram-last-error"></p>
+    </div>
+    <div class="panel table-wrap">
+      <h2>История Telegram</h2>
+      <table>
+        <thead>
+          <tr><th>ID</th><th>Создано</th><th>Тип</th><th>Статус</th><th>Попытки</th><th>Отправлено</th><th>Ошибка</th><th>Текст</th><th></th></tr>
+        </thead>
+        <tbody id="telegram-history-table"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel narrow" id="db-maintenance">
+    <h2>Обслуживание базы данных</h2>
+    <p class="muted">
+      Удаляет накопленные объявления, историю цен и статусов, связи с поисками,
+      историю запусков и очередь Telegram. Поисковые запросы, настройки
+      приложения и Telegram-подключение сохраняются.
+    </p>
+    <p class="muted" id="maintenance-status">Загрузка состояния…</p>
+    <p class="muted" id="maintenance-last-backup"></p>
+    <div class="actions">
+      <button type="button" class="btn danger" id="db-cleanup">Очистить базу</button>
+      <button type="button" class="btn secondary" id="db-maintenance-refresh">Обновить</button>
+    </div>
+    <div id="cleanup-result" class="cleanup-result hidden"></div>
+  </div>
+</section>
+
+<div class="modal hidden" id="cleanup-modal">
+  <div class="modal-card">
+    <h2>Очистить базу данных?</h2>
+    <p>
+      <strong>Внимание:</strong> будут безвозвратно удалены накопленные
+      объявления, история цен и статусов, связи объявление-поиск, история
+      запусков, очередь и история доставки Telegram.
+    </p>
+    <p>
+      Сохранятся: поисковые запросы (URL, включение, интервалы и расписание),
+      настройки приложения, Chat ID, имя бота и зашифрованный Bot Token.
+    </p>
+    <p class="muted">
+      Перед очисткой автоматически создаётся резервная копия в папке backups.
+      Очистка невозможна, пока работает планировщик или сборщик.
+    </p>
+    <div class="modal-actions">
+      <button type="button" class="btn secondary" id="cleanup-cancel">Отмена</button>
+      <button type="button" class="btn danger" id="cleanup-confirm">Очистить базу</button>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

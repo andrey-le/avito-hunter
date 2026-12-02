@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""Telegram notifications for Avito Hunter.
+
+Events are written to a SQLite transactional outbox inside the same
+transaction as the listing import.  HTTP requests are made only by the
+scheduler-side ``process_outbox`` function, never inside the import
+transaction and never from FastAPI.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+
+import avito_db
+
+MAX_ATTEMPTS = 5
+TELEGRAM_API = "https://api.telegram.org"
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _absolute_url(url: str | None) -> str:
+    if not url:
+        return ""
+    if url.startswith("/"):
+        return "https://www.avito.ru" + url
+    return url
+
+
+def _price_text(payload: dict[str, Any]) -> str:
+    return str(payload.get("price_text") or payload.get("price") or "—")
+
+
+def _escape(value: Any) -> str:
+    return html.escape(str(value if value is not None else "—"))
+
+
+def format_message(event_type: str, payload: dict[str, Any]) -> str:
+    title = _escape(payload.get("title"))
+    price = _escape(_price_text(payload))
+    location = _escape(payload.get("location"))
+    search_name = _escape(payload.get("search_name"))
+    url = _escape(_absolute_url(payload.get("url")))
+    link = f'<a href="{url}">Ссылка</a>' if url else ""
+
+    if event_type == "new_listing":
+        return (
+            "🆕 <b>Новое объявление</b>\n\n"
+            f"<b>Название:</b> {title}\n"
+            f"<b>Цена:</b> {price}\n"
+            f"<b>Местоположение:</b> {location}\n"
+            f"<b>Найдено в поиске:</b> {search_name}\n\n{link}"
+        )
+    if event_type == "price_drop":
+        old_price = _escape(payload.get("old_price"))
+        new_price = _escape(payload.get("new_price"))
+        change = _escape(payload.get("change"))
+        return (
+            "📉 <b>Снижение цены</b>\n\n"
+            f"<b>Название:</b> {title}\n"
+            f"<b>Было:</b> {old_price}\n"
+            f"<b>Стало:</b> {new_price}\n"
+            f"<b>Изменение:</b> −{change}\n\n{link}"
+        )
+    if event_type == "reservation":
+        return (
+            "🔒 <b>Объявление зарезервировано</b>\n\n"
+            f"<b>Название:</b> {title}\n"
+            f"<b>Цена:</b> {price}\n\n{link}"
+        )
+    if event_type == "search_error":
+        return (
+            "⚠️ <b>Ошибка поиска</b>\n\n"
+            f"<b>Поиск:</b> {search_name}\n"
+            f"<b>Время:</b> {_escape(payload.get('time'))}\n"
+            f"<b>Ошибка:</b> {_escape(payload.get('error'))}"
+        )
+    if event_type == "http_429":
+        return (
+            "🚫 <b>HTTP 429</b>\n\n"
+            f"<b>Поиск:</b> {search_name}\n"
+            f"<b>Время:</b> {_escape(payload.get('time'))}\n"
+            f"<b>Ошибка:</b> {_escape(payload.get('error'))}"
+        )
+    return _escape(payload.get("text") or "Avito Hunter")
+
+
+def enqueue_event(
+    conn: sqlite3.Connection,
+    event_type: str,
+    event_key: str,
+    payload: dict[str, Any],
+    created_at: str | None = None,
+) -> bool:
+    """Insert an outbox row without committing; caller owns the transaction."""
+    now = created_at or utcnow()
+    payload = dict(payload)
+    payload.setdefault("text", format_message(event_type, payload))
+    cursor = conn.execute(
+        """
+        INSERT OR IGNORE INTO telegram_outbox(
+            event_type, event_key, payload_json, status, attempts,
+            created_at, next_attempt_at
+        ) VALUES(?, ?, ?, 'pending', 0, ?, ?)
+        """,
+        (
+            event_type,
+            event_key,
+            json.dumps(payload, ensure_ascii=False),
+            now,
+            now,
+        ),
+    )
+    return cursor.rowcount > 0
+
+
+def _search_name(conn: sqlite3.Connection, search_id: int | None) -> str:
+    if search_id is None:
+        return "—"
+    row = conn.execute(
+        "SELECT name FROM search_queries WHERE id = ?", (search_id,)
+    ).fetchone()
+    return row["name"] if row else "—"
+
+
+def enqueue_import_events(
+    conn: sqlite3.Connection,
+    announcement: dict[str, Any],
+    existing: Any,
+    old_price: Any,
+    new_price: Any,
+    old_reserved: Any,
+    new_reserved: Any,
+    search_id: int | None,
+    observed_at: str,
+) -> None:
+    """Create notification events inside the import transaction."""
+    settings = avito_db.get_telegram_settings(conn)
+    if not settings["enabled"]:
+        return
+    avito_id = str(announcement.get("id") or "")
+    if not avito_id:
+        return
+    search_name = _search_name(conn, search_id)
+    base = {
+        "avito_id": avito_id,
+        "title": announcement.get("title"),
+        "price": announcement.get("price"),
+        "price_text": announcement.get("price_text"),
+        "location": announcement.get("location"),
+        "url": announcement.get("link") or announcement.get("url"),
+        "search_name": search_name,
+    }
+
+    if existing is None and settings["notify_new"]:
+        enqueue_event(
+            conn,
+            "new_listing",
+            f"new_listing:{avito_id}",
+            base,
+            created_at=observed_at,
+        )
+
+    if (
+        existing is not None
+        and settings["notify_price_drop"]
+        and old_price is not None
+        and new_price is not None
+    ):
+        try:
+            old_int = int(old_price)
+            new_int = int(new_price)
+        except (TypeError, ValueError):
+            old_int = new_int = None
+        if old_int is not None and new_int is not None and new_int < old_int:
+            payload = dict(base)
+            payload.update(
+                {
+                    "old_price": old_int,
+                    "new_price": new_int,
+                    "change": old_int - new_int,
+                }
+            )
+            enqueue_event(
+                conn,
+                "price_drop",
+                f"price_drop:{avito_id}:{old_int}:{new_int}",
+                payload,
+                created_at=observed_at,
+            )
+
+    if (
+        settings["notify_reserved"]
+        and old_reserved is not True
+        and new_reserved is True
+    ):
+        enqueue_event(
+            conn,
+            "reservation",
+            f"reservation:{avito_id}:{observed_at}",
+            base,
+            created_at=observed_at,
+        )
+
+
+def enqueue_search_error(
+    conn: sqlite3.Connection,
+    search: Any,
+    error: str,
+    scan_id: int | None,
+    observed_at: str,
+) -> bool:
+    settings = avito_db.get_telegram_settings(conn)
+    if not settings["enabled"] or not settings["notify_errors"]:
+        return False
+    search_id = int(search["id"])
+    payload = {
+        "search_name": search["name"],
+        "error": error,
+        "time": observed_at,
+    }
+    return enqueue_event(
+        conn,
+        "search_error",
+        f"search_error:{search_id}:{scan_id or observed_at}",
+        payload,
+        created_at=observed_at,
+    )
+
+
+def enqueue_http_429(
+    conn: sqlite3.Connection,
+    search: Any,
+    error: str,
+    observed_at: str,
+) -> bool:
+    settings = avito_db.get_telegram_settings(conn)
+    if not settings["enabled"] or not settings["notify_429"]:
+        return False
+    search_id = int(search["id"])
+    bucket = observed_at[:13]
+    payload = {
+        "search_name": search["name"],
+        "error": error,
+        "time": observed_at,
+    }
+    return enqueue_event(
+        conn,
+        "http_429",
+        f"http_429:{search_id}:{bucket}",
+        payload,
+        created_at=observed_at,
+    )
+
+
+def recover_stuck_sending(
+    conn: sqlite3.Connection, older_than_minutes: int = 5
+) -> int:
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)
+    ).isoformat(timespec="seconds")
+    with conn:
+        cursor = conn.execute(
+            """
+            UPDATE telegram_outbox
+            SET status = 'pending', next_attempt_at = ?,
+                last_error = 'recovered from sending'
+            WHERE status = 'sending' AND created_at < ?
+            """,
+            (utcnow(), cutoff),
+        )
+        return cursor.rowcount
+
+
+def get_outbox_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    counts = {
+        row["status"]: int(row["count"])
+        for row in conn.execute(
+            "SELECT status, COUNT(*) AS count FROM telegram_outbox GROUP BY status"
+        ).fetchall()
+    }
+    last_error_row = conn.execute(
+        "SELECT last_error FROM telegram_outbox "
+        "WHERE last_error IS NOT NULL AND last_error != '' "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return {
+        "pending": counts.get("pending", 0),
+        "sending": counts.get("sending", 0),
+        "sent": counts.get("sent", 0),
+        "failed": counts.get("failed", 0),
+        "total": sum(counts.values()),
+        "last_error": last_error_row["last_error"] if last_error_row else None,
+    }
+
+
+def list_outbox(
+    conn: sqlite3.Connection,
+    status: str | None = None,
+    page: int = 1,
+    page_size: int = 25,
+) -> dict[str, Any]:
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 100))
+    where = "1 = 1"
+    params: list[Any] = []
+    if status:
+        where = "status = ?"
+        params.append(status)
+    total = int(
+        conn.execute(
+            f"SELECT COUNT(*) FROM telegram_outbox WHERE {where}", params
+        ).fetchone()[0]
+    )
+    rows = conn.execute(
+        f"""
+        SELECT * FROM telegram_outbox
+        WHERE {where}
+        ORDER BY id DESC
+        LIMIT ? OFFSET ?
+        """,
+        params + [page_size, (page - 1) * page_size],
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["payload"] = json.loads(item["payload_json"])
+        except (TypeError, ValueError):
+            item["payload"] = {}
+        items.append(item)
+    pages = (total + page_size - 1) // page_size if total else 0
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+    }
+
+
+def retry_outbox(conn: sqlite3.Connection, outbox_id: int) -> bool:
+    with conn:
+        cursor = conn.execute(
+            """
+            UPDATE telegram_outbox
+            SET status = 'pending', next_attempt_at = ?, last_error = NULL
+            WHERE id = ? AND status = 'failed'
+            """,
+            (utcnow(), outbox_id),
+        )
+        return cursor.rowcount > 0
+
+
+@dataclass
+class SendResult:
+    ok: bool
+    http_status: int | None
+    message_id: str | None
+    error: str | None
+    retry_after: int | None
+    permanent: bool
+    response_json: str | None
+
+
+def _response_json(response: Any) -> tuple[dict[str, Any], str]:
+    try:
+        data = response.json()
+    except Exception:
+        data = {}
+    try:
+        raw = json.dumps(data, ensure_ascii=False)[:2000]
+    except Exception:
+        raw = None
+    return data, raw
+
+
+def send_message(
+    token: str,
+    chat_id: str,
+    text: str,
+    http_client: Any | None = None,
+) -> SendResult:
+    url = f"{TELEGRAM_API}/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": False,
+    }
+    try:
+        if http_client is not None:
+            response = http_client.post(url, json=payload, timeout=10)
+        else:
+            with httpx.Client(timeout=10) as client:
+                response = client.post(url, json=payload, timeout=10)
+    except httpx.TimeoutException:
+        return SendResult(False, None, None, "timeout", None, False, None)
+    except httpx.HTTPError as exc:
+        return SendResult(False, None, None, f"network: {exc}", None, False, None)
+    except Exception as exc:
+        return SendResult(False, None, None, f"request: {exc}", None, False, None)
+
+    data, raw = _response_json(response)
+    status = int(response.status_code)
+    if status == 200 and data.get("ok"):
+        result = data.get("result") or {}
+        return SendResult(
+            True,
+            status,
+            str(result.get("message_id")) if result.get("message_id") else None,
+            None,
+            None,
+            False,
+            raw,
+        )
+    description = data.get("description") or getattr(response, "text", "")[:500]
+    if status == 429:
+        retry_after = (data.get("parameters") or {}).get("retry_after") or 30
+        return SendResult(
+            False, status, None, description, int(retry_after), False, raw
+        )
+    permanent = status in (400, 401, 403, 404)
+    return SendResult(
+        False, status, None, description, None, permanent, raw
+    )
+
+
+def _insert_delivery_history(
+    conn: sqlite3.Connection,
+    outbox_id: int,
+    status: str,
+    result: SendResult,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO telegram_delivery_history(
+            outbox_id, attempted_at, status, http_status, error, response_json
+        ) VALUES(?, ?, ?, ?, ?, ?)
+        """,
+        (
+            outbox_id,
+            utcnow(),
+            status,
+            result.http_status,
+            result.error,
+            result.response_json,
+        ),
+    )
+
+
+def process_outbox(
+    conn: sqlite3.Connection,
+    limit: int = 10,
+    http_client: Any | None = None,
+    now: str | None = None,
+) -> dict[str, Any]:
+    settings = avito_db.get_telegram_settings(conn)
+    stats: dict[str, Any] = {
+        "processed": 0,
+        "sent": 0,
+        "failed": 0,
+        "pending": 0,
+        "error": None,
+    }
+    if not settings["enabled"]:
+        stats["pending"] = get_outbox_stats(conn)["pending"]
+        return stats
+    token = avito_db.get_telegram_token(conn)
+    chat_id = settings["chat_id"]
+    if not token or not chat_id:
+        stats["error"] = "Telegram token or chat_id is not configured"
+        stats["pending"] = get_outbox_stats(conn)["pending"]
+        return stats
+
+    recover_stuck_sending(conn)
+    now = now or utcnow()
+    rows = conn.execute(
+        """
+        SELECT * FROM telegram_outbox
+        WHERE status = 'pending'
+          AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+        ORDER BY id
+        LIMIT ?
+        """,
+        (now, max(1, min(int(limit), 50))),
+    ).fetchall()
+
+    for row in rows:
+        stats["processed"] += 1
+        attempts = int(row["attempts"]) + 1
+        with conn:
+            conn.execute(
+                "UPDATE telegram_outbox SET status = 'sending', attempts = ?, "
+                "last_error = NULL WHERE id = ?",
+                (attempts, row["id"]),
+            )
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError):
+            payload = {}
+        text = payload.get("text") or format_message(row["event_type"], payload)
+        result = send_message(token, chat_id, text, http_client=http_client)
+
+        if result.ok:
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE telegram_outbox
+                    SET status = 'sent', sent_at = ?, telegram_message_id = ?,
+                        last_error = NULL
+                    WHERE id = ?
+                    """,
+                    (utcnow(), result.message_id, row["id"]),
+                )
+                _insert_delivery_history(conn, row["id"], "sent", result)
+            stats["sent"] += 1
+            continue
+
+        if result.permanent or attempts >= MAX_ATTEMPTS:
+            with conn:
+                conn.execute(
+                    "UPDATE telegram_outbox SET status = 'failed', "
+                    "last_error = ? WHERE id = ?",
+                    (result.error, row["id"]),
+                )
+                _insert_delivery_history(conn, row["id"], "failed", result)
+            stats["failed"] += 1
+            continue
+
+        delay = result.retry_after or min(300, 10 * (2 ** (attempts - 1)))
+        next_attempt = (
+            datetime.now(timezone.utc) + timedelta(seconds=delay)
+        ).isoformat(timespec="seconds")
+        with conn:
+            conn.execute(
+                "UPDATE telegram_outbox SET status = 'pending', "
+                "next_attempt_at = ?, last_error = ? WHERE id = ?",
+                (next_attempt, result.error, row["id"]),
+            )
+            _insert_delivery_history(conn, row["id"], "retry", result)
+
+    stats["pending"] = get_outbox_stats(conn)["pending"]
+    return stats
+
+
+def check_connection(
+    token: str, http_client: Any | None = None
+) -> dict[str, Any]:
+    url = f"{TELEGRAM_API}/bot{token}/getMe"
+    try:
+        if http_client is not None:
+            response = http_client.get(url, timeout=10)
+        else:
+            with httpx.Client(timeout=10) as client:
+                response = client.get(url, timeout=10)
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "error_type": "network",
+            "error": "timeout",
+            "bot_name": None,
+            "username": None,
+        }
+    except httpx.HTTPError as exc:
+        return {
+            "ok": False,
+            "error_type": "network",
+            "error": str(exc),
+            "bot_name": None,
+            "username": None,
+        }
+    data, _ = _response_json(response)
+    if response.status_code == 200 and data.get("ok"):
+        result = data.get("result") or {}
+        return {
+            "ok": True,
+            "error_type": None,
+            "error": None,
+            "bot_name": result.get("first_name"),
+            "username": result.get("username"),
+        }
+    error_type = "auth" if response.status_code in (401, 403) else "api"
+    return {
+        "ok": False,
+        "error_type": error_type,
+        "error": data.get("description") or f"HTTP {response.status_code}",
+        "bot_name": None,
+        "username": None,
+    }
+
+
+def send_test_message(
+    token: str,
+    chat_id: str,
+    http_client: Any | None = None,
+) -> dict[str, Any]:
+    result = send_message(
+        token,
+        chat_id,
+        "Avito Hunter: тестовое сообщение",
+        http_client=http_client,
+    )
+    return {
+        "ok": result.ok,
+        "message_id": result.message_id,
+        "error": result.error,
+    }

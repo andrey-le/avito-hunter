@@ -1,0 +1,780 @@
+# Avito public search probe
+
+Экспериментальный модуль для сбора **одной страницы** публичной поисковой выдачи Avito через видимый Chromium и Playwright.
+
+Модуль не использует сторонние API, stealth-плагины, подмену отпечатков браузера, прокси, CAPTCHA-solving или обход авторизации. Он делает последовательные запросы с умеренной паузой, сохраняет HTML/скриншоты, извлекает объявления и диагностику, а при 401/403/429 основного документа или явной CAPTCHA останавливается.
+
+## Что делает
+
+1. Принимает URL поисковой выдачи Avito или `--search-id` сохранённого поиска.
+2. Добавляет фактический параметр сортировки по дате `s=104` (подтверждён через меню сайта и итоговый URL).
+3. Открывает страницу в **видимом** Chromium (`headless=False`).
+4. Ждёт `domcontentloaded`, пытается дождаться `networkidle`, затем ждёт появления карточек.
+5. Собирает **одну страницу**; пагинация ограничена одной страницей, потому что Avito отвечает 429 на дальнейшие запросы.
+6. Фиксирует наличие следующей страницы, но **не переходит** на неё и не пытается обходить ограничение.
+7. Извлекает ID, заголовок, цену, местоположение, ссылку, описание, primary-дату и кандидатов даты, резерв и доставку Авито.
+8. Удаляет дубли по `data-item-id` (в пределах страницы).
+9. Сохраняет JSON страницы, общий JSON, отчёт, HTML/PNG и импортирует объявления в SQLite с привязкой к поиску.
+10. Печатает статистику страницы, отчёт БД, отчёт по поиску, новые, зарезервированные и актуальные предложения.
+
+## Требования
+
+- Python 3.13
+- Playwright для Python
+- Chromium (встроенный браузер Playwright или локально установленный Chromium/Chrome)
+
+## Установка
+
+```powershell
+cd avito-public-search-probe
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+Если Chromium уже установлен отдельно, можно не выполнять `playwright install chromium`, а передать путь к `chrome.exe` через `--browser-path` или переменную окружения `AVITO_BROWSER_PATH`.
+
+Модуль автоматически ищет:
+
+- `%LOCALAPPDATA%\Chromium\Application\chrome.exe`
+- `%PROGRAMFILES%\Chromium\Application\chrome.exe`
+- `%PROGRAMFILES(X86)%\Chromium\Application\chrome.exe`
+- Chrome в стандартных каталогах `Program Files` / `LocalAppData`
+- `chromium`, `chromium-browser`, `chrome`, `google-chrome` в `PATH`
+
+Если ничего не найдено, Playwright использует свой установленный Chromium.
+
+## Запуск
+
+```powershell
+python public_search_probe.py "https://www.avito.ru/ufa/tovary_dlya_kompyutera?cd=1&q=ax+%D1%80%D0%BE%D1%83%D1%82%D0%B5%D1%80+%D0%BD%D0%B0+%D0%B7%D0%B0%D0%BF%D1%87%D0%B0%D1%81%D1%82%D0%B8"
+```
+
+В PowerShell URL обязательно заключается в кавычки, потому что содержит `&`.
+
+### Аргументы
+
+| Аргумент | По умолчанию | Назначение |
+|---|---|---|
+| `url` | — | URL одной страницы поисковой выдачи (если не используется `--search-id`) |
+| `--search-id` | — | ID сохранённого поиска из `search_queries` |
+| `--results-dir` | `results` | Каталог для HTML, PNG и JSON |
+| `--db-path` | `avito_hunter.db` | Путь к SQLite-базе |
+| `--timeout-ms` | `45000` | Таймаут навигации и ожиданий, мс |
+| `--wait-ms` | `5000` | Дополнительное ожидание после загрузки, мс |
+| `--page-delay-ms` | `5000` | Пауза между страницами; в режиме одной страницы не используется |
+| `--max-pages` | `1` | Сколько страниц собирать; в текущем режиме максимум 1 |
+| `--browser-path` | автопоиск | Путь к `chrome.exe` / Chromium |
+| `--debug-dom` | выключено | Печать инвентаря DOM |
+| `--print-limit` | `10` | Сколько объявлений печатать в консоль |
+
+Пример с явным путём к браузеру:
+
+```powershell
+python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Local\Chromium\Application\chrome.exe"
+```
+
+Режим одной страницы включён по умолчанию; `--max-pages` больше 1 будет ограничен единицей.
+
+## Результаты
+
+### Общий JSON
+
+`results/announcements.json` — уникальные объявления со всех страниц и общая статистика.
+
+### JSON страницы
+
+`results/page_1.json` — URL страницы, HTTP-статусы, статистика, ошибки и все записи этой страницы.
+
+### Отчёт
+
+`results/report.json` — общая статистика и статистика страницы без массива объявлений.
+
+### HTML и скриншоты
+
+- `results/page_1.html`, `results/page_1.png`
+
+Для обратной совместимости страница также сохраняется как `results/page.html` и `results/page.png`.
+
+### SQLite-база
+
+`avito_hunter.db` — постоянная база объявлений, истории цен и статусов. Путь можно изменить через `--db-path`.
+
+### Таблицы
+
+- `listings` — текущее состояние объявления: `avito_id`, `title`, `price`, `url`, `location`, дата публикации и её источник, `first_seen_at`, `last_seen_at`, `last_price_change_at`, `status`, `is_reserved`, `reserved_at`, `reserved_text`, `shipping_available`, `ready_to_ship`, `shipping_text`, `availability_checked_at`, `raw_json`.
+- `price_history` — `id`, `avito_id`, `price`, `observed_at`. Начальная цена пишется при первом обнаружении; новая запись — только при фактическом изменении.
+- `listing_status_history` — `id`, `avito_id`, `status_type`, `old_value`, `new_value`, `observed_at`, `source_text`. `status_type`: `reservation`, `shipping_available`, `ready_to_ship`.
+- `scan_history` — `id`, `started_at`, `finished_at`, `status`, `cards_found`, `new_listings`, `updated_listings`, `price_changes`, `status_changes`, `duplicates`, `errors`, `search_id`.
+- `search_queries` — `id`, `name`, `url`, `enabled`, `interval_minutes`, `created_at`, `updated_at`, `last_run_at`, `next_run_at`, `last_status`, `last_error`.
+- `listing_searches` — связь `(avito_id, search_id)`, `first_found_at`, `last_found_at`; FK на `listings` и `search_queries`.
+- `scheduler_state` — `last_check_at`, `current_search_id`, `last_error`, `started_at`, `stopped_at`.
+- `app_settings` — обычные настройки Telegram (`telegram_bot_name`, `telegram_chat_id`).
+- `telegram_secrets` — только DPAPI-зашифрованный Bot Token.
+- `telegram_outbox` — transactional outbox уведомлений: `event_type`, `event_key`, `payload_json`, `status`, `attempts`, `next_attempt_at`, `sent_at`, `last_error`, `telegram_message_id`.
+- `telegram_delivery_history` — история попыток отправки: `outbox_id`, `attempted_at`, `status`, `http_status`, `error`, `response_json`.
+
+### Миграция
+
+`avito_db.init_db()` создаёт отсутствующие таблицы и индексы, добавляет недостающие столбцы в `listings` и `scan_history`, создаёт `search_queries`/`listing_searches`/`scheduler_state`/`app_settings`/`telegram_secrets`/`telegram_outbox`/`telegram_delivery_history` и безопасно вызывается повторно. Существующие записи, история цен и статусов не удаляются. Старые объявления после миграции остаются без связей с поисками; фиктивные поиски не создаются.
+
+### CLI базы
+
+```powershell
+python avito_db.py --db avito_hunter.db init
+python avito_db.py --db avito_hunter.db import --json tests\fixtures\listings_40.json
+python avito_db.py --db avito_hunter.db import --json tests\fixtures\search2_20.json --search-id 2
+python avito_db.py --db avito_hunter.db report
+```
+
+Сборщик импортирует объявления автоматически после успешного сбора. При ошибке сбора или импорта транзакция откатывается, а в `scan_history` остаётся запись `failed`.
+
+### Мультипоиск
+
+Создание поисков:
+
+```powershell
+python avito_db.py --db avito_hunter.db search-add --name "Роутер на запчасти (Уфа)" --url "<UFA_URL>" --interval 45
+python avito_db.py --db avito_hunter.db search-add --name "Роутер на запчасти (все регионы)" --url "<FED_URL>" --interval 60
+```
+
+Просмотр и управление:
+
+```powershell
+python avito_db.py --db avito_hunter.db search-list
+python avito_db.py --db avito_hunter.db search-show 1
+python avito_db.py --db avito_hunter.db search-disable 1
+python avito_db.py --db avito_hunter.db search-enable 1
+python avito_db.py --db avito_hunter.db search-delete 1 --yes
+```
+
+Запуск сохранённого поиска:
+
+```powershell
+python public_search_probe.py --search-id 1
+```
+
+Прямой URL работает как раньше и **не** создаёт поиск автоматически:
+
+```powershell
+python public_search_probe.py "<URL>"
+```
+
+При удалении поиска удаляются только его связи `listing_searches`; объявления, `price_history`, `listing_status_history` и `scan_history` сохраняются. Удаление выполняющегося поиска блокируется.
+
+Пример текущей production-базы после двух поисков:
+
+- `search_queries`: 2;
+- `listing_searches`: 60;
+- `listings`: 50;
+- объявлений в двух поисках: 10;
+- объявлений без связи: 0;
+- поиск 1: 40 объявлений;
+- поиск 2: 20 объявлений.
+
+Пример запуска `--search-id 1`: 40 карточек, 0 новых объявлений, 40 уже существующих, 40 новых связей, 0 изменений цены/статусов, 1 зафиксированная XHR-ошибка 429 (без повторов).
+
+### Планировщик
+
+Запуск:
+
+```powershell
+python scheduler.py
+python scheduler.py --once
+python scheduler.py --status
+python scheduler.py --dry-run
+```
+
+- `scheduler.py` — постоянный цикл: выбирает просроченные `enabled=1` поиски, запускает строго по одному, ждёт завершения, затем пауза 15 секунд. После сбора и при пустой очереди обрабатывает `telegram_outbox`.
+- `--once` — обработать текущую очередь просроченных поисков и выйти.
+- `--status` — показать `enabled`, интервал, `last_status`, `last_run_at`, `next_run_at`, признак `due`.
+- `--dry-run` — показать, что было бы запущено, без изменения БД и без браузера.
+
+Очередь сортируется по `COALESCE(next_run_at, created_at)`: самый просроченный поиск запускается первым. Параллельные браузеры не запускаются.
+
+После успеха:
+
+- `last_run_at` = время завершения;
+- `last_status=success`;
+- `last_error=NULL`;
+- `next_run_at = завершение + interval_minutes`.
+
+После ошибки:
+
+- `last_run_at` = время завершения;
+- `last_status=error`;
+- `last_error` = описание ошибки;
+- `next_run_at = завершение + interval_minutes`;
+- автоматических повторов нет.
+
+Блокировка второго экземпляра — файл `<db>.lock` (для production: `avito_hunter.lock`). На Windows используется `msvcrt.locking`, на POSIX — `fcntl.flock`. Блокировка снимается ОС при завершении/аварии процесса; при штатном выходе освобождается явно.
+
+Ctrl+C:
+
+- новые поиски не запускаются;
+- текущий сбор дожидается завершения (до 30 секунд, затем процесс сборщика завершается);
+- блокировка освобождается.
+
+Устойчивость:
+
+- `scheduler.stop` удаляется при старте нового планировщика, поэтому старый stop-файл после аварии не блокирует запуск;
+- повторный `POST /api/scheduler/stop` идемпотентен (`stop_already_requested`);
+- `scheduler_state` показывает `running`, `stopped` или `unknown`; при остановленном планировщике устаревший `current_search_id` не выдаётся как активный;
+- при аварии runner очищается `current_search_id`, поиск помечается `error`;
+- SQLite работает в WAL-режиме с `busy_timeout=30000`, поэтому чтение Web UI не блокирует запись сборщика;
+- блокировка снимается ОС при аварийном завершении процесса.
+
+Логи:
+
+- `scheduler.log` — запуск/остановка, очередь, начало/конец сбора, длительность, карточки, новые объявления, ошибки, `next_run_at`;
+- `scheduler_collector.log` — сырой вывод `public_search_probe.py`.
+
+### Веб-интерфейс
+
+Запуск:
+
+```powershell
+python web_app.py
+```
+
+Адрес:
+
+```text
+http://127.0.0.1:8000
+```
+
+Сервер слушает только `127.0.0.1`; наружу не открывается. Планировщик запускается отдельно:
+
+```powershell
+python scheduler.py
+```
+
+Страницы:
+
+- `/` — главная статистика и последние события;
+- `/searches` — поиски, добавление, изменение, включение/отключение, удаление, ручной запуск;
+- `/listings` — объявления с фильтрами, сортировкой и постраничным отображением;
+- `/listings/{id}` — карточка, история цен и статусов, поиски;
+- `/scheduler` — состояние планировщика, очередь, ошибки, журнал, запуск/остановка;
+- `/history` — `scan_history` с фильтрами;
+- `/settings` — Telegram-настройки.
+
+UI обновляет локальные данные раз в 20 секунд; запросы к Avito из браузера не выполняются.
+
+Основные API endpoints:
+
+- `/api/stats` — статистика и последние события;
+- `/api/searches` — список/создание/изменение/удаление поисков;
+- `/api/listings` — фильтры, сортировка, пагинация отображения;
+- `/api/listings/{id}` — карточка, история цен и статусов;
+- `/api/scans` — история запусков;
+- `/api/scheduler/status`, `/api/scheduler/start`, `/api/scheduler/stop`, `/api/scheduler/queue`, `/api/scheduler/log`;
+- `/api/settings/telegram` — настройки без возврата токена;
+- `/api/telegram/status`, `/api/telegram/history`, `/api/telegram/check`, `/api/telegram/test`, `/api/telegram/outbox/{id}/retry`.
+
+FastAPI не запускает Playwright внутри веб-сервера. Ручной запуск:
+
+1. ставит `next_run_at` поиска на текущее время;
+2. если планировщик уже работает — поиск попадает в его очередь;
+3. если не работает — запускается отдельный `scheduler.py --once`;
+4. второй Playwright-сборщик не запускается, блокировка `avito_hunter.lock` сохраняется.
+
+Ответы ручного запуска:
+
+- `queued` — задание поставлено в очередь;
+- `already_queued` — задание уже ожидает, повторно не добавляется;
+- `already_running` — этот поиск уже выполняется, возвращается `409`;
+- `started` — запущен отдельный `scheduler.py --once`.
+
+Повторные нажатия не создают второй экземпляр Playwright. `--once` обрабатывает очередь до отсутствия просроченных заданий, поэтому задание, добавленное во время текущего one-off запуска, не теряется.
+
+### Telegram-уведомления
+
+Создание бота:
+
+1. Открыть `@BotFather` в Telegram.
+2. Выполнить `/newbot`, задать имя и username.
+3. Скопировать Bot Token.
+4. Узнать Chat ID: написать боту сообщение и открыть
+   `https://api.telegram.org/bot<TOKEN>/getUpdates`, либо использовать
+   известный Chat ID пользователя/группы.
+
+На странице `/settings` сохраняются:
+
+- название бота;
+- Chat ID;
+- Bot Token;
+- главный переключатель `Telegram-уведомления включены`;
+- пять переключателей: новые объявления, снижение цены, резервирование,
+  ошибки поиска, HTTP 429.
+
+По умолчанию все уведомления выключены. После сохранения токен не
+возвращается через API и не отображается в HTML/JavaScript.
+
+Кнопки:
+
+- «Проверить подключение» — `getMe`, показывает фактическое имя и username бота;
+- «Тестовое сообщение» — отправляет сообщение в указанный Chat ID;
+- «Очистить» — удаляет настройки и токен, история outbox сохраняется.
+
+Токен:
+
+- хранится отдельно в `telegram_secrets`;
+- шифруется Windows DPAPI (текущий пользователь);
+- не пишется в `scheduler.log`;
+- не включается в исключения и ответы API.
+
+### Очередь Telegram
+
+Используется transactional outbox:
+
+- событие и запись в `telegram_outbox` создаются в одной транзакции с импортом;
+- HTTP-запросы Telegram выполняются только после завершения транзакции;
+- при недоступности Telegram сбор завершается успешно, уведомление остаётся в очереди;
+- отправка последовательная, без параллельных отправителей;
+- временные ошибки: timeout, сеть, HTTP 5xx, Telegram 429 — retry с backoff;
+- Telegram 429 учитывает `retry_after`;
+- постоянные ошибки (401/403/400/404) переводят запись в `failed`;
+- максимум 5 попыток;
+- записи `sending` старше 5 минут восстанавливаются в `pending`;
+- отправленные записи не удаляются.
+
+Типы событий:
+
+- `new_listing` — только при первом появлении `avito_id`;
+- `price_drop` — только при фактическом снижении цены;
+- `reservation` — переход `is_reserved` в `true`;
+- `search_error` — ошибка завершения поиска;
+- `http_429` — HTTP 429 с дедупликацией по поиску и часу.
+
+Повторный импорт и нахождение объявления вторым поиском не создают
+повторные уведомления. Старые 50 объявлений после миграции уведомлений не
+получают.
+
+История отправок доступна на `/settings` и через `/api/telegram/history`.
+Failed-уведомление можно вернуть в очередь кнопкой «Повторить».
+
+### Резервное копирование
+
+Перед изменениями создаётся копия:
+
+```powershell
+Copy-Item avito_hunter.db "backups\avito_hunter_$(Get-Date -Format yyyyMMdd_HHmmss).db"
+```
+
+Каталог `backups/` содержит копии production-базы, включая
+`avito_hunter_20261202_121453.db`, снятую перед этапом Telegram-уведомлений.
+
+### Резервирование
+
+- `is_reserved = true` — только при явном бейдже `Забронировано`/`Зарезервировано`.
+- `is_reserved = false` — только при явном подтверждении отсутствия резервирования.
+- `is_reserved = NULL` — статус неизвестен; отсутствие бейджа **не** считается доказательством отсутствия резервирования.
+- `reserved_at` — первое обнаружение резервирования; при повторных переходах не перезаписывается.
+- Переходы `false → true` и `true → false` пишутся в `listing_status_history`.
+- Зарезервированные объявления остаются в базе, но исключаются из списка актуальных предложений.
+
+### Доставка и готовность к отправке
+
+- `shipping_available` — есть ли доставка: `true` при явных «Доставка от…», «Только доставка», «Авито Доставка», «Возможна доставка»; `false` при «Доставки нет», «Без доставки», «Не отправляю»; иначе `NULL`.
+- `ready_to_ship` — отдельный признак готовности к отправке. В текущей разметке явных фраз «Готов к отправке»/«Отправлю сразу» не найдено, поэтому значение `NULL`, а не `false`.
+- `shipping_text` — исходная найденная надпись о доставке.
+- `shipping_available` и `ready_to_ship` обновляются независимо; готовность не выводится из факта доставки.
+
+### Тесты
+
+```powershell
+python tests\test_db.py
+python tests\test_search_db.py
+python tests\test_scheduler.py
+python tests\test_web.py
+python tests\test_integration.py
+python tests\test_telegram.py
+```
+
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 68/68 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 34/34 passed. Тесты используют отдельные временные БД, mock HTTP и подмену процессов; реальные запросы к Avito и Telegram не выполняются.
+
+Фикстуры:
+
+- `tests/fixtures/listings_40.json` — 40 объявлений для базовых тестов;
+- `tests/fixtures/search2_20.json` — 10 общих + 10 новых объявлений для второго поиска.
+
+## Последний тестовый запуск (Уфа)
+
+URL:
+
+```text
+https://www.avito.ru/ufa/bytovaya_elektronika?context=H4sIAAAAAAAA_wEmANn_YToxOntzOjE6InkiO3M6MTY6IlBpYklJbkxDZ25iQnFwcUYiO30WhPlwJgAAAA&localPriority=0&q=ax+%D1%80%D0%BE%D1%83%D1%82%D0%B5%D1%80+%D0%BD%D0%B0+%D0%B7%D0%B0%D0%BF%D1%87%D0%B0%D1%81%D1%82%D0%B8
+```
+
+Фактический результат:
+
+- страниц с карточками: **1**;
+- причина остановки: `no_next_page`;
+- карточек в DOM: **40**;
+- уникальных объявлений: **40**;
+- дублей: **0**;
+- пропущено: **0**;
+- полных объявлений: **40/40**;
+- primary-дат (`published_at`): **6/40**;
+- кандидатов даты (включая JSON-LD): **7/40**;
+- без любой даты: **33/40**;
+- `title_count`: **40** из `<title>` (`document_title`);
+- `page-title/count` элемент: **1** (не используется как primary);
+- DOM: **40**, `count_mismatch`: **0**;
+- зарезервировано: **6/40**;
+- доставка доступна: **31/40**, явно нет: **0/40**, неизвестно: **9/40**;
+- готовность к отправке: **0/40 true**, **40/40 unknown**;
+- география: **Уфа, район, радиус**, `scope=regional`, `location_id=646600`, `federal=false`;
+- сортировка `s=104` подтверждена;
+- HTTP документа: **200** (в этом прогоне без промежуточного 439);
+- XHR 429: **не обнаружен** в этом прогоне;
+- проверка порядка дат: `partially_verified`, сравнимых пар **5**, нарушений **0**.
+
+Примеры primary-дат:
+
+| ID | `published_at_text` | `published_at` | Источник |
+|---|---|---|---|
+| `8554036500` | `3 дня назад` | `2026-11-29T00:00:00+05:00` | `item-date` |
+| `8579193312` | `3 дня назад` | `2026-11-29T00:00:00+05:00` | `item-date` |
+| `8653639990` | `3 дня назад` | `2026-11-29T00:00:00+05:00` | `item-date` |
+| `8462744927` | `7 дней назад` | `2026-11-25T00:00:00+05:00` | `item-date` |
+
+Дополнительный кандидат: `8338408929` — JSON-LD `validFrom=2026-11-09`, confidence `low`. Он сохранён в `date_candidates`, но **не** используется как primary `published_at`, потому что конфликтует с порядком сортировки.
+
+Историческая проверка пагинации (до ограничения режима): на широкой категории удалось собрать 3 страницы по 50 карточек — 150 карточек, 147 уникальных, 3 дубля. Повторный живой запуск упёрся в HTTP 429 на странице 2; код корректно остановился. Поэтому текущий режим — **одна страница**, без обхода ограничения.
+
+## Схема объявления
+
+```json
+{
+  "id": "8554036500",
+  "title": "Роутер TP-Link Archer AX53 Wi-Fi 6",
+  "price": 1000,
+  "price_text": "1 000 ₽",
+  "currency": "RUB",
+  "location": "Белгороде",
+  "link": "https://www.avito.ru/belgorod/...",
+  "description": "Роутер TP-Link Archer AX53 Wi-Fi 6...",
+  "published_at": "2026-11-29T00:00:00+05:00",
+  "published_at_text": "3 дня назад",
+  "published_at_precision": "day",
+  "published_at_source": "item-date",
+  "published_at_confidence": "high",
+  "date_candidates": [
+    {
+      "published_at": "2026-11-29T00:00:00+05:00",
+      "text": "3 дня назад",
+      "precision": "day",
+      "source": "item-date",
+      "confidence": "high"
+    }
+  ],
+  "reserved": true,
+  "reserved_text": "Забронировано",
+  "shipping_available": true,
+  "ready_to_ship": null,
+  "shipping_text": "Доставка от 1 дня",
+  "delivery_avito": true
+}
+```
+
+Поля:
+
+- `id` — `data-item-id` карточки (резервно — из `id`/ссылки);
+- `title` — текст `[data-marker="item-title"]`;
+- `price` — число из `meta[itemprop="price"]` (резервно — цифры из текста цены);
+- `price_text` — отображаемая цена;
+- `currency` — `RUB` из `meta[itemprop="priceCurrency"]`;
+- `location` — `[data-marker="item-location"]`; если пуст, из `title`-атрибута ссылки;
+- `link` — абсолютная ссылка из `[data-marker="item-title"]`;
+- `description` — `p` внутри `[class*="bottomBlock"]`;
+- `published_at` — primary ISO-дата из **видимой** даты карточки; `null`, если видимой даты нет;
+- `published_at_text` — исходный видимый текст Avito, например `3 дня назад`;
+- `published_at_precision` — `minute`, `hour`, `day`, `week`, `month`, `year` или `null`;
+- `published_at_source` — `item-date` для primary-даты или `null`;
+- `published_at_confidence` — `high` для primary-даты или `null`;
+- `date_candidates` — все найденные кандидаты, включая `json_ld.validFrom` с `confidence: low`;
+- `reserved` — `true` при бейдже `Забронировано`/`Зарезервировано`, `false` только при явном подтверждении отсутствия, иначе `null`;
+- `reserved_text` — исходная надпись о резервировании;
+- `shipping_available` — `true`/`false`/`null` по явным признакам доставки;
+- `ready_to_ship` — `true`/`false`/`null` по явным признакам готовности к отправке;
+- `shipping_text` — исходная найденная надпись о доставке;
+- `delivery_avito` — legacy-флаг наличия иконки Avito-доставки.
+
+### О датах
+
+Avito отдаёт дату как относительный текст в `[data-marker="item-date"]`. В проверенной разметке:
+
+- у **6 из 40** карточек есть `[data-marker="item-date"]`;
+- у **34 из 40** `dateInfoStep` пустой, а `datetime`, `title`, `aria-label` и другие атрибуты с датой отсутствуют;
+- в JSON-LD найден один `validFrom=2026-11-09` для карточки `8338408929`; он сохранён как `date_candidates` с `confidence: low`, но не используется как primary `published_at`, потому что конфликтует с порядком сортировки.
+
+Модуль сохраняет исходный текст и считает приблизительный `published_at`:
+
+- `1 час назад` → время загрузки минус 1 час, точность `hour`;
+- `1 минуту назад` → минус 1 минута, точность `minute`;
+- `3 дня назад` → дата минус 3 дня, время нормализуется к 00:00 локального времени, точность `day`;
+- `1 неделю назад` → минус 7 дней, точность `week`;
+- `1 месяц назад` → минус 30 дней, точность `month`;
+- `1 год назад` → минус 365 дней, точность `year`;
+- `Сегодня`, `Вчера`, `Позавчера` → соответствующая дата, точность `day`;
+- `12 ноября`, `12 ноября 2025`, `12.11.2025`, `2026-11-09` → абсолютная дата, точность `day`.
+
+Это **не точная метка публикации**, а оценка по отображаемому тексту. Если дата не распознана, `published_at` остаётся `null`; исходный текст и кандидаты сохраняются.
+
+### Проверка сортировки по датам
+
+`date_verification` содержит:
+
+- `status`: `verified`, `partially_verified`, `violations_found` или `insufficient_data`;
+- `dated_cards` — карточки с primary-датой;
+- `without_primary_date` — карточки без primary-даты;
+- `comparable_pairs` — сколько соседних пар удалось сравнить;
+- `violations` — найденные нарушения порядка;
+- `coverage` — доля карточек с primary-датой;
+- `low_confidence_candidates` — кандидаты, исключённые из проверки.
+
+В текущем запуске: `partially_verified`, `dated_cards=6`, `comparable_pairs=5`, `violations=0`. `date_order_ok` равен `null`, потому что дат недостаточно для полноценной проверки; `true` выставляется только при статусе `verified`.
+
+### Счётчик объявлений
+
+В текущем запуске:
+
+- `<title>`: **40 объявлений**;
+- `[data-marker="page-title/count"]`: **1**;
+- `[data-marker="item"]` в DOM: **40**.
+
+Модуль использует число из `<title>` как primary `title_count` (`title_count_source=document_title`), а `page-title/count` сохраняет отдельно:
+
+- `title_count_element_count`;
+- `title_count_element_text`;
+- `title_count_element_value`.
+
+Поэтому `count_mismatch` считается как `40 - 40 = 0`, а не как `1 - 40 = -39`. Несогласованный элемент `page-title/count=1` фиксируется в `count_mismatch_note` и аудите, но не создаёт ложного вывода о потерянных объявлениях.
+
+Исторический случай 43/39: в сохранённой странице `page-title/count` был 43, а DOM — 39; видимых 39, скрытых 0, следующей страницы нет, прокрутка не добавляла карточки. Это не ленивая загрузка; серверный счётчик и отрисованный DOM могут расходиться.
+
+### География
+
+В текущем запуске:
+
+- URL path: `/ufa/`;
+- селектор региона: `Уфа, район, радиус`;
+- `location_id`: `646600` (из `slocation` в ссылке карточки);
+- `scope`: `regional`;
+- `federal_coverage_confirmed`: `false`.
+
+Объявления из Белгорода, Калуги, Санкт-Петербурга и других городов появляются потому, что они доступны с доставкой в выбранный регион Уфа. Это **не** подтверждает федеральный охват: выбран именно регион Уфа, а не «Все регионы».
+
+## Фактическая структура страницы
+
+Проверено на тестовом URL **2026-12-02**.
+
+| Элемент | Фактический селектор / признак |
+|---|---|
+| Карточка | `div[data-marker="item"]`, `data-item-id`, `id="i<id>"` |
+| Контейнер выдачи | `[data-marker="catalog-serp"]` |
+| Заголовок | `a[data-marker="item-title"]` |
+| Ссылка | `href` у `[data-marker="item-title"]` |
+| Цена | `[data-marker="item-price"]`, `meta[itemprop="price"]` |
+| Валюта | `meta[itemprop="priceCurrency"]` |
+| Местоположение | `[data-marker="item-location"]` |
+| Описание | `p` внутри `[class*="bottomBlock"]` |
+| Дата | `[data-marker="item-date"]` |
+| Резерв | бейдж `[class*="galleryBadge"]` с текстом `Забронировано` |
+| Доставка Авито | `[data-marker="item-image"] svg[data-icon-name="delivery"]` |
+| Следующая страница | `[data-marker="pagination-button/nextPage"]` |
+| Счётчик в `<title>` | текст `<title>`, например `40 объявлений` |
+| Элемент `page-title/count` | `[data-marker="page-title/count"]` — отдельный, может быть несогласован |
+| JSON-LD дата | `script[type="application/ld+json"]` → `offers.offers[].validFrom` |
+
+### Сортировка по дате
+
+Фактическое меню:
+
+- `[data-marker="sort/title"]` — кнопка «Сортировка»;
+- `[data-marker="sort/dropdown"]` — выпадающее меню;
+- `[data-marker="sort/custom-option(104)"]` — пункт «По дате».
+
+После выбора «По дате» URL получает параметр:
+
+```text
+&s=104
+```
+
+Модуль устанавливает `s=104` программно, сохраняя остальные параметры URL. Проверка сортировки: в URL есть `s=104`, а на странице отображается «По дате». Дополнительно проверяется порядок дат на каждой странице.
+
+### Пагинация (исследование, в текущем режиме не используется)
+
+Фактический механизм:
+
+- `[data-marker="pagination-button/nextPage"]` — ссылка на следующую страницу;
+- URL следующей страницы содержит `p=2`, `p=3` и сохраняет `s=104`;
+- на проверенной широкой выдаче — по 50 карточек на страницу.
+
+Модуль фиксирует `next_page_url` в `page_1.json`, но **не переходит** на неё: `--max-pages` ограничен единицей. Это сделано потому, что Avito отвечает 429 на дальнейшие запросы, а обход ограничений не применяется.
+
+## Статистика
+
+Для каждой страницы и для всего запуска сохраняются:
+
+- номер страницы;
+- URL страницы;
+- `cards_in_dom` — количество карточек в DOM;
+- `visible_cards` / `hidden_cards` — видимые и скрытые карточки;
+- `title_count` — число из `<title>` (`document_title`);
+- `title_count_source` — `document_title` или `page-title/count`;
+- `title_count_element_count` / `title_count_element_text` / `title_count_element_value` — отдельная статистика элемента `page-title/count`;
+- `count_mismatch` — разница между primary `title_count` и DOM;
+- `records` — количество записей до дедупликации;
+- `extracted` — записи с `id`, `title`, `price`, `link`;
+- `complete` — записи с `id`, `title`, `price`, `location`, `link`, `description`;
+- `skipped` и `skipped_details` — карточки без обязательных полей и причины;
+- `duplicates` и `duplicate_ids` — дубли, удалённые по ID;
+- `with_published_at` — количество primary-дат;
+- `with_date_candidate` — количество записей с любым кандидатом даты;
+- `without_any_date` — количество записей без даты и кандидатов;
+- `date_sources` — `item_date`, `json_ld_validFrom`, `none`;
+- `date_verification` — статус, покрытие, сравнимые пары и нарушения;
+- `newest_date_text` / `oldest_date_text` — крайние primary-даты;
+- `date_order_ok` — `true` только при `verified`, `false` при нарушениях, `null` при частичной проверке;
+- `http_status`, `initial_http_status`, `document_statuses`;
+- `document_responses` / `api_responses` — статус, URL, тип ресурса и `received_at`;
+- `http_429_observed` и `audit.http_429` — отдельная фиксация 429;
+- `errors` — таймауты, отсутствие карточек, 429 и другие причины.
+
+## Аудит предыдущих ошибок
+
+### Почему было 43/39 и почему `title_count` был 1?
+
+Исторический случай 43/39:
+
+- `[data-marker="page-title/count"]` = **43**;
+- `[data-marker="item"]` = **39**;
+- видимых карточек = **39**;
+- скрытых карточек = **0**;
+- следующей страницы нет;
+- после прокрутки количество не изменилось.
+
+Это не ленивая загрузка и не скрытые карточки. Серверный счётчик и фактически отрисованный DOM могут расходиться: часть объявлений могла быть недоступна/удалена/служебной либо выдача изменилась между формированием счётчика и рендером. Модуль не добавляет недостающие карточки.
+
+Текущий случай 40/40:
+
+- `<title>` = **40 объявлений**;
+- `[data-marker="page-title/count"]` = **1**;
+- `[data-marker="item"]` = **40**.
+
+Старая логика брала `page-title/count` как primary и получала `1`. Теперь primary `title_count` берётся из `<title>` (40), а `page-title/count` сохраняется отдельно как `title_count_element_value=1`. Поэтому `count_mismatch=0`, а не `-39`. Несогласованность элемента фиксируется в `count_mismatch_note` и аудите.
+
+### Откуда HTTP 439 при `blocked: false`?
+
+На странице 1 в одном запуске было два ответа основного документа:
+
+```text
+439 → 200
+```
+
+`page.goto()` возвращал первый ответ (439), но затем основной документ отдавал 200, и карточки успешно рендерились. Поэтому 439 — **промежуточный ответ**, а не финальная блокировка. Модуль теперь сохраняет:
+
+- `initial_http_status`;
+- `http_status` (финальный ответ);
+- `document_statuses`;
+- `document_responses` со `status`, `url`, `resource_type` и `received_at`;
+- `http_439_observed`;
+- `http_439_interpretation`.
+
+Решение о блокировке принимается по финальному статусу и фактическому содержимому. 439 сам по себе не объявляется блокировкой.
+
+### HTTP 429 — это уже ограничение
+
+В федеральном прогоне документ отдал `200`, но XHR `/web/2/ft` вернул `429`; в текущем уфимском прогоне 429 не было. Модуль:
+
+- сохранил `status`, `url`, `resource_type` и `received_at` в `api_responses`;
+- записал `http_429_observed=true` и `audit.http_429`;
+- **не выполнял** повторных запросов;
+- сохранил уже отрисованные 40 карточек.
+
+Если 429 приходит на основной документ, сбор останавливается. Если 429 приходит на XHR, но документ 200 и карточки есть, данные сохраняются, а ограничение фиксируется отдельно. Обход не применяется.
+
+### Дубли между страницами
+
+На широкой выдаче страница 3 может начинаться с карточек, которые уже были в конце страницы 2: лента, отсортированная по дате, сдвигается между запросами. В проверенном запуске было 3 таких ID. Модуль удаляет дубли по `data-item-id`, сохраняя `duplicates` и `duplicate_ids` в статистике.
+
+### Теряются ли карточки при загрузке/прокрутке?
+
+Модуль ждёт появления `[data-marker="item"]`, затем дополнительное время. В проверенной выдаче прокрутка не добавляла карточек, скрытых карточек не было. Для диагностики сохраняются `visible_cards` и `hidden_cards`; если карточки не появились, страница сохраняется, а в `errors` пишется причина.
+
+## Обработка блокировок и ошибок
+
+Модуль останавливается и возвращает код `2`, если:
+
+- финальный HTTP-статус основного документа `401`, `403` или `429`;
+- URL содержит `captcha`, `blocked`, `firewall` или `/login`;
+- в видимом тексте найдены характерные фразы блокировки/CAPTCHA;
+- найдены видимые элементы CAPTCHA;
+- карточек нет и есть признаки требования авторизации.
+
+При блокировке сохраняются HTML, PNG и JSON с `blocked: true` и `block_reason`. Обход защиты не выполняется.
+
+Если карточек нет, но признаков блокировки не найдено, модуль сохраняет артефакты, пишет `missing_selectors` и возвращает код `5`.
+
+### Коды возврата
+
+| Код | Значение |
+|---|---|
+| `0` | Успешно, объявления извлечены |
+| `2` | Блокировка, CAPTCHA, 429 основного документа или требование авторизации |
+| `3` | Таймаут навигации/ожидания |
+| `4` | Ошибка Playwright |
+| `5` | Карточки не найдены, структура отличается |
+| `130` | Прервано пользователем |
+
+## Ограничения
+
+- Одна страница за запуск.
+- Нет пагинации и параллельного сбора; планировщик выполняет поиски последовательно.
+- Нет stealth-плагинов, подмены User-Agent/Canvas/WebGL, прокси и CAPTCHA-solving.
+- Модуль не авторизуется и не открывает скрытые разделы.
+- Селекторы привязаны к фактической разметке Avito на дату проверки и могут измениться.
+- `published_at` для относительных дат — приблизительная оценка; исходный текст всегда сохраняется.
+- Видимая дата есть не у всех карточек: в текущем запуске 6/40. Для остальных `published_at=null`; JSON-LD `validFrom` хранится только как low-confidence candidate.
+- `reserved` и `delivery_avito` — найденные DOM-признаки, а не гарантия фактического состояния товара.
+- `is_reserved = NULL` означает неизвестность; в текущей базе таких 40 из 50. Отсутствие бейджа не превращается в `false`.
+- `ready_to_ship` в текущей разметке не обнаружен: у всех 50 объявлений `NULL`, а не `false`.
+- `shipping_text` может быть `NULL`, если доставка подтверждена только иконкой без текстовой надписи.
+- Начальные статусы новых объявлений пишутся в `listing_status_history` с `old_value=null`; `scan_history.status_changes` считает только переходы уже существующих объявлений.
+- При 429 основного документа сбор останавливается; XHR 429 фиксируется без повторных запросов.
+- Web UI реализован локально; Telegram-уведомления отправляются через Bot API.
+- Не реализованы команды Telegram-бота, управление через Telegram, групповые сводки и изображения объявлений.
+- Планировщик не делает автоматических повторов после ошибки и не запускает поиски параллельно.
+- Нет Docker, облачного сервера и удалённого доступа к Web UI.
+- После аварийного завершения планировщика состояние может отображаться как `unknown`; это явный статус, а не выдуманное «работает».
+- Остановка планировщика ждёт текущий сбор до 30 секунд, затем завершает процесс сборщика.
+
+## Проверка
+
+```powershell
+python -m py_compile public_search_probe.py avito_db.py scheduler.py web_app.py
+python tests\test_db.py
+python tests\test_search_db.py
+python tests\test_scheduler.py
+python tests\test_web.py
+python tests\test_integration.py
+python tests\test_telegram.py
+python public_search_probe.py --search-id 1
+python avito_db.py --db avito_hunter.db search-list
+python avito_db.py --db avito_hunter.db report
+python scheduler.py --status
+python scheduler.py --dry-run
+python web_app.py
+```
+
+`python web_app.py` запускает локальный сервер на `http://127.0.0.1:8000` и работает до Ctrl+C.
+
+Ожидаемый результат на текущем уфимском URL: 1 страница, 40 карточек, 40 уникальных объявлений, 6 primary-дат, 7 кандидатов даты, `title_count=40` из `<title>`, `page-title/count=1` отдельно, `scope=regional`, остановка `no_next_page`. Точные числа зависят от момента запуска и сохраняются в `results/report.json`.
+
+Ожидаемый отчёт production-базы после двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 68/68 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 34/34 passed.
+
+`--max-pages` больше 1 будет ограничен единицей. Если 429 приходит на основной документ, сбор останавливается; XHR 429 фиксируется без повторов. Повторяйте запуск после паузы, а не учащайте запросы.

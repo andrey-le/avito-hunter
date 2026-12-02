@@ -1,0 +1,1837 @@
+#!/usr/bin/env python3
+"""SQLite persistence and history for Avito Hunter.
+
+The module is intentionally independent from Playwright: the collector passes
+already extracted announcement dictionaries here.  Unknown tri-state values
+(``None``) never overwrite the last known value in the database.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+DEFAULT_DB_PATH = Path("avito_hunter.db")
+
+LISTING_COLUMNS: dict[str, str] = {
+    "avito_id": "TEXT PRIMARY KEY",
+    "title": "TEXT",
+    "price": "INTEGER",
+    "url": "TEXT",
+    "location": "TEXT",
+    "published_at": "DATETIME",
+    "published_at_text": "TEXT",
+    "published_at_precision": "TEXT",
+    "published_at_source": "TEXT",
+    "published_at_confidence": "TEXT",
+    "first_seen_at": "DATETIME",
+    "last_seen_at": "DATETIME",
+    "last_price_change_at": "DATETIME",
+    "status": "TEXT DEFAULT 'active'",
+    "is_reserved": "BOOLEAN",
+    "reserved_at": "DATETIME",
+    "reserved_text": "TEXT",
+    "shipping_available": "BOOLEAN",
+    "ready_to_ship": "BOOLEAN",
+    "shipping_text": "TEXT",
+    "availability_checked_at": "DATETIME",
+    "raw_json": "TEXT",
+}
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    existing = {
+        row[1] for row in conn.execute("PRAGMA table_info(listings)").fetchall()
+    }
+    if "avito_id" not in existing:
+        raise RuntimeError(
+            "Existing listings table has no avito_id column; manual migration required."
+        )
+    for name, declaration in LISTING_COLUMNS.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {declaration}")
+
+
+def _ensure_scan_history_columns(conn: sqlite3.Connection) -> None:
+    existing = {
+        row[1] for row in conn.execute("PRAGMA table_info(scan_history)").fetchall()
+    }
+    if "search_id" not in existing:
+        conn.execute("ALTER TABLE scan_history ADD COLUMN search_id INTEGER")
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Create or safely migrate the schema. Safe to call repeatedly."""
+    with conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS listings (
+                avito_id TEXT PRIMARY KEY,
+                title TEXT,
+                price INTEGER,
+                url TEXT,
+                location TEXT,
+                published_at DATETIME,
+                published_at_text TEXT,
+                published_at_precision TEXT,
+                published_at_source TEXT,
+                published_at_confidence TEXT,
+                first_seen_at DATETIME,
+                last_seen_at DATETIME,
+                last_price_change_at DATETIME,
+                status TEXT DEFAULT 'active',
+                is_reserved BOOLEAN,
+                reserved_at DATETIME,
+                reserved_text TEXT,
+                shipping_available BOOLEAN,
+                ready_to_ship BOOLEAN,
+                shipping_text TEXT,
+                availability_checked_at DATETIME,
+                raw_json TEXT
+            )
+            """
+        )
+        _ensure_columns(conn)
+        conn.execute(
+            "UPDATE listings SET url = 'https://www.avito.ru' || url "
+            "WHERE url LIKE '/%'"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS price_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                avito_id TEXT NOT NULL,
+                price INTEGER,
+                observed_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS listing_status_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                avito_id TEXT NOT NULL,
+                status_type TEXT NOT NULL,
+                old_value TEXT,
+                new_value TEXT,
+                observed_at DATETIME NOT NULL,
+                source_text TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scan_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at DATETIME NOT NULL,
+                finished_at DATETIME,
+                status TEXT NOT NULL,
+                cards_found INTEGER DEFAULT 0,
+                new_listings INTEGER DEFAULT 0,
+                updated_listings INTEGER DEFAULT 0,
+                price_changes INTEGER DEFAULT 0,
+                status_changes INTEGER DEFAULT 0,
+                duplicates INTEGER DEFAULT 0,
+                errors TEXT,
+                search_id INTEGER
+            )
+            """
+        )
+        _ensure_scan_history_columns(conn)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS search_queries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                enabled BOOLEAN NOT NULL DEFAULT 1,
+                interval_minutes INTEGER NOT NULL DEFAULT 60,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                last_run_at DATETIME,
+                next_run_at DATETIME,
+                last_status TEXT,
+                last_error TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS listing_searches (
+                avito_id TEXT NOT NULL,
+                search_id INTEGER NOT NULL,
+                first_found_at DATETIME NOT NULL,
+                last_found_at DATETIME NOT NULL,
+                PRIMARY KEY (avito_id, search_id),
+                FOREIGN KEY (avito_id) REFERENCES listings(avito_id)
+                    ON DELETE CASCADE,
+                FOREIGN KEY (search_id) REFERENCES search_queries(id)
+                    ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scheduler_state (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telegram_secrets (
+                key TEXT PRIMARY KEY,
+                value BLOB NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telegram_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                event_key TEXT NOT NULL UNIQUE,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL,
+                next_attempt_at DATETIME,
+                sent_at DATETIME,
+                last_error TEXT,
+                telegram_message_id TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telegram_delivery_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                outbox_id INTEGER NOT NULL,
+                attempted_at DATETIME NOT NULL,
+                status TEXT NOT NULL,
+                http_status INTEGER,
+                error TEXT,
+                response_json TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_reserved ON listings(is_reserved)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_last_seen ON listings(last_seen_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_price_history_avito "
+            "ON price_history(avito_id, observed_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_status_history_avito "
+            "ON listing_status_history(avito_id, status_type, observed_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scan_history_started "
+            "ON scan_history(started_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_scan_history_search "
+            "ON scan_history(search_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_search_queries_enabled "
+            "ON search_queries(enabled)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listing_searches_search "
+            "ON listing_searches(search_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listing_searches_avito "
+            "ON listing_searches(avito_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_telegram_outbox_status "
+            "ON telegram_outbox(status, next_attempt_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_telegram_history_outbox "
+            "ON telegram_delivery_history(outbox_id, attempted_at)"
+        )
+
+
+def normalize_bool(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "1", "yes", "да"):
+            return True
+        if normalized in ("false", "0", "no", "нет"):
+            return False
+    return None
+
+
+def bool_text(value: Any) -> str:
+    normalized = normalize_bool(value)
+    if normalized is None:
+        return "null"
+    return "true" if normalized else "false"
+
+
+def bool_equal(left: Any, right: Any) -> bool:
+    return normalize_bool(left) is normalize_bool(right)
+
+
+def normalize_price(announcement: dict[str, Any]) -> int | str | None:
+    price = announcement.get("price")
+    if isinstance(price, bool):
+        return None
+    if isinstance(price, (int, float)):
+        return int(price)
+    if isinstance(price, str):
+        digits = re.sub(r"\D", "", price)
+        if digits:
+            return int(digits)
+        return price.strip() or None
+    price_text = announcement.get("price_text")
+    if price_text:
+        digits = re.sub(r"\D", "", str(price_text))
+        if digits:
+            return int(digits)
+        return str(price_text).strip() or None
+    return None
+
+
+def prices_equal(left: Any, right: Any) -> bool:
+    if left is None or right is None:
+        return left is right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return int(left) == int(right)
+    return str(left).strip() == str(right).strip()
+
+
+def create_search(
+    conn: sqlite3.Connection,
+    name: str,
+    url: str,
+    interval_minutes: int = 60,
+    enabled: bool = True,
+) -> int:
+    name = name.strip()
+    url = url.strip()
+    if not name:
+        raise ValueError("search name must not be empty")
+    if not url:
+        raise ValueError("search url must not be empty")
+    if interval_minutes < 1:
+        raise ValueError("interval_minutes must be >= 1")
+    now = utcnow()
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO search_queries(
+                name, url, enabled, interval_minutes, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (name, url, int(bool(enabled)), int(interval_minutes), now, now),
+        )
+        return int(cursor.lastrowid)
+
+
+def list_searches(
+    conn: sqlite3.Connection, enabled: bool | None = None
+) -> list[sqlite3.Row]:
+    query = "SELECT * FROM search_queries"
+    params: tuple[Any, ...] = ()
+    if enabled is not None:
+        query += " WHERE enabled = ?"
+        params = (int(bool(enabled)),)
+    query += " ORDER BY id"
+    return conn.execute(query, params).fetchall()
+
+
+def get_search(
+    conn: sqlite3.Connection, search_id: int
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM search_queries WHERE id = ?", (search_id,)
+    ).fetchone()
+
+
+def update_search(
+    conn: sqlite3.Connection,
+    search_id: int,
+    name: str | None = None,
+    url: str | None = None,
+    interval_minutes: int | None = None,
+    enabled: bool | None = None,
+) -> sqlite3.Row | None:
+    search = get_search(conn, search_id)
+    if search is None:
+        return None
+    fields: list[str] = []
+    params: list[Any] = []
+    now = utcnow()
+    if name is not None:
+        fields.append("name = ?")
+        params.append(name.strip())
+    if url is not None:
+        fields.append("url = ?")
+        params.append(url.strip())
+    if interval_minutes is not None:
+        fields.append("interval_minutes = ?")
+        params.append(max(1, int(interval_minutes)))
+    if enabled is not None:
+        fields.append("enabled = ?")
+        params.append(int(bool(enabled)))
+    if enabled is True and not search["enabled"]:
+        fields.append("next_run_at = ?")
+        params.append(now)
+    elif interval_minutes is not None:
+        next_run = (
+            datetime.fromisoformat(now)
+            + timedelta(minutes=max(1, int(interval_minutes)))
+        ).isoformat(timespec="seconds")
+        fields.append("next_run_at = ?")
+        params.append(next_run)
+    fields.append("updated_at = ?")
+    params.append(now)
+    params.append(search_id)
+    with conn:
+        conn.execute(
+            f"UPDATE search_queries SET {', '.join(fields)} WHERE id = ?",
+            params,
+        )
+    return get_search(conn, search_id)
+
+
+def set_search_enabled(
+    conn: sqlite3.Connection, search_id: int, enabled: bool
+) -> bool:
+    with conn:
+        cursor = conn.execute(
+            "UPDATE search_queries SET enabled = ?, updated_at = ? WHERE id = ?",
+            (int(bool(enabled)), utcnow(), search_id),
+        )
+        return cursor.rowcount > 0
+
+
+def delete_search(conn: sqlite3.Connection, search_id: int) -> bool:
+    search = get_search(conn, search_id)
+    if search is None:
+        return False
+    running = conn.execute(
+        "SELECT COUNT(*) FROM scan_history "
+        "WHERE search_id = ? AND status = 'running'",
+        (search_id,),
+    ).fetchone()[0]
+    if running:
+        raise RuntimeError("search is currently running")
+    with conn:
+        conn.execute(
+            "DELETE FROM listing_searches WHERE search_id = ?", (search_id,)
+        )
+        conn.execute(
+            "UPDATE scan_history SET search_id = NULL WHERE search_id = ?",
+            (search_id,),
+        )
+        conn.execute("DELETE FROM search_queries WHERE id = ?", (search_id,))
+    return True
+
+
+def update_search_run(
+    conn: sqlite3.Connection,
+    search_id: int,
+    status: str,
+    error: str | None = None,
+    started_at: str | None = None,
+    finished_at: str | None = None,
+    interval_minutes: int | None = None,
+) -> bool:
+    search = get_search(conn, search_id)
+    if search is None:
+        return False
+    finished_at = finished_at or utcnow()
+    interval = max(
+        1,
+        int(interval_minutes)
+        if interval_minutes is not None
+        else int(search["interval_minutes"]),
+    )
+    next_run_at = None
+    try:
+        next_run_at = (
+            datetime.fromisoformat(finished_at) + timedelta(minutes=interval)
+        ).isoformat(timespec="seconds")
+    except ValueError:
+        next_run_at = None
+    with conn:
+        cursor = conn.execute(
+            """
+            UPDATE search_queries
+            SET last_run_at = ?, next_run_at = ?, last_status = ?,
+                last_error = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                finished_at,
+                next_run_at,
+                status,
+                error,
+                utcnow(),
+                search_id,
+            ),
+        )
+        return cursor.rowcount > 0
+
+
+def get_listing_searches(
+    conn: sqlite3.Connection, avito_id: str
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT ls.*, sq.name AS search_name, sq.url AS search_url
+        FROM listing_searches ls
+        JOIN search_queries sq ON sq.id = ls.search_id
+        WHERE ls.avito_id = ?
+        ORDER BY ls.search_id
+        """,
+        (avito_id,),
+    ).fetchall()
+
+
+def get_search_listings(
+    conn: sqlite3.Connection, search_id: int
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT l.*, ls.first_found_at, ls.last_found_at
+        FROM listing_searches ls
+        JOIN listings l ON l.avito_id = ls.avito_id
+        WHERE ls.search_id = ?
+        ORDER BY l.last_seen_at DESC, l.avito_id
+        """,
+        (search_id,),
+    ).fetchall()
+
+
+def get_search_listing_count(conn: sqlite3.Connection, search_id: int) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) FROM listing_searches WHERE search_id = ?",
+        (search_id,),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def start_scan(
+    conn: sqlite3.Connection,
+    started_at: str | None = None,
+    search_id: int | None = None,
+) -> int:
+    started_at = started_at or utcnow()
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO scan_history(started_at, status, search_id) "
+            "VALUES(?, 'running', ?)",
+            (started_at, search_id),
+        )
+        return int(cursor.lastrowid)
+
+
+def finish_scan(
+    conn: sqlite3.Connection,
+    scan_id: int,
+    status: str,
+    cards_found: int = 0,
+    new_listings: int = 0,
+    updated_listings: int = 0,
+    price_changes: int = 0,
+    status_changes: int = 0,
+    duplicates: int = 0,
+    errors: Iterable[str] | None = None,
+    finished_at: str | None = None,
+) -> None:
+    finished_at = finished_at or utcnow()
+    errors_json = json.dumps(list(errors or []), ensure_ascii=False)
+    with conn:
+        conn.execute(
+            """
+            UPDATE scan_history
+            SET finished_at = ?, status = ?, cards_found = ?,
+                new_listings = ?, updated_listings = ?, price_changes = ?,
+                status_changes = ?, duplicates = ?, errors = ?
+            WHERE id = ?
+            """,
+            (
+                finished_at,
+                status,
+                cards_found,
+                new_listings,
+                updated_listings,
+                price_changes,
+                status_changes,
+                duplicates,
+                errors_json,
+                scan_id,
+            ),
+        )
+
+
+def record_failed_scan(
+    conn: sqlite3.Connection,
+    started_at: str | None = None,
+    finished_at: str | None = None,
+    errors: Iterable[str] | None = None,
+    cards_found: int = 0,
+    search_id: int | None = None,
+) -> int:
+    started_at = started_at or utcnow()
+    finished_at = finished_at or utcnow()
+    errors_json = json.dumps(list(errors or []), ensure_ascii=False)
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO scan_history(
+                started_at, finished_at, status, cards_found, errors, search_id
+            ) VALUES(?, ?, 'failed', ?, ?, ?)
+            """,
+            (started_at, finished_at, cards_found, errors_json, search_id),
+        )
+        return int(cursor.lastrowid)
+
+
+def _insert_status_event(
+    conn: sqlite3.Connection,
+    avito_id: str,
+    status_type: str,
+    old_value: Any,
+    new_value: Any,
+    observed_at: str,
+    source_text: str | None,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO listing_status_history(
+            avito_id, status_type, old_value, new_value, observed_at, source_text
+        ) VALUES(?, ?, ?, ?, ?, ?)
+        """,
+        (
+            avito_id,
+            status_type,
+            bool_text(old_value),
+            bool_text(new_value),
+            observed_at,
+            source_text,
+        ),
+    )
+
+
+def _upsert_listing_search(
+    conn: sqlite3.Connection,
+    avito_id: str,
+    search_id: int | None,
+    observed_at: str,
+    stats: dict[str, Any],
+) -> None:
+    if search_id is None:
+        return
+    existing = conn.execute(
+        "SELECT 1 FROM listing_searches WHERE avito_id = ? AND search_id = ?",
+        (avito_id, search_id),
+    ).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE listing_searches SET last_found_at = ? "
+            "WHERE avito_id = ? AND search_id = ?",
+            (observed_at, avito_id, search_id),
+        )
+        stats["updated_links"] += 1
+        stats["updated_link_ids"].append(avito_id)
+    else:
+        conn.execute(
+            "INSERT INTO listing_searches("
+            "avito_id, search_id, first_found_at, last_found_at"
+            ") VALUES(?, ?, ?, ?)",
+            (avito_id, search_id, observed_at, observed_at),
+        )
+        stats["new_links"] += 1
+        stats["new_link_ids"].append(avito_id)
+
+
+def import_announcements(
+    conn: sqlite3.Connection,
+    announcements: Iterable[dict[str, Any]],
+    scan_id: int,
+    observed_at: str | None = None,
+    search_id: int | None = None,
+) -> dict[str, Any]:
+    """Upsert announcements in one transaction and record history.
+
+    Unknown tri-state values (``None``) do not overwrite the last known value.
+    When ``search_id`` is provided, listing_searches is updated in the same
+    transaction.
+    """
+    observed_at = observed_at or utcnow()
+    stats: dict[str, Any] = {
+        "new_listings": 0,
+        "updated_listings": 0,
+        "price_changes": 0,
+        "status_changes": 0,
+        "new_links": 0,
+        "updated_links": 0,
+        "new_link_ids": [],
+        "updated_link_ids": [],
+        "errors": [],
+        "new_ids": [],
+        "search_id": search_id,
+    }
+
+    if search_id is not None:
+        search = conn.execute(
+            "SELECT id FROM search_queries WHERE id = ?", (search_id,)
+        ).fetchone()
+        if search is None:
+            raise ValueError(f"search_id {search_id} not found")
+
+    with conn:
+        for announcement in announcements:
+            avito_id = str(announcement.get("id") or "").strip()
+            if not avito_id:
+                stats["errors"].append("announcement without avito_id")
+                continue
+
+            existing = conn.execute(
+                "SELECT * FROM listings WHERE avito_id = ?", (avito_id,)
+            ).fetchone()
+
+            price = normalize_price(announcement)
+            is_reserved = normalize_bool(announcement.get("reserved"))
+            shipping_available = normalize_bool(
+                announcement.get("shipping_available")
+            )
+            ready_to_ship = normalize_bool(announcement.get("ready_to_ship"))
+            reserved_text = announcement.get("reserved_text")
+            shipping_text = announcement.get("shipping_text")
+            raw_json = json.dumps(announcement, ensure_ascii=False)
+
+            url = announcement.get("link") or announcement.get("url")
+            if isinstance(url, str) and url.startswith("/"):
+                url = "https://www.avito.ru" + url
+            common = {
+                "title": announcement.get("title"),
+                "url": url,
+                "location": announcement.get("location"),
+                "published_at": announcement.get("published_at"),
+                "published_at_text": announcement.get("published_at_text"),
+                "published_at_precision": announcement.get(
+                    "published_at_precision"
+                ),
+                "published_at_source": announcement.get("published_at_source"),
+                "published_at_confidence": announcement.get(
+                    "published_at_confidence"
+                ),
+                "availability_checked_at": observed_at,
+                "raw_json": raw_json,
+            }
+
+            if existing is None:
+                reserved_at = observed_at if is_reserved is True else None
+                conn.execute(
+                    """
+                    INSERT INTO listings(
+                        avito_id, title, price, url, location,
+                        published_at, published_at_text, published_at_precision,
+                        published_at_source, published_at_confidence,
+                        first_seen_at, last_seen_at, last_price_change_at,
+                        status, is_reserved, reserved_at, reserved_text,
+                        shipping_available, ready_to_ship, shipping_text,
+                        availability_checked_at, raw_json
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
+                             'active', ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        avito_id,
+                        common["title"],
+                        price,
+                        common["url"],
+                        common["location"],
+                        common["published_at"],
+                        common["published_at_text"],
+                        common["published_at_precision"],
+                        common["published_at_source"],
+                        common["published_at_confidence"],
+                        observed_at,
+                        observed_at,
+                        is_reserved,
+                        reserved_at,
+                        reserved_text,
+                        shipping_available,
+                        ready_to_ship,
+                        shipping_text,
+                        observed_at,
+                        raw_json,
+                    ),
+                )
+                if price is not None:
+                    conn.execute(
+                        "INSERT INTO price_history(avito_id, price, observed_at) "
+                        "VALUES(?, ?, ?)",
+                        (avito_id, price, observed_at),
+                    )
+                if is_reserved is not None:
+                    _insert_status_event(
+                        conn,
+                        avito_id,
+                        "reservation",
+                        None,
+                        is_reserved,
+                        observed_at,
+                        reserved_text,
+                    )
+                if shipping_available is not None:
+                    _insert_status_event(
+                        conn,
+                        avito_id,
+                        "shipping_available",
+                        None,
+                        shipping_available,
+                        observed_at,
+                        shipping_text,
+                    )
+                if ready_to_ship is not None:
+                    _insert_status_event(
+                        conn,
+                        avito_id,
+                        "ready_to_ship",
+                        None,
+                        ready_to_ship,
+                        observed_at,
+                        shipping_text,
+                    )
+                _upsert_listing_search(
+                    conn, avito_id, search_id, observed_at, stats
+                )
+                try:
+                    from telegram_notifier import enqueue_import_events
+
+                    enqueue_import_events(
+                        conn,
+                        announcement,
+                        None,
+                        None,
+                        price,
+                        None,
+                        is_reserved,
+                        search_id,
+                        observed_at,
+                    )
+                except Exception as exc:
+                    stats["errors"].append(f"telegram enqueue: {exc}")
+                stats["new_listings"] += 1
+                stats["new_ids"].append(avito_id)
+                continue
+
+            stats["updated_listings"] += 1
+            old_price = existing["price"]
+            price_changed = price is not None and not prices_equal(old_price, price)
+            last_price_change_at = existing["last_price_change_at"]
+            if price_changed:
+                conn.execute(
+                    "INSERT INTO price_history(avito_id, price, observed_at) "
+                    "VALUES(?, ?, ?)",
+                    (avito_id, price, observed_at),
+                )
+                last_price_change_at = observed_at
+                stats["price_changes"] += 1
+
+            old_reserved = normalize_bool(existing["is_reserved"])
+            new_reserved = (
+                is_reserved if is_reserved is not None else old_reserved
+            )
+            reserved_at = existing["reserved_at"]
+            if is_reserved is True and not reserved_at:
+                reserved_at = observed_at
+            if is_reserved is not None and not bool_equal(
+                old_reserved, is_reserved
+            ):
+                _insert_status_event(
+                    conn,
+                    avito_id,
+                    "reservation",
+                    old_reserved,
+                    is_reserved,
+                    observed_at,
+                    reserved_text,
+                )
+                stats["status_changes"] += 1
+            new_reserved_text = (
+                reserved_text
+                if reserved_text is not None
+                else existing["reserved_text"]
+            )
+
+            old_shipping = normalize_bool(existing["shipping_available"])
+            new_shipping = (
+                shipping_available
+                if shipping_available is not None
+                else old_shipping
+            )
+            if shipping_available is not None and not bool_equal(
+                old_shipping, shipping_available
+            ):
+                _insert_status_event(
+                    conn,
+                    avito_id,
+                    "shipping_available",
+                    old_shipping,
+                    shipping_available,
+                    observed_at,
+                    shipping_text,
+                )
+                stats["status_changes"] += 1
+            new_shipping_text = (
+                shipping_text
+                if shipping_text is not None
+                else existing["shipping_text"]
+            )
+
+            old_ready = normalize_bool(existing["ready_to_ship"])
+            new_ready = (
+                ready_to_ship if ready_to_ship is not None else old_ready
+            )
+            if ready_to_ship is not None and not bool_equal(
+                old_ready, ready_to_ship
+            ):
+                _insert_status_event(
+                    conn,
+                    avito_id,
+                    "ready_to_ship",
+                    old_ready,
+                    ready_to_ship,
+                    observed_at,
+                    shipping_text,
+                )
+                stats["status_changes"] += 1
+
+            conn.execute(
+                """
+                UPDATE listings
+                SET title = ?, price = ?, url = ?, location = ?,
+                    published_at = ?, published_at_text = ?,
+                    published_at_precision = ?, published_at_source = ?,
+                    published_at_confidence = ?, last_seen_at = ?,
+                    last_price_change_at = ?, status = 'active',
+                    is_reserved = ?, reserved_at = ?, reserved_text = ?,
+                    shipping_available = ?, ready_to_ship = ?, shipping_text = ?,
+                    availability_checked_at = ?, raw_json = ?
+                WHERE avito_id = ?
+                """,
+                (
+                    common["title"],
+                    price if price is not None else old_price,
+                    common["url"],
+                    common["location"],
+                    common["published_at"],
+                    common["published_at_text"],
+                    common["published_at_precision"],
+                    common["published_at_source"],
+                    common["published_at_confidence"],
+                    observed_at,
+                    last_price_change_at,
+                    new_reserved,
+                    reserved_at,
+                    new_reserved_text,
+                    new_shipping,
+                    new_ready,
+                    new_shipping_text,
+                    observed_at,
+                    raw_json,
+                    avito_id,
+                ),
+            )
+            _upsert_listing_search(
+                conn, avito_id, search_id, observed_at, stats
+            )
+            try:
+                from telegram_notifier import enqueue_import_events
+
+                enqueue_import_events(
+                    conn,
+                    announcement,
+                    existing,
+                    old_price,
+                    price,
+                    old_reserved,
+                    is_reserved,
+                    search_id,
+                    observed_at,
+                )
+            except Exception as exc:
+                stats["errors"].append(f"telegram enqueue: {exc}")
+
+    return stats
+
+
+def get_report(conn: sqlite3.Connection) -> dict[str, Any]:
+    def scalar(query: str) -> int:
+        row = conn.execute(query).fetchone()
+        return int(row[0]) if row else 0
+
+    distribution = [
+        {
+            "search_id": row["id"],
+            "name": row["name"],
+            "listings": int(row["listings"]),
+        }
+        for row in conn.execute(
+            """
+            SELECT sq.id, sq.name, COUNT(ls.avito_id) AS listings
+            FROM search_queries sq
+            LEFT JOIN listing_searches ls ON ls.search_id = sq.id
+            GROUP BY sq.id, sq.name
+            ORDER BY sq.id
+            """
+        ).fetchall()
+    ]
+
+    return {
+        "total_listings": scalar("SELECT COUNT(*) FROM listings"),
+        "reserved": scalar("SELECT COUNT(*) FROM listings WHERE is_reserved = 1"),
+        "explicitly_unreserved": scalar(
+            "SELECT COUNT(*) FROM listings WHERE is_reserved = 0"
+        ),
+        "unknown_reservation": scalar(
+            "SELECT COUNT(*) FROM listings WHERE is_reserved IS NULL"
+        ),
+        "active_unreserved": scalar(
+            "SELECT COUNT(*) FROM listings "
+            "WHERE status = 'active' AND (is_reserved IS NULL OR is_reserved = 0)"
+        ),
+        "shipping_available": scalar(
+            "SELECT COUNT(*) FROM listings WHERE shipping_available = 1"
+        ),
+        "ready_to_ship": scalar(
+            "SELECT COUNT(*) FROM listings WHERE ready_to_ship = 1"
+        ),
+        "missing": scalar("SELECT COUNT(*) FROM listings WHERE status = 'missing'"),
+        "archived": scalar("SELECT COUNT(*) FROM listings WHERE status = 'archived'"),
+        "search_queries_total": scalar("SELECT COUNT(*) FROM search_queries"),
+        "search_queries_enabled": scalar(
+            "SELECT COUNT(*) FROM search_queries WHERE enabled = 1"
+        ),
+        "search_queries_disabled": scalar(
+            "SELECT COUNT(*) FROM search_queries WHERE enabled = 0"
+        ),
+        "listing_search_links": scalar("SELECT COUNT(*) FROM listing_searches"),
+        "listings_multi_search": scalar(
+            "SELECT COUNT(*) FROM ("
+            "SELECT avito_id FROM listing_searches "
+            "GROUP BY avito_id HAVING COUNT(DISTINCT search_id) > 1)"
+        ),
+        "listings_without_search": scalar(
+            "SELECT COUNT(*) FROM listings l "
+            "LEFT JOIN listing_searches ls ON ls.avito_id = l.avito_id "
+            "WHERE ls.avito_id IS NULL"
+        ),
+        "search_distribution": distribution,
+    }
+
+
+def get_reserved_listings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM listings WHERE is_reserved = 1 "
+        "ORDER BY last_seen_at DESC, avito_id"
+    ).fetchall()
+
+
+def get_active_listings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM listings WHERE status = 'active' "
+        "AND (is_reserved IS NULL OR is_reserved = 0) "
+        "ORDER BY last_seen_at DESC, avito_id"
+    ).fetchall()
+
+
+def get_listing(conn: sqlite3.Connection, avito_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM listings WHERE avito_id = ?", (avito_id,)
+    ).fetchone()
+
+
+def get_price_history(
+    conn: sqlite3.Connection, avito_id: str
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM price_history WHERE avito_id = ? ORDER BY id",
+        (avito_id,),
+    ).fetchall()
+
+
+def get_status_history(
+    conn: sqlite3.Connection, avito_id: str
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM listing_status_history WHERE avito_id = ? ORDER BY id",
+        (avito_id,),
+    ).fetchall()
+
+
+def get_scan_history(
+    conn: sqlite3.Connection, limit: int = 10
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM scan_history ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", ctypes.c_ulong),
+        ("pbData", ctypes.POINTER(ctypes.c_char)),
+    ]
+
+
+def _make_blob(data: bytes) -> tuple[_DATA_BLOB, Any]:
+    buffer = ctypes.create_string_buffer(data)
+    return (
+        _DATA_BLOB(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))),
+        buffer,
+    )
+
+
+def protect_secret(secret: str) -> bytes:
+    """Encrypt a secret with Windows DPAPI (current user scope)."""
+    if os.name != "nt":
+        raise RuntimeError("DPAPI is available only on Windows")
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_wchar_p,
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    crypt32.CryptProtectData.restype = ctypes.c_int
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    in_blob, in_buffer = _make_blob(secret.encode("utf-8"))
+    out_blob = _DATA_BLOB()
+    if not crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0x1,
+        ctypes.byref(out_blob),
+    ):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def unprotect_secret(blob: bytes) -> str:
+    """Decrypt a DPAPI-protected secret."""
+    if os.name != "nt":
+        raise RuntimeError("DPAPI is available only on Windows")
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.POINTER(ctypes.c_wchar_p),
+        ctypes.POINTER(_DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(_DATA_BLOB),
+    ]
+    crypt32.CryptUnprotectData.restype = ctypes.c_int
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    in_blob, in_buffer = _make_blob(blob)
+    out_blob = _DATA_BLOB()
+    if not crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0x1,
+        ctypes.byref(out_blob),
+    ):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def set_scheduler_state(
+    conn: sqlite3.Connection, key: str, value: str | None
+) -> None:
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO scheduler_state(key, value, updated_at)
+            VALUES(?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, value, utcnow()),
+        )
+
+
+def get_scheduler_state(conn: sqlite3.Connection) -> dict[str, str]:
+    return {
+        row["key"]: row["value"]
+        for row in conn.execute("SELECT key, value FROM scheduler_state")
+    }
+
+
+def get_app_setting(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (key,)
+    ).fetchone()
+    return row["value"] if row else None
+
+
+def set_app_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings(key, value, updated_at)
+            VALUES(?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, value, utcnow()),
+        )
+
+
+def delete_app_setting(conn: sqlite3.Connection, key: str) -> None:
+    with conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+
+def _setting_bool(conn: sqlite3.Connection, key: str) -> bool:
+    return (get_app_setting(conn, key) or "0") == "1"
+
+
+def get_telegram_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    token_row = conn.execute(
+        "SELECT value FROM telegram_secrets WHERE key = 'bot_token'"
+    ).fetchone()
+    configured = token_row is not None
+    return {
+        "bot_name": get_app_setting(conn, "telegram_bot_name") or "",
+        "chat_id": get_app_setting(conn, "telegram_chat_id") or "",
+        "token_configured": configured,
+        "token_masked": "••••••••" if configured else "Не настроено",
+        "enabled": _setting_bool(conn, "telegram_enabled"),
+        "notify_new": _setting_bool(conn, "telegram_notify_new"),
+        "notify_price_drop": _setting_bool(
+            conn, "telegram_notify_price_drop"
+        ),
+        "notify_reserved": _setting_bool(conn, "telegram_notify_reserved"),
+        "notify_errors": _setting_bool(conn, "telegram_notify_errors"),
+        "notify_429": _setting_bool(conn, "telegram_notify_429"),
+    }
+
+
+def get_telegram_token(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute(
+        "SELECT value FROM telegram_secrets WHERE key = 'bot_token'"
+    ).fetchone()
+    if row is None:
+        return None
+    return unprotect_secret(row["value"])
+
+
+def set_telegram_settings(
+    conn: sqlite3.Connection,
+    bot_name: str,
+    chat_id: str,
+    bot_token: str | None = None,
+    clear_token: bool = False,
+    enabled: bool = False,
+    notify_new: bool = False,
+    notify_price_drop: bool = False,
+    notify_reserved: bool = False,
+    notify_errors: bool = False,
+    notify_429: bool = False,
+) -> dict[str, Any]:
+    now = utcnow()
+    values = {
+        "telegram_bot_name": bot_name,
+        "telegram_chat_id": chat_id,
+        "telegram_enabled": "1" if enabled else "0",
+        "telegram_notify_new": "1" if notify_new else "0",
+        "telegram_notify_price_drop": "1" if notify_price_drop else "0",
+        "telegram_notify_reserved": "1" if notify_reserved else "0",
+        "telegram_notify_errors": "1" if notify_errors else "0",
+        "telegram_notify_429": "1" if notify_429 else "0",
+    }
+    with conn:
+        for key, value in values.items():
+            conn.execute(
+                """
+                INSERT INTO app_settings(key, value, updated_at)
+                VALUES(?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, value, now),
+            )
+        if clear_token:
+            conn.execute(
+                "DELETE FROM telegram_secrets WHERE key = 'bot_token'"
+            )
+        elif bot_token:
+            encrypted = protect_secret(bot_token)
+            conn.execute(
+                """
+                INSERT INTO telegram_secrets(key, value, updated_at)
+                VALUES('bot_token', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (encrypted, now),
+            )
+    return get_telegram_settings(conn)
+
+
+def clear_telegram_settings(conn: sqlite3.Connection) -> None:
+    with conn:
+        conn.execute(
+            "DELETE FROM app_settings WHERE key LIKE 'telegram_%'"
+        )
+        conn.execute("DELETE FROM telegram_secrets WHERE key = 'bot_token'")
+
+
+def schedule_search_now(conn: sqlite3.Connection, search_id: int) -> bool:
+    now = utcnow()
+    with conn:
+        cursor = conn.execute(
+            "UPDATE search_queries SET next_run_at = ?, updated_at = ? "
+            "WHERE id = ?",
+            (now, now, search_id),
+        )
+        return cursor.rowcount > 0
+
+
+def get_dashboard_stats(conn: sqlite3.Connection) -> dict[str, int]:
+    day_ago = (
+        datetime.now(timezone.utc) - timedelta(hours=24)
+    ).isoformat(timespec="seconds")
+
+    def scalar(query: str, params: tuple[Any, ...] = ()) -> int:
+        row = conn.execute(query, params).fetchone()
+        return int(row[0]) if row else 0
+
+    return {
+        "total_listings": scalar("SELECT COUNT(*) FROM listings"),
+        "active_listings": scalar(
+            "SELECT COUNT(*) FROM listings WHERE status = 'active' "
+            "AND (is_reserved IS NULL OR is_reserved = 0)"
+        ),
+        "reserved": scalar("SELECT COUNT(*) FROM listings WHERE is_reserved = 1"),
+        "unknown_reservation": scalar(
+            "SELECT COUNT(*) FROM listings WHERE is_reserved IS NULL"
+        ),
+        "new_24h": scalar(
+            "SELECT COUNT(*) FROM listings WHERE first_seen_at >= ?",
+            (day_ago,),
+        ),
+        "search_queries": scalar("SELECT COUNT(*) FROM search_queries"),
+        "enabled_searches": scalar(
+            "SELECT COUNT(*) FROM search_queries WHERE enabled = 1"
+        ),
+        "multi_search": scalar(
+            "SELECT COUNT(*) FROM ("
+            "SELECT avito_id FROM listing_searches "
+            "GROUP BY avito_id HAVING COUNT(DISTINCT search_id) > 1)"
+        ),
+    }
+
+
+def get_recent_events(
+    conn: sqlite3.Connection, limit: int = 10
+) -> dict[str, list[dict[str, Any]]]:
+    limit = max(1, min(int(limit), 50))
+
+    def rows(query: str) -> list[dict[str, Any]]:
+        return [dict(row) for row in conn.execute(query, (limit,)).fetchall()]
+
+    return {
+        "new_listings": rows(
+            "SELECT avito_id, title, price, location, first_seen_at, url "
+            "FROM listings ORDER BY first_seen_at DESC LIMIT ?"
+        ),
+        "price_changes": rows(
+            "SELECT ph.id, ph.avito_id, ph.price, ph.observed_at, l.title, l.url "
+            "FROM price_history ph JOIN listings l ON l.avito_id = ph.avito_id "
+            "ORDER BY ph.id DESC LIMIT ?"
+        ),
+        "reservation_changes": rows(
+            "SELECT h.id, h.avito_id, h.old_value, h.new_value, "
+            "h.observed_at, h.source_text, l.title "
+            "FROM listing_status_history h "
+            "JOIN listings l ON l.avito_id = h.avito_id "
+            "WHERE h.status_type = 'reservation' "
+            "ORDER BY h.id DESC LIMIT ?"
+        ),
+        "errors": rows(
+            "SELECT id, started_at, finished_at, status, errors, search_id "
+            "FROM scan_history "
+            "WHERE errors IS NOT NULL AND errors NOT IN ('[]', '') "
+            "ORDER BY id DESC LIMIT ?"
+        ),
+        "completed_scans": rows(
+            "SELECT id, started_at, finished_at, status, cards_found, "
+            "new_listings, search_id FROM scan_history "
+            "WHERE status = 'success' ORDER BY id DESC LIMIT ?"
+        ),
+    }
+
+
+def list_listings(
+    conn: sqlite3.Connection,
+    search_id: int | None = None,
+    price_min: int | None = None,
+    price_max: int | None = None,
+    location: str | None = None,
+    reserved: str | None = None,
+    shipping: str | None = None,
+    ready: str | None = None,
+    new_only: bool = False,
+    price_changed: bool = False,
+    sort: str = "first_seen_desc",
+    page: int = 1,
+    page_size: int = 25,
+) -> dict[str, Any]:
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 100))
+    where = ["1 = 1"]
+    params: list[Any] = []
+
+    if search_id is not None:
+        where.append(
+            "EXISTS (SELECT 1 FROM listing_searches ls2 "
+            "WHERE ls2.avito_id = l.avito_id AND ls2.search_id = ?)"
+        )
+        params.append(search_id)
+    if price_min is not None:
+        where.append("CAST(l.price AS INTEGER) >= ?")
+        params.append(price_min)
+    if price_max is not None:
+        where.append("CAST(l.price AS INTEGER) <= ?")
+        params.append(price_max)
+    if location:
+        where.append("l.location LIKE ?")
+        params.append(f"%{location}%")
+    for column, value in (
+        ("is_reserved", reserved),
+        ("shipping_available", shipping),
+        ("ready_to_ship", ready),
+    ):
+        if value == "true":
+            where.append(f"l.{column} = 1")
+        elif value == "false":
+            where.append(f"l.{column} = 0")
+        elif value == "unknown":
+            where.append(f"l.{column} IS NULL")
+    if new_only:
+        day_ago = (
+            datetime.now(timezone.utc) - timedelta(hours=24)
+        ).isoformat(timespec="seconds")
+        where.append("l.first_seen_at >= ?")
+        params.append(day_ago)
+    if price_changed:
+        where.append("l.last_price_change_at IS NOT NULL")
+
+    order_by = {
+        "first_seen_desc": "l.first_seen_at DESC, l.avito_id",
+        "published_desc": "l.published_at DESC, l.avito_id",
+        "price_asc": "CAST(l.price AS INTEGER) ASC, l.avito_id",
+        "price_desc": "CAST(l.price AS INTEGER) DESC, l.avito_id",
+        "price_changed_desc": "l.last_price_change_at DESC, l.avito_id",
+    }.get(sort, "l.first_seen_at DESC, l.avito_id")
+
+    where_sql = " AND ".join(where)
+    total = int(
+        conn.execute(
+            f"SELECT COUNT(*) FROM listings l WHERE {where_sql}", params
+        ).fetchone()[0]
+    )
+    offset = (page - 1) * page_size
+    rows = conn.execute(
+        f"""
+        SELECT l.*, GROUP_CONCAT(DISTINCT sq.name) AS search_names
+        FROM listings l
+        LEFT JOIN listing_searches ls ON ls.avito_id = l.avito_id
+        LEFT JOIN search_queries sq ON sq.id = ls.search_id
+        WHERE {where_sql}
+        GROUP BY l.avito_id
+        ORDER BY {order_by}
+        LIMIT ? OFFSET ?
+        """,
+        params + [page_size, offset],
+    ).fetchall()
+    pages = (total + page_size - 1) // page_size if total else 0
+    return {
+        "items": [dict(row) for row in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+    }
+
+
+def get_listing_detail(
+    conn: sqlite3.Connection, avito_id: str
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT l.*, GROUP_CONCAT(DISTINCT sq.name) AS search_names
+        FROM listings l
+        LEFT JOIN listing_searches ls ON ls.avito_id = l.avito_id
+        LEFT JOIN search_queries sq ON sq.id = ls.search_id
+        WHERE l.avito_id = ?
+        GROUP BY l.avito_id
+        """,
+        (avito_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "listing": dict(row),
+        "price_history": [dict(item) for item in get_price_history(conn, avito_id)],
+        "status_history": [
+            dict(item) for item in get_status_history(conn, avito_id)
+        ],
+        "searches": [
+            dict(item) for item in get_listing_searches(conn, avito_id)
+        ],
+    }
+
+
+def list_scans(
+    conn: sqlite3.Connection,
+    search_id: int | None = None,
+    status: str | None = None,
+    page: int = 1,
+    page_size: int = 25,
+) -> dict[str, Any]:
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 100))
+    where = ["1 = 1"]
+    params: list[Any] = []
+    if search_id is not None:
+        where.append("sh.search_id = ?")
+        params.append(search_id)
+    if status:
+        where.append("sh.status = ?")
+        params.append(status)
+    where_sql = " AND ".join(where)
+    total = int(
+        conn.execute(
+            f"SELECT COUNT(*) FROM scan_history sh WHERE {where_sql}", params
+        ).fetchone()[0]
+    )
+    offset = (page - 1) * page_size
+    rows = conn.execute(
+        f"""
+        SELECT sh.*, sq.name AS search_name
+        FROM scan_history sh
+        LEFT JOIN search_queries sq ON sq.id = sh.search_id
+        WHERE {where_sql}
+        ORDER BY sh.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        params + [page_size, offset],
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        try:
+            started = datetime.fromisoformat(item["started_at"])
+            finished = datetime.fromisoformat(item["finished_at"])
+            item["duration_seconds"] = (finished - started).total_seconds()
+        except (TypeError, ValueError):
+            item["duration_seconds"] = None
+        items.append(item)
+    pages = (total + page_size - 1) // page_size if total else 0
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+    }
+
+
+def _load_announcements(path: Path) -> list[dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        announcements = data.get("announcements", [])
+    elif isinstance(data, list):
+        announcements = data
+    else:
+        raise ValueError("JSON must be a list or an object with 'announcements'")
+    return [item for item in announcements if isinstance(item, dict)]
+
+
+def _print_report(conn: sqlite3.Connection) -> None:
+    report = get_report(conn)
+    print("Всего объявлений в базе:", report["total_listings"])
+    print("Зарезервированных:", report["reserved"])
+    print("Актуальных (не подтверждённых как зарезервированные):", report["active_unreserved"])
+    print("Явно незарезервированных:", report["explicitly_unreserved"])
+    print("С неизвестным резервированием:", report["unknown_reservation"])
+    print("С доступной доставкой:", report["shipping_available"])
+    print("Готовых к отправке:", report["ready_to_ship"])
+    print("Missing:", report["missing"], "Archived:", report["archived"])
+    print("Поисковых запросов:", report["search_queries_total"])
+    print("Включённых поисков:", report["search_queries_enabled"])
+    print("Отключённых поисков:", report["search_queries_disabled"])
+    print("Связей объявление-поиск:", report["listing_search_links"])
+    print("Объявлений в нескольких поисках:", report["listings_multi_search"])
+    print("Объявлений без связи с поиском:", report["listings_without_search"])
+    for item in report["search_distribution"]:
+        print(
+            f"  поиск {item['search_id']} «{item['name']}»: "
+            f"{item['listings']} объявлений"
+        )
+
+
+def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+    parser = argparse.ArgumentParser(description="SQLite-хранилище Avito Hunter")
+    parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Путь к SQLite")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("init", help="Создать/мигрировать схему")
+    import_parser = subparsers.add_parser("import", help="Импортировать JSON")
+    import_parser.add_argument("--json", required=True, help="Путь к JSON")
+    import_parser.add_argument(
+        "--search-id", type=int, help="Привязать импорт к поисковому запросу"
+    )
+    subparsers.add_parser("report", help="Показать отчёт")
+
+    search_add = subparsers.add_parser("search-add", help="Добавить поиск")
+    search_add.add_argument("--name", required=True, help="Название поиска")
+    search_add.add_argument("--url", required=True, help="Полный URL Avito")
+    search_add.add_argument(
+        "--interval", type=int, default=60, help="Интервал, минут (для будущего)"
+    )
+    search_add.add_argument(
+        "--disabled", action="store_true", help="Создать отключённым"
+    )
+
+    subparsers.add_parser("search-list", help="Показать поиски")
+
+    search_show = subparsers.add_parser("search-show", help="Показать поиск")
+    search_show.add_argument("search_id", type=int)
+
+    search_enable = subparsers.add_parser("search-enable", help="Включить поиск")
+    search_enable.add_argument("search_id", type=int)
+
+    search_disable = subparsers.add_parser("search-disable", help="Отключить поиск")
+    search_disable.add_argument("search_id", type=int)
+
+    search_delete = subparsers.add_parser("search-delete", help="Удалить поиск")
+    search_delete.add_argument("search_id", type=int)
+    search_delete.add_argument(
+        "--yes", action="store_true", help="Подтвердить удаление"
+    )
+
+    args = parser.parse_args()
+    conn = connect(args.db)
+    try:
+        init_db(conn)
+        if args.command == "init":
+            print(f"База готова: {Path(args.db).resolve()}")
+            return 0
+        if args.command == "import":
+            announcements = _load_announcements(Path(args.json))
+            if args.search_id is not None and get_search(conn, args.search_id) is None:
+                print(f"Поиск {args.search_id} не найден", file=sys.stderr)
+                return 1
+            started_at = utcnow()
+            scan_id = start_scan(conn, started_at=started_at, search_id=args.search_id)
+            try:
+                stats = import_announcements(
+                    conn,
+                    announcements,
+                    scan_id,
+                    search_id=args.search_id,
+                )
+            except Exception as exc:
+                finished_at = utcnow()
+                finish_scan(
+                    conn,
+                    scan_id,
+                    status="failed",
+                    cards_found=len(announcements),
+                    errors=[str(exc)],
+                    finished_at=finished_at,
+                )
+                if args.search_id is not None:
+                    update_search_run(
+                        conn,
+                        args.search_id,
+                        status="failed",
+                        error=str(exc),
+                        started_at=started_at,
+                        finished_at=finished_at,
+                    )
+                raise
+            finished_at = utcnow()
+            finish_scan(
+                conn,
+                scan_id,
+                status="success",
+                cards_found=len(announcements),
+                new_listings=stats["new_listings"],
+                updated_listings=stats["updated_listings"],
+                price_changes=stats["price_changes"],
+                status_changes=stats["status_changes"],
+                errors=stats["errors"],
+                finished_at=finished_at,
+            )
+            if args.search_id is not None:
+                update_search_run(
+                    conn,
+                    args.search_id,
+                    status="success",
+                    error=None,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                )
+            print("Импорт завершён:", json.dumps(stats, ensure_ascii=False))
+            _print_report(conn)
+            return 0
+        if args.command == "search-add":
+            search_id = create_search(
+                conn,
+                name=args.name,
+                url=args.url,
+                interval_minutes=args.interval,
+                enabled=not args.disabled,
+            )
+            print(f"Создан поиск {search_id}")
+            return 0
+        if args.command == "search-list":
+            rows = list_searches(conn)
+            if not rows:
+                print("Поисков нет")
+                return 0
+            for row in rows:
+                print(
+                    f"{row['id']} | enabled={bool(row['enabled'])} | "
+                    f"interval={row['interval_minutes']} | "
+                    f"last_status={row['last_status']} | "
+                    f"last_run_at={row['last_run_at']} | {row['name']}"
+                )
+                print(f"    {row['url']}")
+            return 0
+        if args.command == "search-show":
+            row = get_search(conn, args.search_id)
+            if row is None:
+                print(f"Поиск {args.search_id} не найден", file=sys.stderr)
+                return 1
+            print(json.dumps(dict(row), ensure_ascii=False, indent=2))
+            print("Связей с объявлениями:", get_search_listing_count(conn, args.search_id))
+            return 0
+        if args.command in ("search-enable", "search-disable"):
+            enabled = args.command == "search-enable"
+            if not set_search_enabled(conn, args.search_id, enabled):
+                print(f"Поиск {args.search_id} не найден", file=sys.stderr)
+                return 1
+            print(f"Поиск {args.search_id}: enabled={enabled}")
+            return 0
+        if args.command == "search-delete":
+            row = get_search(conn, args.search_id)
+            if row is None:
+                print(f"Поиск {args.search_id} не найден", file=sys.stderr)
+                return 1
+            print(
+                f"ВНИМАНИЕ: удаление поиска {args.search_id} «{row['name']}» "
+                "удалит только его связи listing_searches. "
+                "Объявления, история цен/статусов и scan_history сохранятся."
+            )
+            if not args.yes:
+                print("Для удаления добавьте --yes", file=sys.stderr)
+                return 1
+            try:
+                delete_search(conn, args.search_id)
+            except RuntimeError as exc:
+                print(f"Удаление невозможно: {exc}", file=sys.stderr)
+                return 1
+            print(f"Поиск {args.search_id} удалён")
+            return 0
+        if args.command == "report":
+            _print_report(conn)
+            for scan in get_scan_history(conn, limit=5):
+                print(dict(scan))
+            return 0
+    finally:
+        conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""Local FastAPI UI for Avito Hunter.
+
+The web server never runs Playwright itself.  Manual runs are queued through
+the existing scheduler process, which keeps a single sequential collector.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field, field_validator
+
+import avito_db
+import maintenance
+import scheduler as scheduler_module
+import telegram_notifier
+
+ROOT = Path(__file__).resolve().parent
+TEMPLATES_DIR = ROOT / "templates"
+STATIC_DIR = ROOT / "static"
+DEFAULT_DB_PATH = ROOT / "avito_hunter.db"
+SCHEDULER_LOG = ROOT / "scheduler.log"
+STOP_FILE = ROOT / "scheduler.stop"
+
+HOST = "127.0.0.1"
+PORT = 8000
+_START_LOCK = threading.Lock()
+
+
+class SearchCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    url: str = Field(min_length=1, max_length=2000)
+    interval_minutes: int = Field(default=60, ge=1, le=10080)
+    enabled: bool = True
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        value = value.strip()
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("URL must start with http:// or https://")
+        return value
+
+
+class SearchUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    url: str | None = Field(default=None, min_length=1, max_length=2000)
+    interval_minutes: int | None = Field(default=None, ge=1, le=10080)
+    enabled: bool | None = None
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("URL must start with http:// or https://")
+        return value
+
+
+class TelegramSettingsUpdate(BaseModel):
+    bot_name: str = Field(default="", max_length=200)
+    chat_id: str = Field(default="", max_length=100)
+    bot_token: str | None = Field(default=None, max_length=500)
+    clear_token: bool = False
+    enabled: bool = False
+    notify_new: bool = False
+    notify_price_drop: bool = False
+    notify_reserved: bool = False
+    notify_errors: bool = False
+    notify_429: bool = False
+
+
+class CleanupRequest(BaseModel):
+    confirm: bool = False
+
+
+def scheduler_is_running(db_path: Path) -> bool:
+    return scheduler_module.is_locked(db_path.with_suffix(".lock"))
+
+
+def start_scheduler_process(db_path: Path, once: bool = False) -> subprocess.Popen:
+    command = [sys.executable, str(ROOT / "scheduler.py")]
+    if once:
+        command.append("--once")
+    command.extend(["--db", str(db_path)])
+    creationflags = (
+        subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    )
+    return subprocess.Popen(
+        command,
+        cwd=str(ROOT),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creationflags,
+    )
+
+
+def stop_scheduler_process(db_path: Path) -> bool:
+    if not scheduler_is_running(db_path):
+        return False
+    STOP_FILE.write_text("stop", encoding="utf-8")
+    return True
+
+
+def create_app(db_path: str | Path | None = None) -> FastAPI:
+    resolved_db = Path(db_path or DEFAULT_DB_PATH).resolve()
+    app = FastAPI(title="Avito Hunter", docs_url=None, redoc_url=None)
+    app.state.db_path = resolved_db
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    def get_conn():
+        conn = avito_db.connect(resolved_db)
+        avito_db.init_db(conn)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def render(request: Request, active_page: str) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={"active_page": active_page},
+        )
+
+    @app.get("/", response_class=HTMLResponse)
+    def page_dashboard(request: Request):
+        return render(request, "dashboard")
+
+    @app.get("/searches", response_class=HTMLResponse)
+    def page_searches(request: Request):
+        return render(request, "searches")
+
+    @app.get("/listings", response_class=HTMLResponse)
+    def page_listings(request: Request):
+        return render(request, "listings")
+
+    @app.get("/listings/{avito_id}", response_class=HTMLResponse)
+    def page_listing_detail(request: Request, avito_id: str):
+        return templates.TemplateResponse(
+            request=request,
+            name="listing_detail.html",
+            context={"avito_id": avito_id, "active_page": "listing_detail"},
+        )
+
+    @app.get("/scheduler", response_class=HTMLResponse)
+    def page_scheduler(request: Request):
+        return render(request, "scheduler")
+
+    @app.get("/history", response_class=HTMLResponse)
+    def page_history(request: Request):
+        return render(request, "history")
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def page_settings(request: Request):
+        return render(request, "settings")
+
+    @app.get("/api/stats")
+    def api_stats(conn=Depends(get_conn)):
+        return {
+            "stats": avito_db.get_dashboard_stats(conn),
+            "events": avito_db.get_recent_events(conn),
+        }
+
+    @app.get("/api/searches")
+    def api_searches(conn=Depends(get_conn)):
+        return [dict(row) for row in avito_db.list_searches(conn)]
+
+    @app.post("/api/searches", status_code=201)
+    def api_create_search(payload: SearchCreate, conn=Depends(get_conn)):
+        search_id = avito_db.create_search(
+            conn,
+            name=payload.name,
+            url=payload.url,
+            interval_minutes=payload.interval_minutes,
+            enabled=payload.enabled,
+        )
+        return dict(avito_db.get_search(conn, search_id))
+
+    @app.put("/api/searches/{search_id}")
+    def api_update_search(
+        search_id: int, payload: SearchUpdate, conn=Depends(get_conn)
+    ):
+        row = avito_db.update_search(
+            conn,
+            search_id,
+            name=payload.name,
+            url=payload.url,
+            interval_minutes=payload.interval_minutes,
+            enabled=payload.enabled,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Поиск не найден")
+        return dict(row)
+
+    @app.post("/api/searches/{search_id}/enable")
+    def api_enable_search(search_id: int, conn=Depends(get_conn)):
+        if not avito_db.set_search_enabled(conn, search_id, True):
+            raise HTTPException(status_code=404, detail="Поиск не найден")
+        avito_db.schedule_search_now(conn, search_id)
+        return dict(avito_db.get_search(conn, search_id))
+
+    @app.post("/api/searches/{search_id}/disable")
+    def api_disable_search(search_id: int, conn=Depends(get_conn)):
+        if not avito_db.set_search_enabled(conn, search_id, False):
+            raise HTTPException(status_code=404, detail="Поиск не найден")
+        return dict(avito_db.get_search(conn, search_id))
+
+    @app.delete("/api/searches/{search_id}")
+    def api_delete_search(search_id: int, conn=Depends(get_conn)):
+        try:
+            deleted = avito_db.delete_search(conn, search_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Поиск не найден")
+        return {"deleted": True}
+
+    @app.get("/api/listings")
+    def api_listings(
+        search_id: int | None = None,
+        price_min: int | None = Query(default=None, ge=0),
+        price_max: int | None = Query(default=None, ge=0),
+        location: str | None = None,
+        reserved: str | None = None,
+        shipping: str | None = None,
+        ready: str | None = None,
+        new_only: bool = False,
+        price_changed: bool = False,
+        sort: str = "first_seen_desc",
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=25, ge=1, le=100),
+        conn=Depends(get_conn),
+    ):
+        for name, value in (
+            ("reserved", reserved),
+            ("shipping", shipping),
+            ("ready", ready),
+        ):
+            if value not in (None, "true", "false", "unknown"):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{name} must be true, false or unknown",
+                )
+        if sort not in (
+            "first_seen_desc",
+            "published_desc",
+            "price_asc",
+            "price_desc",
+            "price_changed_desc",
+        ):
+            raise HTTPException(status_code=422, detail="Unsupported sort")
+        return avito_db.list_listings(
+            conn,
+            search_id=search_id,
+            price_min=price_min,
+            price_max=price_max,
+            location=location,
+            reserved=reserved,
+            shipping=shipping,
+            ready=ready,
+            new_only=new_only,
+            price_changed=price_changed,
+            sort=sort,
+            page=page,
+            page_size=page_size,
+        )
+
+    @app.get("/api/listings/{avito_id}")
+    def api_listing_detail(avito_id: str, conn=Depends(get_conn)):
+        detail = avito_db.get_listing_detail(conn, avito_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Объявление не найдено")
+        return detail
+
+    @app.get("/api/listings/{avito_id}/price-history")
+    def api_price_history(avito_id: str, conn=Depends(get_conn)):
+        if avito_db.get_listing(conn, avito_id) is None:
+            raise HTTPException(status_code=404, detail="Объявление не найдено")
+        return [dict(row) for row in avito_db.get_price_history(conn, avito_id)]
+
+    @app.get("/api/listings/{avito_id}/status-history")
+    def api_status_history(avito_id: str, conn=Depends(get_conn)):
+        if avito_db.get_listing(conn, avito_id) is None:
+            raise HTTPException(status_code=404, detail="Объявление не найдено")
+        return [dict(row) for row in avito_db.get_status_history(conn, avito_id)]
+
+    @app.get("/api/scans")
+    def api_scans(
+        search_id: int | None = None,
+        status: str | None = None,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=25, ge=1, le=100),
+        conn=Depends(get_conn),
+    ):
+        return avito_db.list_scans(
+            conn,
+            search_id=search_id,
+            status=status,
+            page=page,
+            page_size=page_size,
+        )
+
+    @app.get("/api/scheduler/status")
+    def api_scheduler_status(conn=Depends(get_conn)):
+        running = scheduler_is_running(resolved_db)
+        state = avito_db.get_scheduler_state(conn)
+        started_at = state.get("started_at")
+        stopped_at = state.get("stopped_at")
+        if running:
+            state_status = "running"
+        elif started_at and stopped_at and stopped_at >= started_at:
+            state_status = "stopped"
+        else:
+            state_status = "unknown"
+        now = avito_db.utcnow()
+        next_search = conn.execute(
+            "SELECT * FROM search_queries WHERE enabled = 1 "
+            "ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC LIMIT 1"
+        ).fetchone()
+        overdue_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM search_queries WHERE enabled = 1 "
+                "AND (next_run_at IS NULL OR next_run_at <= ?)",
+                (now,),
+            ).fetchone()[0]
+        )
+        current_search = None
+        current_id = state.get("current_search_id")
+        if running and current_id:
+            current_search = avito_db.get_search(conn, int(current_id))
+        last_errors = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT id, started_at, finished_at, status, errors, search_id "
+                "FROM scan_history WHERE errors IS NOT NULL "
+                "AND errors NOT IN ('[]', '') ORDER BY id DESC LIMIT 5"
+            ).fetchall()
+        ]
+        queue = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM search_queries WHERE enabled = 1 "
+                "AND (next_run_at IS NULL OR next_run_at <= ?) "
+                "ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC",
+                (now,),
+            ).fetchall()
+        ]
+        return {
+            "running": running,
+            "state_status": state_status,
+            "stop_requested": STOP_FILE.exists(),
+            "state": state,
+            "next_search": dict(next_search) if next_search else None,
+            "overdue_count": overdue_count,
+            "current_search": dict(current_search) if current_search else None,
+            "last_errors": last_errors,
+            "queue": queue,
+        }
+
+    @app.post("/api/scheduler/start", status_code=202)
+    def api_scheduler_start(conn=Depends(get_conn)):
+        with _START_LOCK:
+            if scheduler_is_running(resolved_db):
+                raise HTTPException(
+                    status_code=409, detail="Планировщик уже запущен"
+                )
+            STOP_FILE.unlink(missing_ok=True)
+            avito_db.set_scheduler_state(conn, "current_search_id", "")
+            start_scheduler_process(resolved_db, once=False)
+        return {"status": "started"}
+
+    @app.post("/api/scheduler/stop", status_code=202)
+    def api_scheduler_stop():
+        if not scheduler_is_running(resolved_db):
+            raise HTTPException(status_code=409, detail="Планировщик не запущен")
+        if STOP_FILE.exists():
+            return {"status": "stop_already_requested"}
+        STOP_FILE.write_text("stop", encoding="utf-8")
+        return {"status": "stop_requested"}
+
+    @app.post("/api/searches/{search_id}/run", status_code=202)
+    def api_run_search(search_id: int, conn=Depends(get_conn)):
+        search = avito_db.get_search(conn, search_id)
+        if search is None:
+            raise HTTPException(status_code=404, detail="Поиск не найден")
+        if not search["enabled"]:
+            raise HTTPException(status_code=409, detail="Поиск отключён")
+
+        running = scheduler_is_running(resolved_db)
+        state = avito_db.get_scheduler_state(conn)
+        current_id = state.get("current_search_id")
+        if running and current_id and str(current_id) == str(search_id):
+            raise HTTPException(
+                status_code=409, detail="Поиск уже выполняется"
+            )
+
+        now = avito_db.utcnow()
+        already_queued = bool(
+            search["next_run_at"] and search["next_run_at"] <= now
+        )
+        if already_queued:
+            if running:
+                return {"status": "already_queued"}
+            with _START_LOCK:
+                if scheduler_is_running(resolved_db):
+                    return {"status": "already_queued"}
+                start_scheduler_process(resolved_db, once=True)
+            return {"status": "started"}
+
+        avito_db.schedule_search_now(conn, search_id)
+        if running:
+            return {"status": "queued"}
+        with _START_LOCK:
+            if scheduler_is_running(resolved_db):
+                return {"status": "queued"}
+            start_scheduler_process(resolved_db, once=True)
+        return {"status": "started"}
+
+    @app.get("/api/scheduler/queue")
+    def api_scheduler_queue(conn=Depends(get_conn)):
+        now = avito_db.utcnow()
+        queue = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM search_queries WHERE enabled = 1 "
+                "AND (next_run_at IS NULL OR next_run_at <= ?) "
+                "ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC",
+                (now,),
+            ).fetchall()
+        ]
+        state = avito_db.get_scheduler_state(conn)
+        return {"queue": queue, "state": state}
+
+    @app.get("/api/scheduler/log")
+    def api_scheduler_log():
+        if not SCHEDULER_LOG.exists():
+            return {"lines": []}
+        lines = SCHEDULER_LOG.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+        return {"lines": lines[-200:]}
+
+    @app.get("/api/settings/telegram")
+    def api_get_telegram(conn=Depends(get_conn)):
+        return avito_db.get_telegram_settings(conn)
+
+    @app.put("/api/settings/telegram")
+    def api_set_telegram(
+        payload: TelegramSettingsUpdate, conn=Depends(get_conn)
+    ):
+        try:
+            return avito_db.set_telegram_settings(
+                conn,
+                bot_name=payload.bot_name,
+                chat_id=payload.chat_id,
+                bot_token=payload.bot_token,
+                clear_token=payload.clear_token,
+                enabled=payload.enabled,
+                notify_new=payload.notify_new,
+                notify_price_drop=payload.notify_price_drop,
+                notify_reserved=payload.notify_reserved,
+                notify_errors=payload.notify_errors,
+                notify_429=payload.notify_429,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.delete("/api/settings/telegram")
+    def api_clear_telegram(conn=Depends(get_conn)):
+        avito_db.clear_telegram_settings(conn)
+        return avito_db.get_telegram_settings(conn)
+
+    @app.get("/api/telegram/status")
+    def api_telegram_status(conn=Depends(get_conn)):
+        return {
+            "settings": avito_db.get_telegram_settings(conn),
+            "queue": telegram_notifier.get_outbox_stats(conn),
+        }
+
+    @app.get("/api/telegram/history")
+    def api_telegram_history(
+        status: str | None = None,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=25, ge=1, le=100),
+        conn=Depends(get_conn),
+    ):
+        if status not in (None, "pending", "sending", "sent", "failed"):
+            raise HTTPException(status_code=422, detail="Unsupported status")
+        return telegram_notifier.list_outbox(
+            conn, status=status, page=page, page_size=page_size
+        )
+
+    @app.post("/api/telegram/check")
+    def api_telegram_check(conn=Depends(get_conn)):
+        token = avito_db.get_telegram_token(conn)
+        if not token:
+            raise HTTPException(status_code=400, detail="Bot Token не настроен")
+        return telegram_notifier.check_connection(token)
+
+    @app.post("/api/telegram/test")
+    def api_telegram_test(conn=Depends(get_conn)):
+        settings = avito_db.get_telegram_settings(conn)
+        token = avito_db.get_telegram_token(conn)
+        if not token:
+            raise HTTPException(status_code=400, detail="Bot Token не настроен")
+        if not settings["chat_id"]:
+            raise HTTPException(status_code=400, detail="Chat ID не настроен")
+        return telegram_notifier.send_test_message(token, settings["chat_id"])
+
+    @app.post("/api/telegram/outbox/{outbox_id}/retry")
+    def api_telegram_retry(outbox_id: int, conn=Depends(get_conn)):
+        if not telegram_notifier.retry_outbox(conn, outbox_id):
+            raise HTTPException(
+                status_code=404,
+                detail="Уведомление не найдено или не в статусе failed",
+            )
+        return {"status": "pending"}
+
+    @app.get("/api/maintenance/status")
+    def api_maintenance_status(conn=Depends(get_conn)):
+        return maintenance.get_status(conn, resolved_db)
+
+    @app.post("/api/maintenance/cleanup")
+    def api_maintenance_cleanup(payload: CleanupRequest):
+        if not payload.confirm:
+            raise HTTPException(
+                status_code=400,
+                detail="Требуется явное подтверждение очистки",
+            )
+        try:
+            return maintenance.cleanup_database(
+                resolved_db,
+                backups_dir=resolved_db.parent / "backups",
+            )
+        except maintenance.MaintenanceError as exc:
+            status_code = (
+                409
+                if exc.code in ("scheduler_running", "active_scan")
+                else 500
+            )
+            raise HTTPException(
+                status_code=status_code, detail=str(exc)
+            ) from exc
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    try:
+        uvicorn.run(
+            "web_app:app",
+            host=HOST,
+            port=PORT,
+            reload=False,
+            log_level="info",
+        )
+    except OSError as exc:
+        print(
+            f"Не удалось запустить веб-интерфейс на {HOST}:{PORT}: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    except SystemExit as exc:
+        if exc.code not in (0, None):
+            print(
+                f"Не удалось запустить веб-интерфейс на {HOST}:{PORT}. "
+                "Возможно, порт занят.",
+                file=sys.stderr,
+            )
+        raise

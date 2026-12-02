@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Avito Hunter</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body data-page="{{ active_page }}">
+  <header class="topbar">
+    <div class="brand">Avito Hunter</div>
+    <nav class="nav">
+      <a href="/" class="{{ 'active' if active_page == 'dashboard' else '' }}">Главная</a>
+      <a href="/searches" class="{{ 'active' if active_page == 'searches' else '' }}">Поиски</a>
+      <a href="/listings" class="{{ 'active' if active_page == 'listings' else '' }}">Объявления</a>
+      <a href="/scheduler" class="{{ 'active' if active_page == 'scheduler' else '' }}">Планировщик</a>
+      <a href="/history" class="{{ 'active' if active_page == 'history' else '' }}">История</a>
+      <a href="/settings" class="{{ 'active' if active_page == 'settings' else '' }}">Настройки</a>
+    </nav>
+  </header>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+  <div id="toast" class="toast hidden"></div>
+  <script>window.ACTIVE_PAGE = "{{ active_page }}";</script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

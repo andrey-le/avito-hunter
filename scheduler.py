@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""Sequential scheduler for Avito Hunter saved searches.
+
+The scheduler never imports Playwright itself.  It invokes the existing
+``public_search_probe.py --search-id`` collector as a subprocess, one search at
+a time, and updates only the schedule fields in ``search_queries``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import avito_db
+import telegram_notifier
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+PROBE_PATH = PROJECT_ROOT / "public_search_probe.py"
+DEFAULT_DB_PATH = PROJECT_ROOT / "avito_hunter.db"
+DEFAULT_LOG_PATH = PROJECT_ROOT / "scheduler.log"
+COLLECTOR_LOG_PATH = PROJECT_ROOT / "scheduler_collector.log"
+DEFAULT_STOP_FILE = PROJECT_ROOT / "scheduler.stop"
+DEFAULT_DELAY_SECONDS = 15
+DEFAULT_POLL_SECONDS = 30
+DEFAULT_TIMEOUT_SECONDS = 180
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass
+class CollectorResult:
+    returncode: int
+    scan_row: Any | None = None
+    error: str | None = None
+
+
+@dataclass
+class RunResult:
+    search_id: int
+    name: str
+    status: str
+    returncode: int
+    cards_found: int
+    new_listings: int
+    error: str | None
+    started_at: str
+    finished_at: str
+    duration_seconds: float
+    next_run_at: str | None
+
+
+class SchedulerLock:
+    """Cross-process lock that is released automatically on process exit."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._file: Any | None = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(self.path, "a+b")
+        self._file.seek(0, os.SEEK_END)
+        if self._file.tell() == 0:
+            self._file.write(b"0")
+            self._file.flush()
+        self._file.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(self._file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            self._file.close()
+            self._file = None
+            return False
+
+    def release(self) -> None:
+        if self._file is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                self._file.seek(0)
+                msvcrt.locking(self._file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            self._file.close()
+            self._file = None
+
+    def __enter__(self) -> "SchedulerLock":
+        if not self.acquire():
+            raise RuntimeError(f"lock is already held: {self.path}")
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
+
+
+def is_locked(path: str | Path) -> bool:
+    """Return True when another process holds the scheduler lock."""
+    lock = SchedulerLock(path)
+    if lock.acquire():
+        lock.release()
+        return False
+    return True
+
+
+def configure_logging(log_path: Path) -> logging.Logger:
+    logger = logging.getLogger("avito_scheduler")
+    logger.setLevel(logging.INFO)
+    logger.handlers.clear()
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
+    )
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    logger.addHandler(stream_handler)
+    return logger
+
+
+def run_collector(
+    search_id: int,
+    db_path: Path,
+    timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+) -> CollectorResult:
+    """Run the existing collector as a subprocess and read its scan_history row."""
+    conn = avito_db.connect(db_path)
+    try:
+        before_id = int(
+            conn.execute("SELECT COALESCE(MAX(id), 0) FROM scan_history").fetchone()[0]
+        )
+    finally:
+        conn.close()
+
+    command = [
+        sys.executable,
+        str(PROBE_PATH),
+        "--search-id",
+        str(search_id),
+        "--db-path",
+        str(db_path),
+    ]
+    COLLECTOR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(COLLECTOR_LOG_PATH, "a", encoding="utf-8") as collector_log:
+        process = subprocess.Popen(
+            command,
+            cwd=str(PROJECT_ROOT),
+            stdout=collector_log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            returncode = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            return CollectorResult(
+                returncode=-1,
+                scan_row=None,
+                error=f"collector timeout after {timeout_seconds}s",
+            )
+        except KeyboardInterrupt:
+            # Let the current collection finish before the scheduler exits.
+            try:
+                returncode = process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                return CollectorResult(
+                    returncode=-2,
+                    scan_row=None,
+                    error="collector interrupted and killed",
+                )
+
+    conn = avito_db.connect(db_path)
+    try:
+        scan_row = conn.execute(
+            "SELECT * FROM scan_history "
+            "WHERE id > ? AND search_id = ? ORDER BY id DESC LIMIT 1",
+            (before_id, search_id),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if scan_row is None:
+        return CollectorResult(
+            returncode=returncode,
+            scan_row=None,
+            error="collector produced no scan_history row",
+        )
+    return CollectorResult(returncode=returncode, scan_row=scan_row, error=None)
+
+
+class Scheduler:
+    def __init__(
+        self,
+        db_path: str | Path = DEFAULT_DB_PATH,
+        runner: Callable[[int, Path], CollectorResult] | None = None,
+        delay_seconds: int = DEFAULT_DELAY_SECONDS,
+        poll_seconds: int = DEFAULT_POLL_SECONDS,
+        timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        logger: logging.Logger | None = None,
+        stop_file: str | Path | None = None,
+    ):
+        self.db_path = Path(db_path).resolve()
+        self.runner = runner or (
+            lambda search_id, path: run_collector(
+                search_id, path, timeout_seconds=timeout_seconds
+            )
+        )
+        self.delay_seconds = max(0, int(delay_seconds))
+        self.poll_seconds = max(1, int(poll_seconds))
+        self.logger = logger or logging.getLogger("avito_scheduler")
+        self.stop_event = threading.Event()
+        self.stop_file = (
+            Path(stop_file).resolve() if stop_file else DEFAULT_STOP_FILE
+        )
+
+    def _connect(self):
+        conn = avito_db.connect(self.db_path)
+        avito_db.init_db(conn)
+        return conn
+
+    def due_searches(self, conn: Any, now: str | None = None) -> list[Any]:
+        now = now or utcnow()
+        return conn.execute(
+            """
+            SELECT * FROM search_queries
+            WHERE enabled = 1
+              AND (next_run_at IS NULL OR next_run_at <= ?)
+            ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC
+            """,
+            (now,),
+        ).fetchall()
+
+    @staticmethod
+    def _is_due(search: Any, now: str | None = None) -> bool:
+        if not search or not search["enabled"]:
+            return False
+        now = now or utcnow()
+        return not search["next_run_at"] or search["next_run_at"] <= now
+
+    def _run_one(self, conn: Any, search: Any) -> RunResult:
+        search_id = int(search["id"])
+        name = search["name"]
+        started_at = utcnow()
+        avito_db.set_scheduler_state(conn, "last_check_at", started_at)
+        avito_db.set_scheduler_state(conn, "current_search_id", str(search_id))
+        self.logger.info("start search id=%s name=%s", search_id, name)
+        collector = self.runner(search_id, self.db_path)
+        finished_at = utcnow()
+        scan_row = collector.scan_row
+        success = (
+            collector.returncode == 0
+            and scan_row is not None
+            and scan_row["status"] == "success"
+        )
+        status = "success" if success else "error"
+        if success:
+            error = None
+        else:
+            error = collector.error
+            if not error and scan_row is not None:
+                error = scan_row["errors"]
+            if not error:
+                error = f"collector exit code {collector.returncode}"
+
+        avito_db.update_search_run(
+            conn,
+            search_id,
+            status=status,
+            error=error,
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        avito_db.set_scheduler_state(conn, "current_search_id", "")
+        avito_db.set_scheduler_state(conn, "last_finished_at", finished_at)
+        avito_db.set_scheduler_state(conn, "last_error", error or "")
+        try:
+            if not success:
+                scan_id = None
+                if scan_row is not None:
+                    try:
+                        scan_id = int(scan_row["id"])
+                    except (KeyError, TypeError, ValueError):
+                        scan_id = None
+                with conn:
+                    telegram_notifier.enqueue_search_error(
+                        conn, search, error or "unknown error", scan_id, finished_at
+                    )
+                    if "429" in (error or ""):
+                        telegram_notifier.enqueue_http_429(
+                            conn, search, error or "HTTP 429", finished_at
+                        )
+            telegram_notifier.process_outbox(conn, limit=10)
+        except Exception as exc:
+            self.logger.error("telegram notification error: %s", exc)
+        updated = avito_db.get_search(conn, search_id)
+        next_run_at = updated["next_run_at"] if updated else None
+        cards_found = int(scan_row["cards_found"]) if scan_row else 0
+        new_listings = int(scan_row["new_listings"]) if scan_row else 0
+        try:
+            duration = (
+                datetime.fromisoformat(finished_at)
+                - datetime.fromisoformat(started_at)
+            ).total_seconds()
+        except ValueError:
+            duration = 0.0
+
+        if success:
+            self.logger.info(
+                "finish search id=%s status=success duration=%.1fs "
+                "cards=%s new=%s next_run_at=%s",
+                search_id,
+                duration,
+                cards_found,
+                new_listings,
+                next_run_at,
+            )
+        else:
+            self.logger.error(
+                "finish search id=%s status=error duration=%.1fs "
+                "cards=%s new=%s error=%s next_run_at=%s",
+                search_id,
+                duration,
+                cards_found,
+                new_listings,
+                error,
+                next_run_at,
+            )
+
+        return RunResult(
+            search_id=search_id,
+            name=name,
+            status=status,
+            returncode=collector.returncode,
+            cards_found=cards_found,
+            new_listings=new_listings,
+            error=error,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration_seconds=duration,
+            next_run_at=next_run_at,
+        )
+
+    def _safe_run_one(self, conn: Any, search: Any) -> RunResult:
+        try:
+            return self._run_one(conn, search)
+        except Exception as exc:
+            search_id = int(search["id"])
+            now = utcnow()
+            avito_db.set_scheduler_state(conn, "current_search_id", "")
+            avito_db.set_scheduler_state(conn, "last_error", str(exc))
+            self.logger.exception(
+                "search id=%s crashed: %s", search_id, exc
+            )
+            try:
+                avito_db.update_search_run(
+                    conn,
+                    search_id,
+                    status="error",
+                    error=str(exc),
+                    started_at=now,
+                    finished_at=now,
+                )
+            except Exception:
+                pass
+            updated = avito_db.get_search(conn, search_id)
+            return RunResult(
+                search_id=search_id,
+                name=search["name"],
+                status="error",
+                returncode=-1,
+                cards_found=0,
+                new_listings=0,
+                error=str(exc),
+                started_at=now,
+                finished_at=now,
+                duration_seconds=0.0,
+                next_run_at=updated["next_run_at"] if updated else None,
+            )
+
+    def run_due(self, once: bool = True, dry_run: bool = False) -> list[RunResult]:
+        conn = self._connect()
+        results: list[RunResult] = []
+        try:
+            avito_db.set_scheduler_state(conn, "last_check_at", utcnow())
+            try:
+                telegram_notifier.process_outbox(conn, limit=10)
+            except Exception as exc:
+                self.logger.error("telegram notification error: %s", exc)
+            if dry_run:
+                due = self.due_searches(conn)
+                for search in due:
+                    current = avito_db.get_search(conn, int(search["id"]))
+                    if not current or not current["enabled"]:
+                        continue
+                    if not self._is_due(current):
+                        continue
+                    self.logger.info(
+                        "would run search id=%s name=%s next_run_at=%s",
+                        current["id"],
+                        current["name"],
+                        current["next_run_at"],
+                    )
+                    results.append(
+                        RunResult(
+                            search_id=int(current["id"]),
+                            name=current["name"],
+                            status="dry_run",
+                            returncode=0,
+                            cards_found=0,
+                            new_listings=0,
+                            error=None,
+                            started_at=utcnow(),
+                            finished_at=utcnow(),
+                            duration_seconds=0.0,
+                            next_run_at=current["next_run_at"],
+                        )
+                    )
+                return results
+
+            processed: set[int] = set()
+            while not self.stop_event.is_set():
+                if self.stop_file.exists():
+                    self.logger.info("stop file detected")
+                    self.stop_event.set()
+                    break
+                try:
+                    due = [
+                        search
+                        for search in self.due_searches(conn)
+                        if int(search["id"]) not in processed
+                    ]
+                except sqlite3.OperationalError as exc:
+                    self.logger.error("sqlite busy while reading queue: %s", exc)
+                    break
+                if not due:
+                    break
+                search = due[0]
+                search_id = int(search["id"])
+                processed.add(search_id)
+                current = avito_db.get_search(conn, search_id)
+                if not current or not current["enabled"]:
+                    self.logger.info(
+                        "skip search id=%s: disabled or removed", search_id
+                    )
+                    continue
+                if not self._is_due(current):
+                    self.logger.info(
+                        "skip search id=%s: next_run_at is in the future",
+                        search_id,
+                    )
+                    continue
+                results.append(self._safe_run_one(conn, current))
+                if self.stop_event.is_set():
+                    break
+                if self.delay_seconds:
+                    try:
+                        more = [
+                            search
+                            for search in self.due_searches(conn)
+                            if int(search["id"]) not in processed
+                        ]
+                    except sqlite3.OperationalError:
+                        more = []
+                    if more:
+                        self.stop_event.wait(self.delay_seconds)
+        finally:
+            conn.close()
+        return results
+
+    def run_forever(self) -> None:
+        conn = self._connect()
+        try:
+            while not self.stop_event.is_set():
+                if self.stop_file.exists():
+                    self.logger.info("stop file detected")
+                    self.stop_event.set()
+                    break
+                avito_db.set_scheduler_state(conn, "last_check_at", utcnow())
+                try:
+                    due = self.due_searches(conn)
+                except sqlite3.OperationalError as exc:
+                    self.logger.error("sqlite busy while reading queue: %s", exc)
+                    self.stop_event.wait(self.poll_seconds)
+                    continue
+                if not due:
+                    try:
+                        telegram_notifier.process_outbox(conn, limit=10)
+                    except Exception as exc:
+                        self.logger.error(
+                            "telegram notification error: %s", exc
+                        )
+                    self.logger.info(
+                        "no due searches; sleeping %ss", self.poll_seconds
+                    )
+                    self.stop_event.wait(self.poll_seconds)
+                    continue
+                search = due[0]
+                current = avito_db.get_search(conn, int(search["id"]))
+                if not current or not current["enabled"] or not self._is_due(current):
+                    continue
+                self._safe_run_one(conn, current)
+                if self.stop_event.is_set() or self.stop_file.exists():
+                    self.stop_event.set()
+                    break
+                if self.delay_seconds:
+                    self.stop_event.wait(self.delay_seconds)
+        finally:
+            conn.close()
+
+
+def print_status(db_path: Path) -> int:
+    conn = avito_db.connect(db_path)
+    try:
+        avito_db.init_db(conn)
+        rows = avito_db.list_searches(conn)
+        if not rows:
+            print("Поисков нет")
+            return 0
+        now = utcnow()
+        print(
+            "id | enabled | interval | last_status | last_run_at | "
+            "next_run_at | due | name"
+        )
+        for row in rows:
+            due = "yes" if Scheduler._is_due(row, now) else "no"
+            print(
+                f"{row['id']} | {bool(row['enabled'])} | "
+                f"{row['interval_minutes']} | {row['last_status']} | "
+                f"{row['last_run_at']} | {row['next_run_at']} | {due} | "
+                f"{row['name']}"
+            )
+        print("scheduler_state:", avito_db.get_scheduler_state(conn))
+        return 0
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Планировщик Avito Hunter")
+    parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Путь к SQLite")
+    parser.add_argument("--once", action="store_true", help="Обработать очередь и выйти")
+    parser.add_argument("--status", action="store_true", help="Показать расписание")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Показать очередь без запуска"
+    )
+    parser.add_argument(
+        "--delay-seconds",
+        type=int,
+        default=DEFAULT_DELAY_SECONDS,
+        help="Пауза между сборами",
+    )
+    parser.add_argument(
+        "--poll-seconds",
+        type=int,
+        default=DEFAULT_POLL_SECONDS,
+        help="Пауза при пустой очереди",
+    )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help="Таймаут одного сбора",
+    )
+    parser.add_argument(
+        "--log-file", default=str(DEFAULT_LOG_PATH), help="Путь к scheduler.log"
+    )
+    parser.add_argument(
+        "--stop-file",
+        default=str(DEFAULT_STOP_FILE),
+        help="Файл запроса остановки планировщика",
+    )
+    args = parser.parse_args()
+
+    db_path = Path(args.db).resolve()
+    if args.status:
+        return print_status(db_path)
+
+    logger = configure_logging(Path(args.log_file).resolve())
+    lock = SchedulerLock(db_path.with_suffix(".lock"))
+    if not lock.acquire():
+        message = f"Планировщик уже запущен (lock: {lock.path})"
+        print(message, file=sys.stderr)
+        logger.error(message)
+        return 2
+
+    stop_file = Path(args.stop_file).resolve()
+    stop_file.unlink(missing_ok=True)
+    scheduler = Scheduler(
+        db_path=db_path,
+        delay_seconds=args.delay_seconds,
+        poll_seconds=args.poll_seconds,
+        timeout_seconds=args.timeout_seconds,
+        logger=logger,
+        stop_file=stop_file,
+    )
+
+    def handle_sigint(signum: int, frame: Any) -> None:
+        logger.info("Ctrl+C received; stopping after current collection")
+        scheduler.stop_event.set()
+
+    signal.signal(signal.SIGINT, handle_sigint)
+
+    try:
+        state_conn = avito_db.connect(db_path)
+        try:
+            avito_db.init_db(state_conn)
+            avito_db.set_scheduler_state(state_conn, "started_at", utcnow())
+            avito_db.set_scheduler_state(state_conn, "current_search_id", "")
+        finally:
+            state_conn.close()
+        logger.info("scheduler started db=%s", db_path)
+        if args.dry_run:
+            results = scheduler.run_due(dry_run=True)
+            if not results:
+                print("Просроченных поисков нет")
+            for result in results:
+                print(
+                    f"would run: id={result.search_id} name={result.name} "
+                    f"next_run_at={result.next_run_at}"
+                )
+            return 0
+        if args.once:
+            results = scheduler.run_due(once=True)
+            if not results:
+                print("Просроченных поисков нет")
+            for result in results:
+                print(
+                    f"id={result.search_id} status={result.status} "
+                    f"cards={result.cards_found} new={result.new_listings} "
+                    f"next_run_at={result.next_run_at}"
+                )
+            return 0
+        scheduler.run_forever()
+        return 0
+    except KeyboardInterrupt:
+        logger.info("scheduler interrupted")
+        return 130
+    finally:
+        stop_file.unlink(missing_ok=True)
+        try:
+            state_conn = avito_db.connect(db_path)
+            try:
+                avito_db.init_db(state_conn)
+                avito_db.set_scheduler_state(
+                    state_conn, "stopped_at", utcnow()
+                )
+                avito_db.set_scheduler_state(
+                    state_conn, "current_search_id", ""
+                )
+            finally:
+                state_conn.close()
+        except Exception as exc:
+            logger.error("failed to update scheduler_state: %s", exc)
+        lock.release()
+        logger.info("scheduler stopped")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

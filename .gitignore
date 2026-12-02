@@ -1,0 +1,17 @@
+.venv/
+.browsers/
+.pysite/
+.tmp/
+__pycache__/
+*.py[cod]
+results/
+*.db-journal
+*.db-wal
+*.db-shm
+tests/_*.db
+scheduler.log
+scheduler_collector.log
+*.lock
+*.db
+*.log
+*.lock
