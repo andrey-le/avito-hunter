@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -109,6 +108,12 @@ def main() -> int:
     conn = fresh_db()
     ufa = load_json(UFA_JSON)
     search2 = load_json(SEARCH2_JSON)
+    ufa_ids = {item["id"] for item in ufa}
+    search2_ids = {item["id"] for item in search2}
+    overlap_ids = ufa_ids & search2_ids
+    overlap = len(overlap_ids)
+    total_listings = len(ufa) + len(search2) - overlap
+    total_links = len(ufa) + len(search2)
 
     # Test I — create two searches.
     search1_id = avito_db.create_search(
@@ -125,12 +130,16 @@ def main() -> int:
     check("I: intervals stored", rows[0]["interval_minutes"] == 45 and rows[1]["interval_minutes"] == 60)
     check("I: timestamps set", bool(rows[0]["created_at"]) and bool(rows[0]["updated_at"]))
 
-    # Test J — first search imports 40.
+    # Test J — first search imports the whole fixture.
     scan1_id, stats1 = run_import(conn, ufa, search1_id)
-    check("J: 40 new listings", stats1["new_listings"] == 40, str(stats1))
-    check("J: 40 new links", stats1["new_links"] == 40)
-    check("J: 40 listings", count(conn, "listings") == 40)
-    check("J: 40 links", count(conn, "listing_searches") == 40)
+    check(
+        f"J: {len(ufa)} new listings",
+        stats1["new_listings"] == len(ufa),
+        str(stats1),
+    )
+    check(f"J: {len(ufa)} new links", stats1["new_links"] == len(ufa))
+    check(f"J: {len(ufa)} listings", count(conn, "listings") == len(ufa))
+    check(f"J: {len(ufa)} links", count(conn, "listing_searches") == len(ufa))
     search1 = avito_db.get_search(conn, search1_id)
     check("J: search last_status success", search1["last_status"] == "success")
     check("J: search last_run_at set", search1["last_run_at"] is not None)
@@ -141,18 +150,28 @@ def main() -> int:
     check("J: first_found_at set", first_link["first_found_at"] is not None)
     check("J: last_found_at set", first_link["last_found_at"] is not None)
 
-    # Test K — second search imports 20, 10 overlap.
+    # Test K — second search imports its fixture, with a known overlap.
     scan2_id, stats2 = run_import(conn, search2, search2_id)
-    check("K: 10 new listings", stats2["new_listings"] == 10, str(stats2))
-    check("K: 10 existing listings", stats2["updated_listings"] == 10)
-    check("K: 20 new links", stats2["new_links"] == 20)
-    check("K: 50 listings", count(conn, "listings") == 50)
-    check("K: 60 links", count(conn, "listing_searches") == 60)
-    check("K: 10 multi-search listings", multi_count(conn) == 10)
-    check("K: search2 has 20 links", len(links(conn, search2_id)) == 20)
+    check(
+        f"K: {len(search2) - overlap} new listings",
+        stats2["new_listings"] == len(search2) - overlap,
+        str(stats2),
+    )
+    check(
+        f"K: {overlap} existing listings",
+        stats2["updated_listings"] == overlap,
+    )
+    check(f"K: {len(search2)} new links", stats2["new_links"] == len(search2))
+    check(f"K: {total_listings} listings", count(conn, "listings") == total_listings)
+    check(f"K: {total_links} links", count(conn, "listing_searches") == total_links)
+    check(f"K: {overlap} multi-search listings", multi_count(conn) == overlap)
+    check(
+        f"K: search2 has {len(search2)} links",
+        len(links(conn, search2_id)) == len(search2),
+    )
     report = avito_db.get_report(conn)
-    check("K: report links", report["listing_search_links"] == 60)
-    check("K: report multi", report["listings_multi_search"] == 10)
+    check("K: report links", report["listing_search_links"] == total_links)
+    check("K: report multi", report["listings_multi_search"] == overlap)
     check("K: report without search", report["listings_without_search"] == 0)
 
     # Test L — repeat second search.
@@ -176,7 +195,7 @@ def main() -> int:
     check("L: last_found_at updated", link_after["last_found_at"] is not None)
 
     # Test M — price change for a listing found by both searches.
-    target = search2[0]
+    target = next(item for item in search2 if item["id"] in overlap_ids)
     old_price = target["price"]
     target["price"] = old_price + 100
     before_prices = count(conn, "price_history")
@@ -193,8 +212,8 @@ def main() -> int:
     search1 = avito_db.get_search(conn, search1_id)
     check("N: search remains", search1 is not None)
     check("N: search disabled", search1["enabled"] == 0)
-    check("N: listings remain", count(conn, "listings") == 50)
-    check("N: links remain", count(conn, "listing_searches") == 60)
+    check("N: listings remain", count(conn, "listings") == total_listings)
+    check("N: links remain", count(conn, "listing_searches") == total_links)
     check("N: enable returns true", avito_db.set_search_enabled(conn, search1_id, True))
     check("N: search enabled", avito_db.get_search(conn, search1_id)["enabled"] == 1)
 
@@ -219,7 +238,10 @@ def main() -> int:
     check("O: delete returns true", avito_db.delete_search(conn, search1_id))
     check("O: search removed", avito_db.get_search(conn, search1_id) is None)
     check("O: search1 links removed", len(links(conn, search1_id)) == 0)
-    check("O: search2 links remain", len(links(conn, search2_id)) == 20)
+    check(
+        f"O: search2 links remain ({len(search2)})",
+        len(links(conn, search2_id)) == len(search2),
+    )
     check("O: listings remain", count(conn, "listings") == before_listings)
     check("O: price history remains", count(conn, "price_history") == before_prices)
     check("O: status history remains", count(conn, "listing_status_history") == before_status)
@@ -230,9 +252,12 @@ def main() -> int:
     check("O: scan_history search_id nulled", null_scans == 0)
     report = avito_db.get_report(conn)
     check("O: report searches", report["search_queries_total"] == 1)
-    check("O: report links", report["listing_search_links"] == 20)
+    check("O: report links", report["listing_search_links"] == len(search2))
     check("O: report multi", report["listings_multi_search"] == 0)
-    check("O: report without search", report["listings_without_search"] == 30)
+    check(
+        "O: report without search",
+        report["listings_without_search"] == total_listings - len(search2),
+    )
 
     # Test P — failed scan and invalid import.
     before_listings = count(conn, "listings")
@@ -263,10 +288,23 @@ def main() -> int:
     check("P: no partial listings", count(conn, "listings") == before_listings)
     check("P: no partial links", count(conn, "listing_searches") == before_links)
 
-    # Test Q — migration of a copy of the current production database.
-    prod_conn = avito_db.connect(PRODUCTION_DB)
+    # Test Q — migration of a consistent snapshot of the production database.
+    # Use the SQLite Backup API instead of copying a live WAL database file.
+    if MIGRATION_DB.exists():
+        MIGRATION_DB.unlink()
+    source = sqlite3.connect(str(PRODUCTION_DB), timeout=30)
+    destination = sqlite3.connect(str(MIGRATION_DB))
+    try:
+        source.backup(destination)
+        destination.execute("PRAGMA journal_mode = DELETE")
+        destination.commit()
+    finally:
+        destination.close()
+        source.close()
+
+    migration_conn = avito_db.connect(MIGRATION_DB)
     prod_counts = {
-        table: count(prod_conn, table)
+        table: count(migration_conn, table)
         for table in (
             "listings",
             "price_history",
@@ -276,13 +314,7 @@ def main() -> int:
             "listing_searches",
         )
     }
-    prod_report = avito_db.get_report(prod_conn)
-    prod_conn.close()
-
-    if MIGRATION_DB.exists():
-        MIGRATION_DB.unlink()
-    shutil.copyfile(PRODUCTION_DB, MIGRATION_DB)
-    migration_conn = avito_db.connect(MIGRATION_DB)
+    prod_report = avito_db.get_report(migration_conn)
     avito_db.init_db(migration_conn)
     avito_db.init_db(migration_conn)
     for table, expected in prod_counts.items():

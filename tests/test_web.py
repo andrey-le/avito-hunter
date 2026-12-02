@@ -80,19 +80,45 @@ def fresh_db() -> None:
 
 def main() -> int:
     fresh_db()
+    ufa = load_json(UFA_JSON)
+    search2 = load_json(SEARCH2_JSON)
+    ufa_ids = {item["id"] for item in ufa}
+    search2_ids = {item["id"] for item in search2}
+    overlap = len(ufa_ids & search2_ids)
+    all_items = {item["id"]: item for item in ufa}
+    all_items.update({item["id"]: item for item in search2})
+    total = len(all_items)
+    reserved_true = sum(
+        1 for item in all_items.values() if item.get("reserved") is True
+    )
+    reserved_false = sum(
+        1 for item in all_items.values() if item.get("reserved") is False
+    )
+    reserved_unknown = sum(
+        1 for item in all_items.values() if item.get("reserved") is None
+    )
+    shipping_true = sum(
+        1
+        for item in all_items.values()
+        if item.get("shipping_available") is True
+    )
+    active = total - reserved_true
     client = TestClient(web_app.create_app(DB_PATH))
 
     # A — dashboard stats match SQLite.
     response = client.get("/api/stats")
     check("A: stats 200", response.status_code == 200)
     stats = response.json()["stats"]
-    check("A: total 50", stats["total_listings"] == 50, str(stats))
-    check("A: active 41", stats["active_listings"] == 41)
-    check("A: reserved 9", stats["reserved"] == 9)
-    check("A: unknown 40", stats["unknown_reservation"] == 40)
+    check(f"A: total {total}", stats["total_listings"] == total, str(stats))
+    check(f"A: active {active}", stats["active_listings"] == active)
+    check(f"A: reserved {reserved_true}", stats["reserved"] == reserved_true)
+    check(
+        f"A: unknown {reserved_unknown}",
+        stats["unknown_reservation"] == reserved_unknown,
+    )
     check("A: searches 2", stats["search_queries"] == 2)
     check("A: enabled 2", stats["enabled_searches"] == 2)
-    check("A: multi 10", stats["multi_search"] == 10)
+    check(f"A: multi {overlap}", stats["multi_search"] == overlap)
 
     # B — searches list.
     response = client.get("/api/searches")
@@ -143,14 +169,26 @@ def main() -> int:
     def listing_total(**params):
         return client.get("/api/listings", params=params).json()["total"]
 
-    check("F: reserved true 9", listing_total(reserved="true") == 9)
-    check("F: reserved unknown 40", listing_total(reserved="unknown") == 40)
-    check("F: reserved false 1", listing_total(reserved="false") == 1)
-    check("F: shipping true 37", listing_total(shipping="true") == 37)
-    check("F: search 1 40", listing_total(search_id=1) == 40)
+    check(
+        f"F: reserved true {reserved_true}",
+        listing_total(reserved="true") == reserved_true,
+    )
+    check(
+        f"F: reserved unknown {reserved_unknown}",
+        listing_total(reserved="unknown") == reserved_unknown,
+    )
+    check(
+        f"F: reserved false {reserved_false}",
+        listing_total(reserved="false") == reserved_false,
+    )
+    check(
+        f"F: shipping true {shipping_true}",
+        listing_total(shipping="true") == shipping_true,
+    )
+    check(f"F: search 1 {len(ufa)}", listing_total(search_id=1) == len(ufa))
     check("F: price range", listing_total(price_min=1000, price_max=2000) > 0)
     check("F: location", listing_total(location="Москва") > 0)
-    check("F: new only 50", listing_total(new_only="true") == 50)
+    check(f"F: new only {total}", listing_total(new_only="true") == total)
     check("F: price changed 0", listing_total(price_changed="true") == 0)
 
     # G — NULL is not false.

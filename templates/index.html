@@ -121,7 +121,7 @@
         <tr>
           <th>Название</th><th>Цена</th><th>Город</th><th>Публикация</th>
           <th>Первое обнаружение</th><th>Последнее обнаружение</th>
-          <th>Резерв</th><th>Доставка</th><th>Готов к отправке</th>
+          <th>Статус</th><th>Готов к отправке</th>
           <th>Поиски</th><th>Ссылка</th>
         </tr>
       </thead>
@@ -217,6 +217,14 @@
         <label class="checkbox"><input id="telegram-notify-errors" type="checkbox"> Ошибки поиска</label>
         <label class="checkbox"><input id="telegram-notify-429" type="checkbox"> HTTP 429</label>
       </div>
+      <div class="panel">
+        <h2>Фильтрация уведомлений</h2>
+        <p class="muted">Применяется только к уведомлениям о новых объявлениях. Объявления сохраняются в базе и остаются в Web UI. Неизвестный статус не считается положительным.</p>
+        <div class="toggle-grid">
+          <label class="checkbox"><input id="telegram-exclude-reserved" type="checkbox"> Не отправлять зарезервированные</label>
+          <label class="checkbox"><input id="telegram-exclude-delivery" type="checkbox"> Не отправлять, если нет доставки</label>
+        </div>
+      </div>
       <p class="muted" id="telegram-status">Не настроено</p>
       <p class="muted" id="telegram-connection"></p>
       <div class="actions">
@@ -231,23 +239,57 @@
       <div id="telegram-queue" class="stats-grid"></div>
       <p class="muted" id="telegram-last-error"></p>
     </div>
-    <div class="panel table-wrap">
-      <h2>История Telegram</h2>
-      <table>
+  </div>
+
+  <div class="panel telegram-history-panel">
+    <h2>История Telegram</h2>
+    <div class="telegram-history-scroll">
+      <table class="telegram-history-table">
+        <colgroup>
+          <col class="col-id">
+          <col class="col-created">
+          <col class="col-type">
+          <col class="col-object">
+          <col class="col-status">
+          <col class="col-attempts">
+          <col class="col-sent">
+          <col class="col-error">
+          <col class="col-text">
+          <col class="col-action">
+        </colgroup>
         <thead>
-          <tr><th>ID</th><th>Создано</th><th>Тип</th><th>Статус</th><th>Попытки</th><th>Отправлено</th><th>Ошибка</th><th>Текст</th><th></th></tr>
+          <tr><th>ID</th><th>Создано</th><th>Тип</th><th>Объект</th><th>Статус</th><th>Попытки</th><th>Отправлено</th><th>Ошибка</th><th>Текст</th><th></th></tr>
         </thead>
         <tbody id="telegram-history-table"></tbody>
       </table>
     </div>
   </div>
 
+  <div class="panel narrow" id="timezone-settings">
+    <h2>Часовой пояс</h2>
+    <p class="muted">
+      Все даты и время в Web UI отображаются в выбранном часовом поясе.
+      В SQLite время хранится в UTC; настройка влияет только на отображение
+      и не меняет работу планировщика.
+    </p>
+    <form id="timezone-form">
+      <label>Часовой пояс
+        <select id="timezone-select"></select>
+      </label>
+      <p class="muted" id="timezone-current">Загрузка…</p>
+      <div class="actions">
+        <button type="submit" class="btn">Сохранить</button>
+      </div>
+    </form>
+  </div>
+
   <div class="panel narrow" id="db-maintenance">
     <h2>Обслуживание базы данных</h2>
     <p class="muted">
       Удаляет накопленные объявления, историю цен и статусов, связи с поисками,
-      историю запусков и очередь Telegram. Поисковые запросы, настройки
-      приложения и Telegram-подключение сохраняются.
+      историю запусков, очередь Telegram и отметки о подавленных уведомлениях.
+      Поисковые запросы, настройки приложения и Telegram-подключение
+      сохраняются.
     </p>
     <p class="muted" id="maintenance-status">Загрузка состояния…</p>
     <p class="muted" id="maintenance-last-backup"></p>

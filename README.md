@@ -1,6 +1,6 @@
 # Avito public search probe
 
-Экспериментальный модуль для сбора **одной страницы** публичной поисковой выдачи Avito через видимый Chromium и Playwright.
+Экспериментальный модуль для сбора **одной страницы** публичной поисковой выдачи Avito через Chromium и Playwright. По умолчанию браузер работает в headless-режиме; видимое окно включается только для диагностики.
 
 Модуль не использует сторонние API, stealth-плагины, подмену отпечатков браузера, прокси, CAPTCHA-solving или обход авторизации. Он делает последовательные запросы с умеренной паузой, сохраняет HTML/скриншоты, извлекает объявления и диагностику, а при 401/403/429 основного документа или явной CAPTCHA останавливается.
 
@@ -8,7 +8,7 @@
 
 1. Принимает URL поисковой выдачи Avito или `--search-id` сохранённого поиска.
 2. Добавляет фактический параметр сортировки по дате `s=104` (подтверждён через меню сайта и итоговый URL).
-3. Открывает страницу в **видимом** Chromium (`headless=False`).
+3. Открывает страницу в Chromium (`headless=True` по умолчанию; `--show-browser` — диагностический видимый режим).
 4. Ждёт `domcontentloaded`, пытается дождаться `networkidle`, затем ждёт появления карточек.
 5. Собирает **одну страницу**; пагинация ограничена одной страницей, потому что Avito отвечает 429 на дальнейшие запросы.
 6. Фиксирует наличие следующей страницы, но **не переходит** на неё и не пытается обходить ограничение.
@@ -60,14 +60,22 @@ python public_search_probe.py "https://www.avito.ru/ufa/tovary_dlya_kompyutera?c
 | `url` | — | URL одной страницы поисковой выдачи (если не используется `--search-id`) |
 | `--search-id` | — | ID сохранённого поиска из `search_queries` |
 | `--results-dir` | `results` | Каталог для HTML, PNG и JSON |
+| `--diagnostics-dir` | `results/diagnostics` | Каталог диагностических HTML/PNG при ошибках и блокировках |
 | `--db-path` | `avito_hunter.db` | Путь к SQLite-базе |
 | `--timeout-ms` | `45000` | Таймаут навигации и ожиданий, мс |
 | `--wait-ms` | `5000` | Дополнительное ожидание после загрузки, мс |
 | `--page-delay-ms` | `5000` | Пауза между страницами; в режиме одной страницы не используется |
 | `--max-pages` | `1` | Сколько страниц собирать; в текущем режиме максимум 1 |
 | `--browser-path` | автопоиск | Путь к `chrome.exe` / Chromium |
+| `--show-browser` | выключено | Диагностический режим: показать окно Chromium (`headless=False`) |
 | `--debug-dom` | выключено | Печать инвентаря DOM |
 | `--print-limit` | `10` | Сколько объявлений печатать в консоль |
+
+По умолчанию Chromium запускается в `headless=True` и не появляется на экране.
+Для диагностики используйте `--show-browser`; это единственный способ
+включить видимое окно. Параметр передаётся по цепочке
+`app.py`/`scheduler.py` → `SchedulerManager` → `CollectorRunner` →
+`public_search_probe.py`.
 
 Пример с явным путём к браузеру:
 
@@ -97,6 +105,10 @@ python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Lo
 
 Для обратной совместимости страница также сохраняется как `results/page.html` и `results/page.png`.
 
+При ошибке, таймауте или блокировке HTML и PNG дополнительно копируются в
+`results/diagnostics/` (каталог можно изменить через `--diagnostics-dir`).
+`results/` и `results/diagnostics/` исключены из Git через `.gitignore`.
+
 ### SQLite-база
 
 `avito_hunter.db` — постоянная база объявлений, истории цен и статусов. Путь можно изменить через `--db-path`.
@@ -110,14 +122,15 @@ python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Lo
 - `search_queries` — `id`, `name`, `url`, `enabled`, `interval_minutes`, `created_at`, `updated_at`, `last_run_at`, `next_run_at`, `last_status`, `last_error`.
 - `listing_searches` — связь `(avito_id, search_id)`, `first_found_at`, `last_found_at`; FK на `listings` и `search_queries`.
 - `scheduler_state` — `last_check_at`, `current_search_id`, `last_error`, `started_at`, `stopped_at`.
-- `app_settings` — обычные настройки Telegram (`telegram_bot_name`, `telegram_chat_id`).
+- `app_settings` — обычные настройки: Telegram (`telegram_bot_name`, `telegram_chat_id`, `telegram_enabled`, `telegram_notify_*`, `telegram_exclude_reserved`, `telegram_exclude_delivery`) и часовой пояс (`display_timezone`).
 - `telegram_secrets` — только DPAPI-зашифрованный Bot Token.
 - `telegram_outbox` — transactional outbox уведомлений: `event_type`, `event_key`, `payload_json`, `status`, `attempts`, `next_attempt_at`, `sent_at`, `last_error`, `telegram_message_id`.
 - `telegram_delivery_history` — история попыток отправки: `outbox_id`, `attempted_at`, `status`, `http_status`, `error`, `response_json`.
+- `telegram_suppressed_events` — окончательно подавленные фильтрами события: `event_key` (PK), `event_type`, `avito_id`, `reason`, `created_at`. Запись создаётся в той же транзакции, что и импорт объявления; она не попадает в `telegram_outbox` и не отправляется.
 
 ### Миграция
 
-`avito_db.init_db()` создаёт отсутствующие таблицы и индексы, добавляет недостающие столбцы в `listings` и `scan_history`, создаёт `search_queries`/`listing_searches`/`scheduler_state`/`app_settings`/`telegram_secrets`/`telegram_outbox`/`telegram_delivery_history` и безопасно вызывается повторно. Существующие записи, история цен и статусов не удаляются. Старые объявления после миграции остаются без связей с поисками; фиктивные поиски не создаются.
+`avito_db.init_db()` создаёт отсутствующие таблицы и индексы, добавляет недостающие столбцы в `listings` и `scan_history`, создаёт `search_queries`/`listing_searches`/`scheduler_state`/`app_settings`/`telegram_secrets`/`telegram_outbox`/`telegram_delivery_history`/`telegram_suppressed_events` и безопасно вызывается повторно. Существующие записи, история цен и статусов не удаляются. Старые объявления после миграции остаются без связей с поисками; фиктивные поиски не создаются. Новые настройки (`telegram_exclude_reserved`, `telegram_exclude_delivery`, `display_timezone`) не создаются принудительно: при отсутствии они читаются как `false`/`Europe/Moscow`, поэтому миграция не меняет поведение существующей базы.
 
 ### CLI базы
 
@@ -208,6 +221,18 @@ python app.py
 | `--log-file` | `scheduler.log` | Лог планировщика |
 | `--stop-file` | `scheduler.stop` | Файл запроса остановки |
 | `--no-scheduler` | выключено | Запустить только Web UI |
+| `--show-browser` | выключено | Диагностический режим: показать окно Chromium |
+
+Обычный запуск `python app.py` использует `headless=True`: окно Chromium не
+появляется. Для диагностики:
+
+```powershell
+python app.py --show-browser
+```
+
+Параметр проходит через `SchedulerManager` и `CollectorRunner` в дочерний
+`public_search_probe.py --show-browser`; архитектура процессов, блокировка и
+завершение дерева процессов не меняются.
 
 Только Web UI:
 
@@ -249,12 +274,14 @@ python scheduler.py
 python scheduler.py --once
 python scheduler.py --status
 python scheduler.py --dry-run
+python scheduler.py --show-browser
 ```
 
 - `scheduler.py` — постоянный цикл: выбирает просроченные `enabled=1` поиски, запускает строго по одному, ждёт завершения, затем пауза 15 секунд. После сбора и при пустой очереди обрабатывает `telegram_outbox`.
 - `--once` — обработать текущую очередь просроченных поисков и выйти.
 - `--status` — показать `enabled`, интервал, `last_status`, `last_run_at`, `next_run_at`, признак `due`.
 - `--dry-run` — показать, что было бы запущено, без изменения БД и без браузера.
+- `--show-browser` — диагностический режим с видимым окном Chromium; по умолчанию сборщик headless.
 
 Очередь сортируется по `COALESCE(next_run_at, created_at)`: самый просроченный поиск запускается первым. Параллельные браузеры не запускаются.
 
@@ -324,13 +351,13 @@ python scheduler.py
 
 Страницы:
 
-- `/` — главная статистика и последние события;
+- `/` — главная статистика и последние события (со статусами объявлений);
 - `/searches` — поиски, добавление, изменение, включение/отключение, удаление, ручной запуск;
-- `/listings` — объявления с фильтрами, сортировкой и постраничным отображением;
-- `/listings/{id}` — карточка, история цен и статусов, поиски;
+- `/listings` — объявления с фильтрами, сортировкой, статусом и постраничным отображением;
+- `/listings/{id}` — карточка, статус, история цен и статусов, поиски;
 - `/scheduler` — состояние планировщика, очередь, ошибки, журнал, запуск/остановка;
 - `/history` — `scan_history` с фильтрами;
-- `/settings` — Telegram-настройки и обслуживание базы данных.
+- `/settings` — Telegram-настройки, фильтрация уведомлений, часовой пояс, компактная история Telegram и обслуживание базы данных.
 
 UI обновляет локальные данные раз в 20 секунд; запросы к Avito из браузера не выполняются.
 
@@ -343,6 +370,7 @@ UI обновляет локальные данные раз в 20 секунд;
 - `/api/scans` — история запусков;
 - `/api/scheduler/status`, `/api/scheduler/start`, `/api/scheduler/stop`, `/api/scheduler/queue`, `/api/scheduler/log`;
 - `/api/settings/telegram` — настройки без возврата токена;
+- `/api/settings/timezone` — чтение и сохранение часового пояса отображения;
 - `/api/maintenance/status` — счётчики накопленных данных и доступность очистки;
 - `/api/maintenance/cleanup` — очистка базы только с `{"confirm": true}`;
 - `/api/telegram/status`, `/api/telegram/history`, `/api/telegram/check`, `/api/telegram/test`, `/api/telegram/outbox/{id}/retry`.
@@ -429,6 +457,132 @@ FastAPI не запускает Playwright внутри веб-сервера. �
 История отправок доступна на `/settings` и через `/api/telegram/history`.
 Failed-уведомление можно вернуть в очередь кнопкой «Повторить».
 
+### Компактная история Telegram
+
+Блок «История Telegram» на `/settings` вынесен в отдельную полноширинную
+панель и ограничен по высоте:
+
+- `max-height: 380px`;
+- вертикальная прокрутка внутри `.telegram-history-scroll`;
+- заголовок блока остаётся видимым, заголовок таблицы — sticky;
+- горизонтальная прокрутка остаётся внутри блока, страница по ширине не
+  растягивается;
+- на узких экранах блок сохраняет ограничение и не ломает страницу.
+
+Строка истории содержит: ID, дату создания, тип события, объект (название
+объявления или поиска), статус, число попыток, время отправки и
+`telegram_message_id`, ошибку и текст. Статусы окрашены бейджами:
+`pending`/`sending` — жёлтый, `sent` — зелёный, `failed` — красный.
+
+Длинные тексты и ошибки обрезаются в ячейке, полный текст доступен через
+`title` и раскрытие `<details>`; `<pre>` внутри раскрытия имеет собственную
+прокрутку. Кнопка «Повторить» для `failed` сохранена. Сортировка — последние
+записи первыми, как и раньше. Пагинация не добавлялась: API по-прежнему
+возвращает до 50 записей, а высота ограничивается внутренней прокруткой.
+
+### Статусы объявлений
+
+В Web UI используется одна компактная колонка «Статус» с цветовой точкой и
+подсказкой при наведении. Отдельных колонок «Резерв» и «Доставка» нет.
+
+| Цвет | Условие | Подпись |
+|---|---|---|
+| Красный | `is_reserved = true` | Зарезервировано |
+| Жёлтый | `is_reserved = false`, `shipping_available = false` | Без доставки |
+| Зелёный | `is_reserved = false`, `shipping_available = true` | Доставка есть |
+| Серый | недостаточно достоверных данных | Неизвестно |
+
+Приоритеты:
+
+- `is_reserved = true` — всегда красный, даже если доставка неизвестна;
+- `is_reserved = false` и `shipping_available = NULL` — серый;
+- `is_reserved = NULL` — серый независимо от доставки;
+- `NULL` никогда не трактуется как `false`.
+
+Индикатор отображается на главной странице (последние новые объявления,
+изменения цен и резервирования), в общем списке объявлений и в карточке
+объявления. Подсказка формируется на сервере в `avito_db.listing_status()` и
+содержит фактическое состояние резервирования и доставки.
+
+Признаки извлекаются существующим сборщиком `public_search_probe.py`:
+
+- `reserved` — по бейджу «Забронировано»/«Зарезервировано» (`true`), по явной
+  фразе «не забронирован» (`false`), иначе `NULL`;
+- `shipping_available` — по иконке Avito Доставки и явным фразам о доставке
+  (`true`), по фразам «доставки нет»/«без доставки»/«только самовывоз»
+  (`false`), иначе `NULL`;
+- `ready_to_ship` — по явным фразам готовности; в текущей разметке не
+  обнаружен, поэтому остаётся `NULL`.
+
+При повторном обнаружении объявления известные значения не затираются
+значением `NULL`: в `import_announcements()` новое значение применяется только
+если оно достоверно известно. История цен и статусов не меняется.
+
+### Фильтрация Telegram
+
+На `/settings` есть блок «Фильтрация уведомлений» с двумя независимыми
+переключателями:
+
+- `telegram_exclude_reserved` — не отправлять новые объявления с
+  `reservation = true`;
+- `telegram_exclude_delivery` — не отправлять новые объявления, у которых
+  `delivery = false` (Avito Доставка недоступна).
+
+Оба по умолчанию выключены. Настройки хранятся в `app_settings` и сохраняются
+после перезапуска, очистки и резервного копирования базы.
+
+Фильтры применяются только к событию `new_listing`:
+
+- `reservation = true` подавляется при включённом фильтре резервирования;
+- `reservation = false` или `NULL` не подавляется по этому условию;
+- `delivery = false` подавляется при включённом фильтре доставки;
+- `delivery = true` или `NULL` не подавляется по этому условию;
+- при двух включённых фильтрах достаточно любого совпадения.
+
+Подавление окончательное и транзакционное:
+
+- объявление всегда сохраняется в SQLite и остаётся видимым в Web UI;
+- в `telegram_outbox` не создаётся запись, поэтому подавленное уведомление не
+  попадает в `pending` и не отправляется позже;
+- факт подавления записывается в `telegram_suppressed_events` в той же
+  транзакции, что и импорт; повторное сканирование и изменение настроек не
+  создают событие задним числом;
+- уже отправленное объявление не отправляется повторно (уникальный
+  `event_key` и проверка существующей записи);
+- `price_drop`, `reservation`, `search_error` и `http_429` не фильтруются;
+- если при первом обнаружении статус неизвестен, уведомление не подавляется;
+  последующее уточнение статуса не создаёт повторное `new_listing`.
+
+### Часовой пояс
+
+На `/settings` есть блок «Часовой пояс» с выпадающим списком IANA. По
+умолчанию используется `Europe/Moscow`. Выбранное значение хранится в
+`app_settings` под ключом `display_timezone` и сохраняется после перезапуска,
+очистки и резервного копирования.
+
+- В SQLite все временные метки по-прежнему хранятся в UTC (кроме
+  `published_at`, который приходит с Avito со своим смещением и не
+  переписывается).
+- Преобразование выполняется один раз на сервере через стандартный
+  `zoneinfo.ZoneInfo`; API возвращает ISO-8601 со смещением, например
+  `2026-12-02T22:19:59+03:00`.
+- Клиентский `fmtDate()` только форматирует уже преобразованную строку и не
+  выполняет повторное преобразование (`new Date`, `Intl`, `toLocaleString` не
+  используются).
+- Настройка не влияет на `next_run_at`, интервалы, сравнение времени и
+  внутреннюю логику Scheduler.
+- Некорректное или отсутствующее значение заменяется на `Europe/Moscow`;
+  `PUT /api/settings/timezone` с неизвестным IANA-именем возвращает 422.
+- Преобразование применяется на главной, в списке объявлений, в карточке,
+  в истории сканирований, в истории цен/статусов, на странице Scheduler,
+  в очереди Scheduler и в истории Telegram-уведомлений.
+
+API:
+
+- `GET /api/settings/timezone` — текущее значение, значение по умолчанию и
+  список вариантов;
+- `PUT /api/settings/timezone` — сохранить `{"timezone": "Europe/Helsinki"}`.
+
 ### Обслуживание базы данных
 
 На `/settings` есть отдельный блок «Обслуживание базы данных» с кнопкой
@@ -454,12 +608,13 @@ Failed-уведомление можно вернуть в очередь кно
 - `listing_searches`;
 - `scan_history`;
 - `telegram_outbox`;
-- `telegram_delivery_history`.
+- `telegram_delivery_history`;
+- `telegram_suppressed_events`.
 
 Сохраняются:
 
 - `search_queries` — URL, `enabled`, интервалы, `next_run_at`, `created_at`;
-- `app_settings` — настройки приложения и Telegram;
+- `app_settings` — настройки приложения, Telegram и часовой пояс;
 - `telegram_secrets` — зашифрованный Bot Token;
 - Chat ID и имя бота (в `app_settings`).
 
@@ -492,7 +647,11 @@ source.backup(destination)
 - `avito_hunter_20261202_150717.db` — перед этапом обслуживания базы,
   исправления ссылок и вёрстки страницы «Поиски»;
 - `avito_hunter_20261202_161000.db` — перед этапом объединения Web UI и
-  Scheduler.
+  Scheduler;
+- `avito_hunter_20261202_192315_stage8_before.db` — перед этапом статусов,
+  фильтрации Telegram и часового пояса;
+- `avito_hunter_20261202_200510_stage9_before.db` — перед этапом headless и
+  компактной истории Telegram.
 
 Очистка базы автоматически создаёт ещё одну копию в `backups/` перед
 удалением данных. Резервная копия проверяется через
@@ -530,9 +689,15 @@ python tests\test_searches_ui.py
 python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
+python tests\test_listing_status.py
+python tests\test_telegram_filters.py
+python tests\test_timezone.py
+python tests\test_ui_stage8.py
+python tests\test_headless.py
+python tests\test_telegram_history_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 80/80 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito и Telegram не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 81/81 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 41/41 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 24/24 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito и Telegram не выполняются.
 
 Фикстуры:
 
@@ -874,6 +1039,9 @@ Avito отдаёт дату как относительный текст в `[da
 
 - Одна страница за запуск.
 - Нет пагинации и параллельного сбора; планировщик выполняет поиски последовательно.
+- Chromium по умолчанию работает в `headless=True`; видимое окно включается только явным `--show-browser` и не включается автоматически при ошибках.
+- Диагностические HTML/PNG сохраняются в `results/` и `results/diagnostics/`; оба каталога исключены из Git.
+- История Telegram ограничена по высоте 380 px и прокручивается внутри блока; пагинация истории не добавлялась.
 - Нет stealth-плагинов, подмены User-Agent/Canvas/WebGL, прокси и CAPTCHA-solving.
 - Модуль не авторизуется и не открывает скрытые разделы.
 - Селекторы привязаны к фактической разметке Avito на дату проверки и могут измениться.
@@ -883,6 +1051,10 @@ Avito отдаёт дату как относительный текст в `[da
 - `is_reserved = NULL` означает неизвестность; в текущей базе таких 40 из 50. Отсутствие бейджа не превращается в `false`.
 - `ready_to_ship` в текущей разметке не обнаружен: у всех 50 объявлений `NULL`, а не `false`.
 - `shipping_text` может быть `NULL`, если доставка подтверждена только иконкой без текстовой надписи.
+- Фильтры Telegram применяются только к `new_listing`; `price_drop`, `reservation`, `search_error` и `http_429` не фильтруются.
+- Подавление `new_listing` окончательное: изменение настроек не отправляет ранее подавленные объявления.
+- Часовой пояс влияет только на отображение в Web UI; SQLite, `next_run_at`, интервалы и сравнение времени Scheduler остаются в UTC.
+- Сырые строки `scheduler.log` и `scheduler_collector.log` не преобразуются: это текстовый журнал, а не структурированные временные метки Web UI.
 - Начальные статусы новых объявлений пишутся в `listing_status_history` с `old_value=null`; `scan_history.status_changes` считает только переходы уже существующих объявлений.
 - При 429 основного документа сбор останавливается; XHR 429 фиксируется без повторных запросов.
 - Web UI реализован локально; Telegram-уведомления отправляются через Bot API.
@@ -902,6 +1074,7 @@ Avito отдаёт дату как относительный текст в `[da
 
 ```powershell
 python -m py_compile public_search_probe.py avito_db.py maintenance.py scheduler.py scheduler_manager.py web_app.py app.py
+node --check static/js/app.js
 python tests\test_db.py
 python tests\test_search_db.py
 python tests\test_scheduler.py
@@ -914,19 +1087,31 @@ python tests\test_searches_ui.py
 python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
+python tests\test_listing_status.py
+python tests\test_telegram_filters.py
+python tests\test_timezone.py
+python tests\test_ui_stage8.py
+python tests\test_headless.py
+python tests\test_telegram_history_ui.py
 python public_search_probe.py --search-id 1
+python public_search_probe.py --search-id 1 --show-browser
 python avito_db.py --db avito_hunter.db search-list
 python avito_db.py --db avito_hunter.db report
 python scheduler.py --status
 python scheduler.py --dry-run
 python app.py --help
 python app.py
+python app.py --show-browser
 ```
 
 `python app.py` запускает Web UI и встроенный Scheduler на `http://127.0.0.1:8000` и работает до Ctrl+C. `python web_app.py` остаётся режимом «только Web UI».
 
 Ожидаемый результат на текущем уфимском URL: 1 страница, 40 карточек, 40 уникальных объявлений, 6 primary-дат, 7 кандидатов даты, `title_count=40` из `<title>`, `page-title/count=1` отдельно, `scope=regional`, остановка `no_next_page`. Точные числа зависят от момента запуска и сохраняются в `results/report.json`.
 
-Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 69/69 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 35/35 passed; обслуживание базы A–I: 80/80 passed; ссылки на главной A–C: 19/19 passed; страница поисков A–D: 44/44 passed; SchedulerManager A–K: 38/38 passed; integrated lifecycle A–M: 45/45 passed; планировщик UI A–C: 12/12 passed.
+Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 69/69 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 35/35 passed; обслуживание базы A–I: 81/81 passed; ссылки на главной A–C: 19/19 passed; страница поисков A–D: 44/44 passed; SchedulerManager A–K: 38/38 passed; integrated lifecycle A–M: 45/45 passed; планировщик UI A–C: 12/12 passed; статусы A–H: 41/41 passed; фильтрация Telegram A–O: 61/61 passed; часовой пояс A–P: 84/84 passed; UI smoke Stage 8: 24/24 passed; headless A–L: 28/28 passed; компактная история Telegram A–H: 22/22 passed.
+
+Миграция Stage 8 проверена на копии production-базы, созданной через SQLite Backup API: `init_db()` дважды подряд не изменил счётчики `listings`, `price_history`, `listing_status_history`, `scan_history`, `search_queries`, `listing_searches`, `app_settings`, `telegram_secrets`, `telegram_outbox`, `telegram_delivery_history`; создана таблица `telegram_suppressed_events`; `PRAGMA integrity_check = ok`; настройки Telegram и выбранный часовой пояс сохранены. Резервная копия перед этапом: `backups/avito_hunter_20261202_192315_stage8_before.db`.
+
+Перед этапом headless/компактной истории создана ещё одна резервная копия через SQLite Backup API: `backups/avito_hunter_20261202_200510_stage9_before.db`, `PRAGMA integrity_check = ok`. Схема SQLite на этом этапе не менялась; счётчики production-базы до и после совпадают (см. отчёт этапа).
 
 `--max-pages` больше 1 будет ограничен единицей. Если 429 приходит на основной документ, сбор останавливается; XHR 429 фиксируется без повторов. Повторяйте запуск после паузы, а не учащайте запросы.

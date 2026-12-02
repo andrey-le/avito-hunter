@@ -84,6 +84,12 @@ class TelegramSettingsUpdate(BaseModel):
     notify_reserved: bool = False
     notify_errors: bool = False
     notify_429: bool = False
+    exclude_reserved: bool = False
+    exclude_delivery: bool = False
+
+
+class TimezoneUpdate(BaseModel):
+    timezone: str = Field(min_length=1, max_length=100)
 
 
 class CleanupRequest(BaseModel):
@@ -128,6 +134,7 @@ def create_app(
     timeout_seconds: int = scheduler_module.DEFAULT_TIMEOUT_SECONDS,
     stop_file: str | Path | None = None,
     log_path: str | Path | None = None,
+    headless: bool = True,
 ) -> FastAPI:
     resolved_db = Path(db_path or DEFAULT_DB_PATH).resolve()
     manager = scheduler_manager
@@ -140,6 +147,7 @@ def create_app(
             logger=logger,
             stop_file=stop_file if stop_file is not None else STOP_FILE,
             log_path=log_path,
+            headless=headless,
         )
 
     @asynccontextmanager
@@ -182,6 +190,16 @@ def create_app(
             yield conn
         finally:
             conn.close()
+
+    def localize(value: Any, conn) -> Any:
+        """Convert UTC/ISO timestamps to the configured display timezone.
+
+        The conversion happens once, on the server.  The browser only formats
+        the already-localized string and must not convert it again.
+        """
+        return avito_db.localize_payload(
+            value, avito_db.get_display_timezone(conn)
+        )
 
     def scheduler_running() -> bool:
         if manager is not None:
@@ -246,14 +264,17 @@ def create_app(
 
     @app.get("/api/stats")
     def api_stats(conn=Depends(get_conn)):
-        return {
-            "stats": avito_db.get_dashboard_stats(conn),
-            "events": avito_db.get_recent_events(conn),
-        }
+        return localize(
+            {
+                "stats": avito_db.get_dashboard_stats(conn),
+                "events": avito_db.get_recent_events(conn),
+            },
+            conn,
+        )
 
     @app.get("/api/searches")
     def api_searches(conn=Depends(get_conn)):
-        return [dict(row) for row in avito_db.list_searches(conn)]
+        return localize([dict(row) for row in avito_db.list_searches(conn)], conn)
 
     @app.post("/api/searches", status_code=201)
     def api_create_search(payload: SearchCreate, conn=Depends(get_conn)):
@@ -264,7 +285,7 @@ def create_app(
             interval_minutes=payload.interval_minutes,
             enabled=payload.enabled,
         )
-        return dict(avito_db.get_search(conn, search_id))
+        return localize(dict(avito_db.get_search(conn, search_id)), conn)
 
     @app.put("/api/searches/{search_id}")
     def api_update_search(
@@ -280,20 +301,20 @@ def create_app(
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Поиск не найден")
-        return dict(row)
+        return localize(dict(row), conn)
 
     @app.post("/api/searches/{search_id}/enable")
     def api_enable_search(search_id: int, conn=Depends(get_conn)):
         if not avito_db.set_search_enabled(conn, search_id, True):
             raise HTTPException(status_code=404, detail="Поиск не найден")
         avito_db.schedule_search_now(conn, search_id)
-        return dict(avito_db.get_search(conn, search_id))
+        return localize(dict(avito_db.get_search(conn, search_id)), conn)
 
     @app.post("/api/searches/{search_id}/disable")
     def api_disable_search(search_id: int, conn=Depends(get_conn)):
         if not avito_db.set_search_enabled(conn, search_id, False):
             raise HTTPException(status_code=404, detail="Поиск не найден")
-        return dict(avito_db.get_search(conn, search_id))
+        return localize(dict(avito_db.get_search(conn, search_id)), conn)
 
     @app.delete("/api/searches/{search_id}")
     def api_delete_search(search_id: int, conn=Depends(get_conn)):
@@ -339,20 +360,23 @@ def create_app(
             "price_changed_desc",
         ):
             raise HTTPException(status_code=422, detail="Unsupported sort")
-        return avito_db.list_listings(
+        return localize(
+            avito_db.list_listings(
+                conn,
+                search_id=search_id,
+                price_min=price_min,
+                price_max=price_max,
+                location=location,
+                reserved=reserved,
+                shipping=shipping,
+                ready=ready,
+                new_only=new_only,
+                price_changed=price_changed,
+                sort=sort,
+                page=page,
+                page_size=page_size,
+            ),
             conn,
-            search_id=search_id,
-            price_min=price_min,
-            price_max=price_max,
-            location=location,
-            reserved=reserved,
-            shipping=shipping,
-            ready=ready,
-            new_only=new_only,
-            price_changed=price_changed,
-            sort=sort,
-            page=page,
-            page_size=page_size,
         )
 
     @app.get("/api/listings/{avito_id}")
@@ -360,19 +384,25 @@ def create_app(
         detail = avito_db.get_listing_detail(conn, avito_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Объявление не найдено")
-        return detail
+        return localize(detail, conn)
 
     @app.get("/api/listings/{avito_id}/price-history")
     def api_price_history(avito_id: str, conn=Depends(get_conn)):
         if avito_db.get_listing(conn, avito_id) is None:
             raise HTTPException(status_code=404, detail="Объявление не найдено")
-        return [dict(row) for row in avito_db.get_price_history(conn, avito_id)]
+        return localize(
+            [dict(row) for row in avito_db.get_price_history(conn, avito_id)],
+            conn,
+        )
 
     @app.get("/api/listings/{avito_id}/status-history")
     def api_status_history(avito_id: str, conn=Depends(get_conn)):
         if avito_db.get_listing(conn, avito_id) is None:
             raise HTTPException(status_code=404, detail="Объявление не найдено")
-        return [dict(row) for row in avito_db.get_status_history(conn, avito_id)]
+        return localize(
+            [dict(row) for row in avito_db.get_status_history(conn, avito_id)],
+            conn,
+        )
 
     @app.get("/api/scans")
     def api_scans(
@@ -382,12 +412,15 @@ def create_app(
         page_size: int = Query(default=25, ge=1, le=100),
         conn=Depends(get_conn),
     ):
-        return avito_db.list_scans(
+        return localize(
+            avito_db.list_scans(
+                conn,
+                search_id=search_id,
+                status=status,
+                page=page,
+                page_size=page_size,
+            ),
             conn,
-            search_id=search_id,
-            status=status,
-            page=page,
-            page_size=page_size,
         )
 
     @app.get("/api/scheduler/status")
@@ -437,18 +470,21 @@ def create_app(
                 (now,),
             ).fetchall()
         ]
-        return {
-            "running": running,
-            "collecting": manager.is_collecting if manager is not None else False,
-            "state_status": state_status,
-            "stop_requested": STOP_FILE.exists(),
-            "state": state,
-            "next_search": dict(next_search) if next_search else None,
-            "overdue_count": overdue_count,
-            "current_search": dict(current_search) if current_search else None,
-            "last_errors": last_errors,
-            "queue": queue,
-        }
+        return localize(
+            {
+                "running": running,
+                "collecting": manager.is_collecting if manager is not None else False,
+                "state_status": state_status,
+                "stop_requested": STOP_FILE.exists(),
+                "state": state,
+                "next_search": dict(next_search) if next_search else None,
+                "overdue_count": overdue_count,
+                "current_search": dict(current_search) if current_search else None,
+                "last_errors": last_errors,
+                "queue": queue,
+            },
+            conn,
+        )
 
     @app.post("/api/scheduler/start", status_code=202)
     def api_scheduler_start(conn=Depends(get_conn)):
@@ -542,7 +578,7 @@ def create_app(
             ).fetchall()
         ]
         state = avito_db.get_scheduler_state(conn)
-        return {"queue": queue, "state": state}
+        return localize({"queue": queue, "state": state}, conn)
 
     @app.get("/api/scheduler/log")
     def api_scheduler_log():
@@ -574,6 +610,8 @@ def create_app(
                 notify_reserved=payload.notify_reserved,
                 notify_errors=payload.notify_errors,
                 notify_429=payload.notify_429,
+                exclude_reserved=payload.exclude_reserved,
+                exclude_delivery=payload.exclude_delivery,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -582,6 +620,26 @@ def create_app(
     def api_clear_telegram(conn=Depends(get_conn)):
         avito_db.clear_telegram_settings(conn)
         return avito_db.get_telegram_settings(conn)
+
+    @app.get("/api/settings/timezone")
+    def api_get_timezone(conn=Depends(get_conn)):
+        return {
+            "timezone": avito_db.get_display_timezone_name(conn),
+            "default": avito_db.DEFAULT_TIMEZONE,
+            "options": avito_db.get_timezone_options(),
+        }
+
+    @app.put("/api/settings/timezone")
+    def api_set_timezone(payload: TimezoneUpdate, conn=Depends(get_conn)):
+        try:
+            value = avito_db.set_display_timezone(conn, payload.timezone)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "timezone": value,
+            "default": avito_db.DEFAULT_TIMEZONE,
+            "options": avito_db.get_timezone_options(),
+        }
 
     @app.get("/api/telegram/status")
     def api_telegram_status(conn=Depends(get_conn)):
@@ -599,8 +657,11 @@ def create_app(
     ):
         if status not in (None, "pending", "sending", "sent", "failed"):
             raise HTTPException(status_code=422, detail="Unsupported status")
-        return telegram_notifier.list_outbox(
-            conn, status=status, page=page, page_size=page_size
+        return localize(
+            telegram_notifier.list_outbox(
+                conn, status=status, page=page, page_size=page_size
+            ),
+            conn,
         )
 
     @app.post("/api/telegram/check")

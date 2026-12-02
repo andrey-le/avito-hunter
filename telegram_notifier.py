@@ -140,6 +140,7 @@ def enqueue_import_events(
     new_price: Any,
     old_reserved: Any,
     new_reserved: Any,
+    new_shipping: Any,
     search_id: int | None,
     observed_at: str,
 ) -> None:
@@ -162,13 +163,32 @@ def enqueue_import_events(
     }
 
     if existing is None and settings["notify_new"]:
-        enqueue_event(
-            conn,
-            "new_listing",
-            f"new_listing:{avito_id}",
-            base,
-            created_at=observed_at,
-        )
+        event_key = f"new_listing:{avito_id}"
+        reasons = []
+        if settings["exclude_reserved"] and new_reserved is True:
+            reasons.append("reserved")
+        if settings["exclude_delivery"] and new_shipping is False:
+            reasons.append("delivery")
+        if reasons:
+            # Terminal marker: the listing stays in SQLite and in the Web UI,
+            # but this event must never be created later (for example after a
+            # settings change or a re-import).
+            avito_db.record_suppressed_event(
+                conn,
+                event_key,
+                "new_listing",
+                avito_id,
+                "+".join(reasons),
+                observed_at,
+            )
+        elif not avito_db.is_event_suppressed(conn, event_key):
+            enqueue_event(
+                conn,
+                "new_listing",
+                event_key,
+                base,
+                created_at=observed_at,
+            )
 
     if (
         existing is not None
@@ -299,6 +319,7 @@ def get_outbox_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "sent": counts.get("sent", 0),
         "failed": counts.get("failed", 0),
         "total": sum(counts.values()),
+        "suppressed": avito_db.get_suppressed_count(conn),
         "last_error": last_error_row["last_error"] if last_error_row else None,
     }
 

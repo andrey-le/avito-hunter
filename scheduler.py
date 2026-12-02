@@ -198,11 +198,33 @@ def terminate_process_tree(process: subprocess.Popen) -> None:
             pass
 
 
+def collector_command(
+    search_id: int, db_path: Path, headless: bool = True
+) -> list[str]:
+    """Build the collector subprocess command.
+
+    The collector is headless by default.  ``headless=False`` is the explicit
+    diagnostic mode and is forwarded as ``--show-browser``.
+    """
+    command = [
+        sys.executable,
+        str(PROBE_PATH),
+        "--search-id",
+        str(search_id),
+        "--db-path",
+        str(db_path),
+    ]
+    if not headless:
+        command.append("--show-browser")
+    return command
+
+
 def _run_collector_impl(
     search_id: int,
     db_path: Path,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     on_process: Callable[[subprocess.Popen | None], None] | None = None,
+    headless: bool = True,
 ) -> CollectorResult:
     """Run the collector subprocess and read its scan_history row.
 
@@ -217,14 +239,7 @@ def _run_collector_impl(
     finally:
         conn.close()
 
-    command = [
-        sys.executable,
-        str(PROBE_PATH),
-        "--search-id",
-        str(search_id),
-        "--db-path",
-        str(db_path),
-    ]
+    command = collector_command(search_id, db_path, headless=headless)
     COLLECTOR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(COLLECTOR_LOG_PATH, "a", encoding="utf-8") as collector_log:
         process = subprocess.Popen(
@@ -286,10 +301,14 @@ def run_collector(
     search_id: int,
     db_path: Path,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+    headless: bool = True,
 ) -> CollectorResult:
     """Run the existing collector as a subprocess and read its scan_history row."""
     return _run_collector_impl(
-        search_id, db_path, timeout_seconds=timeout_seconds
+        search_id,
+        db_path,
+        timeout_seconds=timeout_seconds,
+        headless=headless,
     )
 
 
@@ -426,8 +445,13 @@ class _WindowsJob:
 class CollectorRunner:
     """Managed collector subprocess used by the integrated application."""
 
-    def __init__(self, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS):
+    def __init__(
+        self,
+        timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        headless: bool = True,
+    ):
         self.timeout_seconds = timeout_seconds
+        self.headless = bool(headless)
         self._process: subprocess.Popen | None = None
         self._job: _WindowsJob | None = None
         self._lock = threading.Lock()
@@ -442,6 +466,7 @@ class CollectorRunner:
                 db_path,
                 timeout_seconds=self.timeout_seconds,
                 on_process=self._set_process,
+                headless=self.headless,
             )
         finally:
             with self._lock:
@@ -484,11 +509,16 @@ class Scheduler:
         stop_file: str | Path | None = None,
         wake_event: threading.Event | None = None,
         run_guard: threading.Lock | None = None,
+        headless: bool = True,
     ):
         self.db_path = Path(db_path).resolve()
+        self.headless = bool(headless)
         self.runner = runner or (
             lambda search_id, path: run_collector(
-                search_id, path, timeout_seconds=timeout_seconds
+                search_id,
+                path,
+                timeout_seconds=timeout_seconds,
+                headless=self.headless,
             )
         )
         self.delay_seconds = max(0, int(delay_seconds))
@@ -897,6 +927,11 @@ def main() -> int:
         default=str(DEFAULT_STOP_FILE),
         help="Файл запроса остановки планировщика",
     )
+    parser.add_argument(
+        "--show-browser",
+        action="store_true",
+        help="Диагностический режим: показывать окно Chromium (по умолчанию headless)",
+    )
     args = parser.parse_args()
 
     db_path = Path(args.db).resolve()
@@ -920,6 +955,7 @@ def main() -> int:
         timeout_seconds=args.timeout_seconds,
         logger=logger,
         stop_file=stop_file,
+        headless=not args.show_browser,
     )
 
     def handle_sigint(signum: int, frame: Any) -> None:

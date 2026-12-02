@@ -18,7 +18,12 @@ function fmt(value) {
 
 function fmtDate(value) {
   if (!value) return "—";
-  return escapeHtml(String(value).replace("T", " ").replace("+00:00", " UTC"));
+  const text = String(value);
+  // The server already converted the timestamp to the configured timezone.
+  // Only format it here; never convert it a second time in the browser.
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/);
+  if (match) return escapeHtml(`${match[1]} ${match[2]}`);
+  return escapeHtml(text);
 }
 
 function avitoUrl(url) {
@@ -40,6 +45,43 @@ function triBadge(value, trueText = "да", falseText = "нет") {
   if (value === true || value === 1) return `<span class="badge ok">${trueText}</span>`;
   if (value === false || value === 0) return `<span class="badge danger">${falseText}</span>`;
   return `<span class="badge unknown">неизвестно</span>`;
+}
+
+function listingStatus(status) {
+  const value = status || {
+    color: "gray",
+    label: "Неизвестно",
+    description: "Недостаточно данных для определения статуса",
+  };
+  const color = ["red", "yellow", "green", "gray"].includes(value.color)
+    ? value.color
+    : "gray";
+  const label = value.label || "Неизвестно";
+  const description =
+    value.description || "Недостаточно данных для определения статуса";
+  return `<span class="listing-status ${color}" title="${escapeHtml(description)}" aria-label="${escapeHtml(description)}"><span class="dot"></span><span class="status-text">${escapeHtml(label)}</span></span>`;
+}
+
+function telegramStatusBadge(status) {
+  const classes = {
+    pending: "warn",
+    sending: "warn",
+    sent: "ok",
+    failed: "danger",
+  };
+  const cls = classes[status] || "unknown";
+  return `<span class="badge ${cls}">${escapeHtml(status || "unknown")}</span>`;
+}
+
+function historyObject(item) {
+  const payload = item.payload || {};
+  return payload.title || payload.search_name || payload.avito_id || "—";
+}
+
+function historyPreview(text, limit = 90) {
+  const compact = String(text || "").replace(/\s+/g, " ").trim();
+  if (!compact) return "—";
+  return compact.length > limit ? `${compact.slice(0, limit)}…` : compact;
 }
 
 function toast(message, isError = false) {
@@ -92,19 +134,19 @@ async function loadDashboard() {
   const e = data.events;
   $("#events-new").innerHTML = e.new_listings.length
     ? e.new_listings.map((x) => eventItem(
-        `<a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
+        `${listingStatus(x.status)} <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
         eventMeta([fmt(x.location), fmtDate(x.first_seen_at), avitoLink(x.url)])
       )).join("")
     : `<p class="muted">Нет данных</p>`;
   $("#events-prices").innerHTML = e.price_changes.length
     ? e.price_changes.map((x) => eventItem(
-        `${fmt(x.title)} — ${fmt(x.price)} ₽`,
+        `${listingStatus(x.status)} ${fmt(x.title)} — ${fmt(x.price)} ₽`,
         eventMeta([fmtDate(x.observed_at), avitoLink(x.url)])
       )).join("")
     : `<p class="muted">Нет данных</p>`;
   $("#events-reservations").innerHTML = e.reservation_changes.length
     ? e.reservation_changes.map((x) => eventItem(
-        `${fmt(x.title)}: ${fmt(x.old_value)} → ${fmt(x.new_value)}`,
+        `${listingStatus(x.status)} ${fmt(x.title)}: ${fmt(x.old_value)} → ${fmt(x.new_value)}`,
         `${fmtDate(x.observed_at)} · ${fmt(x.source_text)}`
       )).join("")
     : `<p class="muted">Нет данных</p>`;
@@ -265,13 +307,12 @@ async function loadListings(pageNumber = 1) {
       <td>${fmtDate(x.published_at)}</td>
       <td>${fmtDate(x.first_seen_at)}</td>
       <td>${fmtDate(x.last_seen_at)}</td>
-      <td>${triBadge(x.is_reserved, "зарезервировано", "нет")}</td>
-      <td>${triBadge(x.shipping_available)}</td>
+      <td>${listingStatus(x.status)}</td>
       <td>${triBadge(x.ready_to_ship)}</td>
       <td>${fmt(x.search_names)}</td>
       <td><a href="${escapeHtml(avitoUrl(x.url))}" target="_blank" rel="noopener">Avito</a></td>
     </tr>
-  `).join("") || `<tr><td colspan="11" class="muted">Нет объявлений</td></tr>`;
+  `).join("") || `<tr><td colspan="10" class="muted">Нет объявлений</td></tr>`;
   renderPagination("#listings-pagination", data, loadListings);
 }
 
@@ -299,6 +340,7 @@ async function loadListingDetail() {
       <div class="panel">
         <h2>${fmt(l.title)}</h2>
         <div class="detail-grid">
+          <div class="item"><div class="label">Статус</div>${listingStatus(l.status)}<div class="muted">${escapeHtml(l.status?.description || "")}</div></div>
           <div class="item"><div class="label">Цена</div>${fmt(l.price)}</div>
           <div class="item"><div class="label">Город</div>${fmt(l.location)}</div>
           <div class="item"><div class="label">Публикация</div>${fmtDate(l.published_at)} (${fmt(l.published_at_precision)})</div>
@@ -325,7 +367,7 @@ async function loadListingDetail() {
 
 function renderHistoryTable(rows, columns) {
   if (!rows || !rows.length) return `<p class="muted">Нет данных</p>`;
-  return `<div class="table-wrap"><table><thead><tr>${columns.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${columns.map((c) => `<td>${fmt(row[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr>${columns.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${columns.map((c) => `<td>${c.endsWith("_at") ? fmtDate(row[c]) : fmt(row[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
 async function loadScheduler() {
@@ -335,13 +377,13 @@ async function loadScheduler() {
     statCard("Работает", data.running ? "да" : "нет"),
     statCard("Состояние", data.state_status || "unknown"),
     statCard("Просрочено", data.overdue_count),
-    statCard("Последняя проверка", state.last_check_at || "—"),
+    statCard("Последняя проверка", fmtDate(state.last_check_at)),
     statCard("Текущий поиск", data.current_search ? data.current_search.name : "—"),
     statCard("Ближайший поиск", data.next_search ? data.next_search.name : "—"),
-    statCard("Следующий запуск", data.next_search ? data.next_search.next_run_at : "—"),
+    statCard("Следующий запуск", data.next_search ? fmtDate(data.next_search.next_run_at) : "—"),
   ].join("");
   $("#scheduler-queue").innerHTML = data.queue.length
-    ? data.queue.map((s) => eventItem(`${s.id} · ${fmt(s.name)}`, `next_run_at=${fmt(s.next_run_at)}`)).join("")
+    ? data.queue.map((s) => eventItem(`${s.id} · ${fmt(s.name)}`, `next_run_at=${fmtDate(s.next_run_at)}`)).join("")
     : `<p class="muted">Очередь пуста</p>`;
   $("#scheduler-errors").innerHTML = data.last_errors.length
     ? data.last_errors.map((e) => eventItem(`Запуск #${e.id}: ${fmt(e.status)}`, fmt(e.errors))).join("")
@@ -391,6 +433,8 @@ async function loadTelegram() {
   $("#telegram-notify-reserved").checked = Boolean(data.notify_reserved);
   $("#telegram-notify-errors").checked = Boolean(data.notify_errors);
   $("#telegram-notify-429").checked = Boolean(data.notify_429);
+  $("#telegram-exclude-reserved").checked = Boolean(data.exclude_reserved);
+  $("#telegram-exclude-delivery").checked = Boolean(data.exclude_delivery);
   await loadTelegramStatus();
   await loadTelegramHistory();
 }
@@ -402,6 +446,7 @@ async function loadTelegramStatus() {
     statCard("Ожидают", q.pending),
     statCard("Отправлено", q.sent),
     statCard("Ошибок", q.failed),
+    statCard("Подавлено фильтрами", q.suppressed ?? 0),
     statCard("Всего", q.total),
   ].join("");
   $("#telegram-last-error").textContent = q.last_error ? `Последняя ошибка: ${q.last_error}` : "";
@@ -411,20 +456,26 @@ async function loadTelegramHistory() {
   const data = await api("/api/telegram/history?page_size=50");
   $("#telegram-history-table").innerHTML = data.items.map((item) => {
     const text = item.payload?.text || "";
+    const objectName = historyObject(item);
+    const preview = historyPreview(text);
+    const sentMeta = item.telegram_message_id
+      ? `<div class="history-sent-meta">msg #${escapeHtml(item.telegram_message_id)}</div>`
+      : "";
     return `
       <tr>
         <td>${item.id}</td>
         <td>${fmtDate(item.created_at)}</td>
         <td>${fmt(item.event_type)}</td>
-        <td>${fmt(item.status)}</td>
+        <td class="cell-ellipsis" title="${escapeHtml(objectName)}">${fmt(objectName)}</td>
+        <td>${telegramStatusBadge(item.status)}</td>
         <td>${fmt(item.attempts)}</td>
-        <td>${fmtDate(item.sent_at)}</td>
-        <td>${fmt(item.last_error)}</td>
-        <td><details><summary>Показать</summary><pre class="log">${escapeHtml(text)}</pre></details></td>
+        <td>${fmtDate(item.sent_at)}${sentMeta}</td>
+        <td class="cell-ellipsis" title="${escapeHtml(item.last_error || "")}">${fmt(item.last_error)}</td>
+        <td class="history-text"><details><summary title="${escapeHtml(text)}">${escapeHtml(preview)}</summary><pre class="log">${escapeHtml(text)}</pre></details></td>
         <td>${item.status === "failed" ? `<button class="btn small secondary" data-retry="${item.id}">Повторить</button>` : ""}</td>
       </tr>
     `;
-  }).join("") || `<tr><td colspan="9" class="muted">История пуста</td></tr>`;
+  }).join("") || `<tr><td colspan="10" class="muted">История пуста</td></tr>`;
   $$("#telegram-history-table button[data-retry]").forEach((button) => {
     button.addEventListener("click", async () => {
       try {
@@ -453,6 +504,8 @@ async function saveTelegram(event) {
     notify_reserved: $("#telegram-notify-reserved").checked,
     notify_errors: $("#telegram-notify-errors").checked,
     notify_429: $("#telegram-notify-429").checked,
+    exclude_reserved: $("#telegram-exclude-reserved").checked,
+    exclude_delivery: $("#telegram-exclude-delivery").checked,
   };
   try {
     await api("/api/settings/telegram", { method: "PUT", body: JSON.stringify(payload) });
@@ -496,6 +549,45 @@ async function clearTelegram() {
   }
 }
 
+async function loadTimezone() {
+  const select = $("#timezone-select");
+  if (!select) return;
+  try {
+    const data = await api("/api/settings/timezone");
+    const groups = {};
+    for (const option of data.options) {
+      const group = option.group || "Другие";
+      (groups[group] ||= []).push(option);
+    }
+    select.innerHTML = Object.entries(groups).map(([group, options]) =>
+      `<optgroup label="${escapeHtml(group)}">${options.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("")}</optgroup>`
+    ).join("");
+    select.value = data.timezone;
+    $("#timezone-current").textContent = `Сейчас: ${data.timezone} (по умолчанию ${data.default})`;
+  } catch (error) {
+    $("#timezone-current").textContent = `Не удалось загрузить часовой пояс: ${error.message}`;
+  }
+}
+
+async function saveTimezone(event) {
+  event.preventDefault();
+  const select = $("#timezone-select");
+  if (!select) return;
+  try {
+    const data = await api("/api/settings/timezone", {
+      method: "PUT",
+      body: JSON.stringify({ timezone: select.value }),
+    });
+    $("#timezone-current").textContent = `Сейчас: ${data.timezone} (по умолчанию ${data.default})`;
+    toast("Часовой пояс сохранён");
+    // Re-render the settings page data with the new timezone.
+    await loadTelegram();
+    await loadMaintenance();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 async function loadMaintenance() {
   const status = $("#maintenance-status");
   if (!status) return;
@@ -504,7 +596,7 @@ async function loadMaintenance() {
     const counts = data.counts || {};
     const total = data.total_accumulated ?? 0;
     status.textContent = data.can_cleanup
-      ? `Накоплено записей: ${total}. Объявления: ${counts.listings ?? 0}, история цен: ${counts.price_history ?? 0}, история статусов: ${counts.listing_status_history ?? 0}, связи: ${counts.listing_searches ?? 0}, запуски: ${counts.scan_history ?? 0}, Telegram: ${(counts.telegram_outbox ?? 0) + (counts.telegram_delivery_history ?? 0)}.`
+      ? `Накоплено записей: ${total}. Объявления: ${counts.listings ?? 0}, история цен: ${counts.price_history ?? 0}, история статусов: ${counts.listing_status_history ?? 0}, связи: ${counts.listing_searches ?? 0}, запуски: ${counts.scan_history ?? 0}, Telegram: ${(counts.telegram_outbox ?? 0) + (counts.telegram_delivery_history ?? 0) + (counts.telegram_suppressed_events ?? 0)}.`
       : `Очистка недоступна: ${data.reason || "не удалось подтвердить отсутствие активного сбора"}.`;
     const button = $("#db-cleanup");
     if (button) button.disabled = !data.can_cleanup;
@@ -538,6 +630,7 @@ function renderCleanupResult(result) {
     scan_history: "История запусков",
     telegram_outbox: "Очередь Telegram",
     telegram_delivery_history: "История доставки Telegram",
+    telegram_suppressed_events: "Подавленные уведомления",
   };
   const rows = Object.entries(result.deleted || {}).map(([table, count]) => `
     <tr><td>${escapeHtml(labels[table] || table)}</td><td>${escapeHtml(count)}</td></tr>
@@ -603,6 +696,7 @@ function bindCommon() {
   $("#telegram-clear")?.addEventListener("click", clearTelegram);
   $("#telegram-check")?.addEventListener("click", checkTelegram);
   $("#telegram-test")?.addEventListener("click", testTelegram);
+  $("#timezone-form")?.addEventListener("submit", saveTimezone);
   $("#db-cleanup")?.addEventListener("click", openCleanupModal);
   $("#cleanup-cancel")?.addEventListener("click", closeCleanupModal);
   $("#cleanup-confirm")?.addEventListener("click", runCleanup);
@@ -622,7 +716,7 @@ async function init() {
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") await loadScheduler();
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { await loadTelegram(); await loadMaintenance(); }
+    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadMaintenance(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {
     toast(error.message, true);

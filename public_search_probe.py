@@ -1366,6 +1366,43 @@ def print_new_listing(item: dict[str, Any]) -> None:
     )
 
 
+def browser_launch_kwargs(
+    headless: bool, browser_path: str | None = None
+) -> dict[str, Any]:
+    """Build Playwright launch options for normal and diagnostic modes.
+
+    Normal monitoring runs headless.  ``--show-browser`` is the explicit
+    diagnostic opt-in and is the only way to make the window visible.
+    """
+    kwargs: dict[str, Any] = {"headless": bool(headless)}
+    if not headless:
+        kwargs["args"] = ["--start-maximized"]
+    if browser_path:
+        kwargs["executable_path"] = browser_path
+    return kwargs
+
+
+def copy_diagnostics(
+    page_result: dict[str, Any], diagnostics_dir: Path | None
+) -> None:
+    """Copy HTML/PNG artifacts of a failed or blocked page to a separate dir."""
+    if diagnostics_dir is None:
+        return
+    sources = [
+        page_result.get("html_path"),
+        page_result.get("png_path"),
+    ]
+    if not any(sources):
+        return
+    diagnostics_dir.mkdir(parents=True, exist_ok=True)
+    for source in sources:
+        if not source:
+            continue
+        path = Path(source)
+        if path.exists():
+            shutil.copyfile(path, diagnostics_dir / path.name)
+
+
 def main() -> int:
     configure_stdout()
 
@@ -1383,6 +1420,11 @@ def main() -> int:
         help="ID сохранённого поискового запроса из search_queries",
     )
     parser.add_argument("--results-dir", default="results", help="Каталог результатов")
+    parser.add_argument(
+        "--diagnostics-dir",
+        default="results/diagnostics",
+        help="Каталог диагностических HTML/PNG при ошибках и блокировках",
+    )
     parser.add_argument(
         "--db-path",
         default="avito_hunter.db",
@@ -1403,6 +1445,11 @@ def main() -> int:
         help=f"Сколько страниц собирать (в текущем режиме — только {MAX_PAGES})",
     )
     parser.add_argument("--browser-path", help="Путь к chrome.exe/chromium")
+    parser.add_argument(
+        "--show-browser",
+        action="store_true",
+        help="Диагностический режим: показать окно Chromium (по умолчанию headless)",
+    )
     parser.add_argument("--debug-dom", action="store_true", help="Печать инвентаря DOM")
     parser.add_argument(
         "--print-limit",
@@ -1423,7 +1470,9 @@ def main() -> int:
         )
 
     results_dir = Path(args.results_dir).resolve()
+    diagnostics_dir = Path(args.diagnostics_dir).resolve()
     browser_path = args.browser_path or find_browser()
+    headless = not args.show_browser
 
     db_path = Path(args.db_path).resolve()
     db_conn = None
@@ -1482,17 +1531,13 @@ def main() -> int:
     print(f"URL с сортировкой по дате: {start_url}")
     print(f"Параметр сортировки: {SORT_PARAM}={SORT_DATE_VALUE}")
     print(f"Браузер: {browser_path or 'встроенный Chromium Playwright'}")
+    print(f"Режим браузера: {'headless' if headless else 'видимый (диагностика)'}")
     print(f"Результаты: {results_dir}")
     print(f"Страниц: до {max_pages}")
 
     try:
         with sync_playwright() as pw:
-            launch_kwargs: dict[str, Any] = {
-                "headless": False,
-                "args": ["--start-maximized"],
-            }
-            if browser_path:
-                launch_kwargs["executable_path"] = browser_path
+            launch_kwargs = browser_launch_kwargs(headless, browser_path)
 
             browser = None
             context = None
@@ -1531,6 +1576,12 @@ def main() -> int:
                         wait_ms=args.wait_ms,
                         debug_dom=args.debug_dom,
                     )
+                    if (
+                        page_result.get("blocked")
+                        or page_result.get("fatal")
+                        or page_result.get("errors")
+                    ):
+                        copy_diagnostics(page_result, diagnostics_dir)
 
                     page_seen: set[str] = set()
                     duplicate_ids: list[str] = []

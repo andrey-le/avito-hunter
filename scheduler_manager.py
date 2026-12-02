@@ -44,6 +44,7 @@ class SchedulerManager:
         logger: logging.Logger | None = None,
         stop_file: str | Path | None = None,
         log_path: str | Path | None = None,
+        headless: bool = True,
     ):
         self.db_path = Path(db_path).resolve()
         self.lock_path = self.db_path.with_suffix(".lock")
@@ -53,6 +54,7 @@ class SchedulerManager:
         self.delay_seconds = max(0, int(delay_seconds))
         self.poll_seconds = max(1, int(poll_seconds))
         self.timeout_seconds = max(1, int(timeout_seconds))
+        self.headless = bool(headless)
 
         self._owns_logger = logger is None
         self.logger = logger or scheduler_module.configure_logging(
@@ -60,7 +62,8 @@ class SchedulerManager:
         )
 
         self._collector_runner = runner or CollectorRunner(
-            timeout_seconds=self.timeout_seconds
+            timeout_seconds=self.timeout_seconds,
+            headless=self.headless,
         )
         self._lock = SchedulerLock(self.lock_path)
         self._state_lock = threading.RLock()

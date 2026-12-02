@@ -18,8 +18,59 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_DB_PATH = Path("avito_hunter.db")
+DEFAULT_TIMEZONE = "Europe/Moscow"
+TIMEZONE_SETTING_KEY = "display_timezone"
+
+# A curated IANA list for the settings dropdown.  The API accepts any valid
+# IANA name, so this list only controls the convenience of the UI.
+TIMEZONE_OPTIONS: tuple[dict[str, str], ...] = (
+    {"value": "Europe/Kaliningrad", "label": "Калининград (UTC+2)", "group": "Россия"},
+    {"value": "Europe/Moscow", "label": "Москва (UTC+3)", "group": "Россия"},
+    {"value": "Europe/Simferopol", "label": "Симферополь (UTC+3)", "group": "Россия"},
+    {"value": "Europe/Volgograd", "label": "Волгоград (UTC+3)", "group": "Россия"},
+    {"value": "Europe/Kirov", "label": "Киров (UTC+3)", "group": "Россия"},
+    {"value": "Europe/Astrakhan", "label": "Астрахань (UTC+4)", "group": "Россия"},
+    {"value": "Europe/Saratov", "label": "Саратов (UTC+4)", "group": "Россия"},
+    {"value": "Europe/Ulyanovsk", "label": "Ульяновск (UTC+4)", "group": "Россия"},
+    {"value": "Europe/Samara", "label": "Самара (UTC+4)", "group": "Россия"},
+    {"value": "Asia/Yekaterinburg", "label": "Екатеринбург (UTC+5)", "group": "Россия"},
+    {"value": "Asia/Omsk", "label": "Омск (UTC+6)", "group": "Россия"},
+    {"value": "Asia/Novosibirsk", "label": "Новосибирск (UTC+7)", "group": "Россия"},
+    {"value": "Asia/Barnaul", "label": "Барнаул (UTC+7)", "group": "Россия"},
+    {"value": "Asia/Tomsk", "label": "Томск (UTC+7)", "group": "Россия"},
+    {"value": "Asia/Krasnoyarsk", "label": "Красноярск (UTC+7)", "group": "Россия"},
+    {"value": "Asia/Irkutsk", "label": "Иркутск (UTC+8)", "group": "Россия"},
+    {"value": "Asia/Chita", "label": "Чита (UTC+9)", "group": "Россия"},
+    {"value": "Asia/Yakutsk", "label": "Якутск (UTC+9)", "group": "Россия"},
+    {"value": "Asia/Vladivostok", "label": "Владивосток (UTC+10)", "group": "Россия"},
+    {"value": "Asia/Magadan", "label": "Магадан (UTC+11)", "group": "Россия"},
+    {"value": "Asia/Sakhalin", "label": "Сахалин (UTC+11)", "group": "Россия"},
+    {"value": "Asia/Kamchatka", "label": "Камчатка (UTC+12)", "group": "Россия"},
+    {"value": "Asia/Anadyr", "label": "Анадырь (UTC+12)", "group": "Россия"},
+    {"value": "Europe/Minsk", "label": "Минск", "group": "СНГ"},
+    {"value": "Europe/Kyiv", "label": "Киев", "group": "СНГ"},
+    {"value": "Asia/Almaty", "label": "Алматы", "group": "СНГ"},
+    {"value": "Asia/Tbilisi", "label": "Тбилиси", "group": "СНГ"},
+    {"value": "Asia/Yerevan", "label": "Ереван", "group": "СНГ"},
+    {"value": "Asia/Baku", "label": "Баку", "group": "СНГ"},
+    {"value": "Asia/Tashkent", "label": "Ташкент", "group": "СНГ"},
+    {"value": "Asia/Bishkek", "label": "Бишкек", "group": "СНГ"},
+    {"value": "Europe/Helsinki", "label": "Хельсинки", "group": "Европа"},
+    {"value": "Europe/Berlin", "label": "Берлин", "group": "Европа"},
+    {"value": "Europe/London", "label": "Лондон", "group": "Европа"},
+    {"value": "Europe/Paris", "label": "Париж", "group": "Европа"},
+    {"value": "Europe/Warsaw", "label": "Варшава", "group": "Европа"},
+    {"value": "Europe/Belgrade", "label": "Белград", "group": "Европа"},
+    {"value": "Asia/Dubai", "label": "Дубай", "group": "Мир"},
+    {"value": "Asia/Tokyo", "label": "Токио", "group": "Мир"},
+    {"value": "Asia/Shanghai", "label": "Шанхай", "group": "Мир"},
+    {"value": "America/New_York", "label": "Нью-Йорк", "group": "Мир"},
+    {"value": "America/Los_Angeles", "label": "Лос-Анджелес", "group": "Мир"},
+    {"value": "UTC", "label": "UTC", "group": "Мир"},
+)
 
 LISTING_COLUMNS: dict[str, str] = {
     "avito_id": "TEXT PRIMARY KEY",
@@ -249,6 +300,17 @@ def init_db(conn: sqlite3.Connection) -> None:
             """
         )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telegram_suppressed_events (
+                event_key TEXT PRIMARY KEY,
+                event_type TEXT NOT NULL,
+                avito_id TEXT,
+                reason TEXT,
+                created_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)"
         )
         conn.execute(
@@ -320,6 +382,174 @@ def bool_text(value: Any) -> str:
 
 def bool_equal(left: Any, right: Any) -> bool:
     return normalize_bool(left) is normalize_bool(right)
+
+
+def listing_status(is_reserved: Any, shipping_available: Any) -> dict[str, str]:
+    """Return the combined reservation/delivery status for the Web UI.
+
+    Priority:
+    * reservation=true -> red, regardless of delivery;
+    * reservation=false + delivery=true -> green;
+    * reservation=false + delivery=false -> yellow;
+    * everything else (including unknown values) -> gray.
+    """
+    reserved = normalize_bool(is_reserved)
+    delivery = normalize_bool(shipping_available)
+
+    if reserved is True:
+        color = "red"
+        label = "Зарезервировано"
+    elif reserved is False and delivery is True:
+        color = "green"
+        label = "Доставка есть"
+    elif reserved is False and delivery is False:
+        color = "yellow"
+        label = "Без доставки"
+    else:
+        color = "gray"
+        label = "Неизвестно"
+
+    if reserved is True:
+        base = "Зарезервировано"
+    elif reserved is False:
+        base = "Не зарезервировано"
+    else:
+        base = "Резервирование неизвестно"
+
+    if delivery is True:
+        delivery_text = "Avito Доставка доступна"
+    elif delivery is False:
+        delivery_text = "Avito Доставка недоступна"
+    else:
+        delivery_text = "Avito Доставка неизвестна"
+
+    return {
+        "color": color,
+        "label": label,
+        "description": f"{base}; {delivery_text}",
+    }
+
+
+ISO_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
+
+
+def is_valid_timezone(name: Any) -> bool:
+    """Return True when *name* is a valid IANA timezone key."""
+    if not isinstance(name, str) or not name.strip():
+        return False
+    try:
+        ZoneInfo(name.strip())
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    return True
+
+
+def get_display_timezone_name(conn: sqlite3.Connection) -> str:
+    """Return the saved IANA timezone or the default when it is invalid."""
+    value = get_app_setting(conn, TIMEZONE_SETTING_KEY)
+    if is_valid_timezone(value):
+        return str(value).strip()
+    return DEFAULT_TIMEZONE
+
+
+def get_display_timezone(conn: sqlite3.Connection) -> ZoneInfo:
+    return ZoneInfo(get_display_timezone_name(conn))
+
+
+def set_display_timezone(conn: sqlite3.Connection, name: str) -> str:
+    """Validate and persist the display timezone. Raises ValueError."""
+    value = (name or "").strip()
+    if not is_valid_timezone(value):
+        raise ValueError(f"Неизвестный часовой пояс IANA: {name!r}")
+    set_app_setting(conn, TIMEZONE_SETTING_KEY, value)
+    return value
+
+
+def get_timezone_options() -> list[dict[str, str]]:
+    """Return the curated dropdown options, including the current default."""
+    options = [
+        dict(item)
+        for item in TIMEZONE_OPTIONS
+        if is_valid_timezone(item["value"])
+    ]
+    known = {item["value"] for item in options}
+    if DEFAULT_TIMEZONE not in known:
+        options.insert(
+            0,
+            {
+                "value": DEFAULT_TIMEZONE,
+                "label": DEFAULT_TIMEZONE,
+                "group": "Россия",
+            },
+        )
+    return options
+
+
+def localize_datetime(value: Any, tz: ZoneInfo) -> Any:
+    """Convert one ISO-8601 timestamp to *tz* for display.
+
+    Non-timestamp values are returned unchanged.  Naive timestamps are treated
+    as UTC.  The result keeps an explicit offset so the API stays unambiguous.
+    """
+    if not isinstance(value, str) or not ISO_DATETIME_RE.match(value):
+        return value
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(tz).isoformat(timespec="seconds")
+
+
+def localize_payload(value: Any, tz: ZoneInfo) -> Any:
+    """Recursively localize ISO timestamps in an API payload."""
+    if isinstance(value, dict):
+        return {key: localize_payload(item, tz) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [localize_payload(item, tz) for item in value]
+    return localize_datetime(value, tz)
+
+
+def record_suppressed_event(
+    conn: sqlite3.Connection,
+    event_key: str,
+    event_type: str,
+    avito_id: str | None,
+    reason: str,
+    created_at: str,
+) -> bool:
+    """Remember that an event was finally suppressed by a Telegram filter.
+
+    The row is written in the same transaction as the listing import.  It is a
+    terminal marker: a later scan must not create the same event again.
+    """
+    cursor = conn.execute(
+        """
+        INSERT OR IGNORE INTO telegram_suppressed_events(
+            event_key, event_type, avito_id, reason, created_at
+        ) VALUES(?, ?, ?, ?, ?)
+        """,
+        (event_key, event_type, avito_id, reason, created_at),
+    )
+    return cursor.rowcount > 0
+
+
+def is_event_suppressed(conn: sqlite3.Connection, event_key: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM telegram_suppressed_events WHERE event_key = ?",
+        (event_key,),
+    ).fetchone()
+    return row is not None
+
+
+def get_suppressed_count(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) FROM telegram_suppressed_events"
+    ).fetchone()
+    return int(row[0]) if row else 0
 
 
 def normalize_price(announcement: dict[str, Any]) -> int | str | None:
@@ -862,6 +1092,7 @@ def import_announcements(
                         price,
                         None,
                         is_reserved,
+                        shipping_available,
                         search_id,
                         observed_at,
                     )
@@ -1003,6 +1234,7 @@ def import_announcements(
                     price,
                     old_reserved,
                     is_reserved,
+                    shipping_available,
                     search_id,
                     observed_at,
                 )
@@ -1282,6 +1514,12 @@ def get_telegram_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "notify_reserved": _setting_bool(conn, "telegram_notify_reserved"),
         "notify_errors": _setting_bool(conn, "telegram_notify_errors"),
         "notify_429": _setting_bool(conn, "telegram_notify_429"),
+        "exclude_reserved": _setting_bool(
+            conn, "telegram_exclude_reserved"
+        ),
+        "exclude_delivery": _setting_bool(
+            conn, "telegram_exclude_delivery"
+        ),
     }
 
 
@@ -1306,6 +1544,8 @@ def set_telegram_settings(
     notify_reserved: bool = False,
     notify_errors: bool = False,
     notify_429: bool = False,
+    exclude_reserved: bool = False,
+    exclude_delivery: bool = False,
 ) -> dict[str, Any]:
     now = utcnow()
     values = {
@@ -1317,6 +1557,8 @@ def set_telegram_settings(
         "telegram_notify_reserved": "1" if notify_reserved else "0",
         "telegram_notify_errors": "1" if notify_errors else "0",
         "telegram_notify_429": "1" if notify_429 else "0",
+        "telegram_exclude_reserved": "1" if exclude_reserved else "0",
+        "telegram_exclude_delivery": "1" if exclude_delivery else "0",
     }
     with conn:
         for key, value in values.items():
@@ -1409,23 +1651,39 @@ def get_recent_events(
     def rows(query: str) -> list[dict[str, Any]]:
         return [dict(row) for row in conn.execute(query, (limit,)).fetchall()]
 
+    def with_status(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for item in items:
+            item["status"] = listing_status(
+                item.get("is_reserved"), item.get("shipping_available")
+            )
+        return items
+
     return {
-        "new_listings": rows(
-            "SELECT avito_id, title, price, location, first_seen_at, url "
-            "FROM listings ORDER BY first_seen_at DESC LIMIT ?"
+        "new_listings": with_status(
+            rows(
+                "SELECT avito_id, title, price, location, first_seen_at, url, "
+                "is_reserved, shipping_available "
+                "FROM listings ORDER BY first_seen_at DESC LIMIT ?"
+            )
         ),
-        "price_changes": rows(
-            "SELECT ph.id, ph.avito_id, ph.price, ph.observed_at, l.title, l.url "
-            "FROM price_history ph JOIN listings l ON l.avito_id = ph.avito_id "
-            "ORDER BY ph.id DESC LIMIT ?"
+        "price_changes": with_status(
+            rows(
+                "SELECT ph.id, ph.avito_id, ph.price, ph.observed_at, "
+                "l.title, l.url, l.is_reserved, l.shipping_available "
+                "FROM price_history ph JOIN listings l ON l.avito_id = ph.avito_id "
+                "ORDER BY ph.id DESC LIMIT ?"
+            )
         ),
-        "reservation_changes": rows(
-            "SELECT h.id, h.avito_id, h.old_value, h.new_value, "
-            "h.observed_at, h.source_text, l.title "
-            "FROM listing_status_history h "
-            "JOIN listings l ON l.avito_id = h.avito_id "
-            "WHERE h.status_type = 'reservation' "
-            "ORDER BY h.id DESC LIMIT ?"
+        "reservation_changes": with_status(
+            rows(
+                "SELECT h.id, h.avito_id, h.old_value, h.new_value, "
+                "h.observed_at, h.source_text, l.title, "
+                "l.is_reserved, l.shipping_available "
+                "FROM listing_status_history h "
+                "JOIN listings l ON l.avito_id = h.avito_id "
+                "WHERE h.status_type = 'reservation' "
+                "ORDER BY h.id DESC LIMIT ?"
+            )
         ),
         "errors": rows(
             "SELECT id, started_at, finished_at, status, errors, search_id "
@@ -1525,8 +1783,13 @@ def list_listings(
         params + [page_size, offset],
     ).fetchall()
     pages = (total + page_size - 1) // page_size if total else 0
+    items = [dict(row) for row in rows]
+    for item in items:
+        item["status"] = listing_status(
+            item.get("is_reserved"), item.get("shipping_available")
+        )
     return {
-        "items": [dict(row) for row in rows],
+        "items": items,
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -1550,8 +1813,12 @@ def get_listing_detail(
     ).fetchone()
     if row is None:
         return None
+    listing = dict(row)
+    listing["status"] = listing_status(
+        listing.get("is_reserved"), listing.get("shipping_available")
+    )
     return {
-        "listing": dict(row),
+        "listing": listing,
         "price_history": [dict(item) for item in get_price_history(conn, avito_id)],
         "status_history": [
             dict(item) for item in get_status_history(conn, avito_id)

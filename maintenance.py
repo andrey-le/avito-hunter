@@ -38,12 +38,14 @@ ACCUMULATED_TABLES: tuple[str, ...] = (
     "scan_history",
     "telegram_outbox",
     "telegram_delivery_history",
+    "telegram_suppressed_events",
 )
 
 # Foreign keys require child tables to be cleared before ``listings``.
 DELETE_ORDER: tuple[str, ...] = (
     "telegram_delivery_history",
     "telegram_outbox",
+    "telegram_suppressed_events",
     "listing_searches",
     "price_history",
     "listing_status_history",

@@ -65,6 +65,11 @@ def main() -> int:
         action="store_true",
         help="Запустить только Web UI, без встроенного планировщика",
     )
+    parser.add_argument(
+        "--show-browser",
+        action="store_true",
+        help="Диагностический режим: показывать окно Chromium (по умолчанию headless)",
+    )
     args = parser.parse_args()
 
     db_path = Path(args.db).resolve()
@@ -86,6 +91,7 @@ def main() -> int:
             logger=logger,
             stop_file=stop_file,
             log_path=log_path,
+            headless=not args.show_browser,
         )
         lock_path = db_path.with_suffix(".lock")
         if scheduler_module.is_locked(lock_path):

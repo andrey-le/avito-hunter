@@ -155,6 +155,83 @@ form label { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12p
 .badge.warn { background: #fff4e5; color: var(--warn); }
 .badge.danger { background: #fdecea; color: var(--danger); }
 .badge.unknown { background: #f2f4f7; color: var(--muted); }
+.listing-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.listing-status .dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--muted);
+}
+.listing-status.red .dot { background: var(--danger); }
+.listing-status.yellow .dot { background: #d97706; }
+.listing-status.green .dot { background: var(--ok); }
+.listing-status.gray .dot { background: var(--muted); }
+.listing-status .status-text { color: var(--text); }
+.listing-status.gray .status-text { color: var(--muted); }
+#timezone-select { width: 100%; }
+.telegram-history-panel { overflow: hidden; }
+.telegram-history-scroll {
+  max-height: 380px;
+  overflow-y: auto;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.telegram-history-table {
+  width: 100%;
+  min-width: 1256px;
+  table-layout: fixed;
+}
+.telegram-history-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.telegram-history-table th,
+.telegram-history-table td {
+  padding: 7px 8px;
+  vertical-align: middle;
+}
+.telegram-history-table .col-id { width: 52px; }
+.telegram-history-table .col-created { width: 138px; }
+.telegram-history-table .col-type { width: 112px; }
+.telegram-history-table .col-object { width: 170px; }
+.telegram-history-table .col-status { width: 88px; }
+.telegram-history-table .col-attempts { width: 64px; }
+.telegram-history-table .col-sent { width: 140px; }
+.telegram-history-table .col-error { width: 160px; }
+.telegram-history-table .col-text { width: 240px; }
+.telegram-history-table .col-action { width: 92px; }
+.telegram-history-table td.cell-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.telegram-history-table .history-text summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.telegram-history-table .history-text pre.log {
+  max-height: 160px;
+  overflow: auto;
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+}
+.telegram-history-table .history-sent-meta {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 2px;
+}
 .event-list { display: flex; flex-direction: column; gap: 8px; }
 .event {
   border-bottom: 1px solid var(--border);
