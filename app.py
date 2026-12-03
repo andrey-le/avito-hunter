@@ -25,7 +25,20 @@ DEFAULT_LOG_PATH = ROOT / "scheduler.log"
 DEFAULT_STOP_FILE = ROOT / "scheduler.stop"
 
 
+def configure_stdout() -> None:
+    """Make console output UTF-8 safe on POSIX with a non-UTF-8 locale."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def main() -> int:
+    configure_stdout()
     parser = argparse.ArgumentParser(
         description="Avito Hunter: Web UI и встроенный планировщик"
     )

@@ -105,7 +105,6 @@ class SchedulerManager:
                 conn = avito_db.connect(self.db_path)
                 try:
                     avito_db.init_db(conn)
-                    avito_db.init_secrets(conn)
                     avito_db.set_scheduler_state(
                         conn, "started_at", scheduler_module.utcnow()
                     )

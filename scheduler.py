@@ -552,7 +552,6 @@ class Scheduler:
     def _connect(self):
         conn = avito_db.connect(self.db_path)
         avito_db.init_db(conn)
-        avito_db.init_secrets(conn)
         return conn
 
     def due_searches(self, conn: Any, now: str | None = None) -> list[Any]:
@@ -909,7 +908,20 @@ def print_status(db_path: Path) -> int:
         conn.close()
 
 
+def configure_stdout() -> None:
+    """Make console output UTF-8 safe on POSIX with a non-UTF-8 locale."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def main() -> int:
+    configure_stdout()
     parser = argparse.ArgumentParser(description="Планировщик Avito Hunter")
     parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Путь к SQLite")
     parser.add_argument("--once", action="store_true", help="Обработать очередь и выйти")
@@ -974,11 +986,20 @@ def main() -> int:
         headless=not args.show_browser,
     )
 
-    def handle_sigint(signum: int, frame: Any) -> None:
-        logger.info("Ctrl+C received; stopping after current collection")
+    def handle_stop_signal(signum: int, frame: Any) -> None:
+        # A second signal must not restart the shutdown or duplicate the log.
+        if scheduler.stop_event.is_set():
+            return
+        logger.info(
+            "signal %s received; stopping after current collection", signum
+        )
         scheduler.stop_event.set()
 
-    signal.signal(signal.SIGINT, handle_sigint)
+    signal.signal(signal.SIGINT, handle_stop_signal)
+    if os.name != "nt":
+        # POSIX services stop the process with SIGTERM (kill, systemctl stop,
+        # docker stop).  Windows keeps its existing Ctrl+C-only behaviour.
+        signal.signal(signal.SIGTERM, handle_stop_signal)
 
     try:
         state_conn = avito_db.connect(db_path)

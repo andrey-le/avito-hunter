@@ -253,10 +253,19 @@ def configure_stdout() -> None:
 
 
 def find_browser() -> str | None:
-    """Return an explicitly configured or locally installed Chromium path."""
+    """Return an explicitly configured browser path.
+
+    On Windows the historical autodiscovery is kept.  On POSIX the bundled
+    Playwright Chromium is the supported default: a system Chromium is used
+    only when the operator names it explicitly with ``--browser-path`` or
+    ``AVITO_BROWSER_PATH``.
+    """
     configured = os.environ.get("AVITO_BROWSER_PATH")
     if configured:
         return configured
+
+    if os.name != "nt":
+        return None
 
     candidates = [
         Path(os.environ.get("LOCALAPPDATA", "")) / "Chromium" / "Application" / "chrome.exe",
@@ -1366,17 +1375,49 @@ def print_new_listing(item: dict[str, Any]) -> None:
     )
 
 
+def parse_browser_args(value: str | None) -> list[str]:
+    """Split ``AVITO_BROWSER_ARGS`` into a list of Chromium arguments.
+
+    Arguments are comma-separated so that values containing spaces (for
+    example ``--user-agent=...``) stay intact.  Empty items are ignored.
+    """
+    if not value:
+        return []
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
 def browser_launch_kwargs(
-    headless: bool, browser_path: str | None = None
+    headless: bool,
+    browser_path: str | None = None,
+    extra_args: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build Playwright launch options for normal and diagnostic modes.
 
     Normal monitoring runs headless.  ``--show-browser`` is the explicit
     diagnostic opt-in and is the only way to make the window visible.
+
+    Extra Chromium arguments come from ``AVITO_BROWSER_ARGS`` (comma
+    separated) or from the ``extra_args`` parameter.  On Linux
+    ``--disable-dev-shm-usage`` is added by default because containers often
+    have a tiny ``/dev/shm``.  ``--no-sandbox`` is never added automatically.
     """
-    kwargs: dict[str, Any] = {"headless": bool(headless)}
+    if extra_args is None:
+        extra_args = parse_browser_args(os.environ.get("AVITO_BROWSER_ARGS"))
+    args: list[str] = list(extra_args)
+    if sys.platform.startswith("linux"):
+        args.append("--disable-dev-shm-usage")
     if not headless:
-        kwargs["args"] = ["--start-maximized"]
+        args.append("--start-maximized")
+    # Keep the first occurrence of every argument, preserve order.
+    seen: set[str] = set()
+    unique: list[str] = []
+    for arg in args:
+        if arg not in seen:
+            seen.add(arg)
+            unique.append(arg)
+    kwargs: dict[str, Any] = {"headless": bool(headless)}
+    if unique:
+        kwargs["args"] = unique
     if browser_path:
         kwargs["executable_path"] = browser_path
     return kwargs

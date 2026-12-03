@@ -290,58 +290,65 @@ def main() -> int:
 
     # Test Q — migration of a consistent snapshot of the production database.
     # Use the SQLite Backup API instead of copying a live WAL database file.
-    if MIGRATION_DB.exists():
-        MIGRATION_DB.unlink()
-    source = sqlite3.connect(str(PRODUCTION_DB), timeout=30)
-    destination = sqlite3.connect(str(MIGRATION_DB))
-    try:
-        source.backup(destination)
-        destination.execute("PRAGMA journal_mode = DELETE")
-        destination.commit()
-    finally:
-        destination.close()
-        source.close()
+    # The production database is excluded from Git, so on a clean checkout the
+    # check is skipped instead of creating an empty database and failing.
+    if not PRODUCTION_DB.exists():
+        check("Q: skipped (no production database)", True)
+    else:
+        if MIGRATION_DB.exists():
+            MIGRATION_DB.unlink()
+        source = sqlite3.connect(str(PRODUCTION_DB), timeout=30)
+        destination = sqlite3.connect(str(MIGRATION_DB))
+        try:
+            source.backup(destination)
+            destination.execute("PRAGMA journal_mode = DELETE")
+            destination.commit()
+        finally:
+            destination.close()
+            source.close()
 
-    migration_conn = avito_db.connect(MIGRATION_DB)
-    prod_counts = {
-        table: count(migration_conn, table)
-        for table in (
-            "listings",
-            "price_history",
-            "listing_status_history",
-            "scan_history",
-            "search_queries",
-            "listing_searches",
-        )
-    }
-    prod_report = avito_db.get_report(migration_conn)
-    avito_db.init_db(migration_conn)
-    avito_db.init_db(migration_conn)
-    for table, expected in prod_counts.items():
+        migration_conn = avito_db.connect(MIGRATION_DB)
+        prod_counts = {
+            table: count(migration_conn, table)
+            for table in (
+                "listings",
+                "price_history",
+                "listing_status_history",
+                "scan_history",
+                "search_queries",
+                "listing_searches",
+            )
+        }
+        prod_report = avito_db.get_report(migration_conn)
+        avito_db.init_db(migration_conn)
+        avito_db.init_db(migration_conn)
+        for table, expected in prod_counts.items():
+            check(
+                f"Q: {table} preserved",
+                count(migration_conn, table) == expected,
+                f"expected {expected}",
+            )
+        scan_columns = {
+            row[1]
+            for row in migration_conn.execute("PRAGMA table_info(scan_history)")
+        }
+        check("Q: scan_history.search_id added", "search_id" in scan_columns)
+        report = avito_db.get_report(migration_conn)
         check(
-            f"Q: {table} preserved",
-            count(migration_conn, table) == expected,
-            f"expected {expected}",
+            "Q: listings_without_search preserved",
+            report["listings_without_search"]
+            == prod_report["listings_without_search"],
         )
-    scan_columns = {
-        row[1] for row in migration_conn.execute("PRAGMA table_info(scan_history)")
-    }
-    check("Q: scan_history.search_id added", "search_id" in scan_columns)
-    report = avito_db.get_report(migration_conn)
-    check(
-        "Q: listings_without_search preserved",
-        report["listings_without_search"] == prod_report["listings_without_search"],
-    )
-    check(
-        "Q: search distribution preserved",
-        report["search_distribution"] == prod_report["search_distribution"],
-    )
-    old = avito_db.get_listing(migration_conn, "8554036500")
-    check(
-        "Q: old reservation preserved",
-        old["is_reserved"] == 1 and old["reserved_at"] is not None,
-    )
-    migration_conn.close()
+        check(
+            "Q: search distribution preserved",
+            report["search_distribution"] == prod_report["search_distribution"],
+        )
+        old = avito_db.get_listing(migration_conn, "8554036500")
+        check(
+            "Q: old reservation preserved",
+            old["is_reserved"] == 1 and old["reserved_at"] is not None,
+        )
+        migration_conn.close()
 
     conn.close()
     if DB_PATH.exists():

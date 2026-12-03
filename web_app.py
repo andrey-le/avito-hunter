@@ -30,6 +30,7 @@ import ai_provider
 import maintenance
 import scheduler as scheduler_module
 import scheduler_manager as scheduler_manager_module
+import secret_store
 import telegram_notifier
 
 ROOT = Path(__file__).resolve().parent
@@ -251,7 +252,6 @@ def create_app(
         conn = avito_db.connect(resolved_db)
         try:
             avito_db.init_db(conn)
-            avito_db.init_secrets(conn)
         finally:
             conn.close()
         app.state.db_initialized = True
@@ -298,10 +298,22 @@ def create_app(
             value, avito_db.get_display_timezone(conn)
         )
 
+    def secret_error(exc: Exception) -> HTTPException:
+        """Map an unreadable stored secret to a clear 409 response."""
+        return HTTPException(
+            status_code=409,
+            detail=(
+                "Сохранённый секрет имеет неподдерживаемый формат или "
+                "повреждён. Введите значение заново в настройках."
+            ),
+        )
+
     def ai_config(conn) -> ai_provider.AIConfig:
         settings = avito_db.get_ai_settings(conn)
         try:
             api_key = avito_db.get_ai_api_key(conn)
+        except secret_store.SecretStoreError as exc:
+            raise secret_error(exc) from exc
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
@@ -861,6 +873,8 @@ def create_app(
                 exclude_reserved=payload.exclude_reserved,
                 exclude_delivery=payload.exclude_delivery,
             )
+        except secret_store.SecretStoreError as exc:
+            raise secret_error(exc) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -907,6 +921,8 @@ def create_app(
                 api_key=payload.api_key,
                 clear_api_key=payload.clear_api_key,
             )
+        except secret_store.SecretStoreError as exc:
+            raise secret_error(exc) from exc
         except (RuntimeError, OSError) as exc:
             raise HTTPException(
                 status_code=500,
@@ -1179,7 +1195,10 @@ def create_app(
 
     @app.post("/api/telegram/check")
     def api_telegram_check(conn=Depends(get_conn)):
-        token = avito_db.get_telegram_token(conn)
+        try:
+            token = avito_db.get_telegram_token(conn)
+        except secret_store.SecretStoreError as exc:
+            raise secret_error(exc) from exc
         if not token:
             raise HTTPException(status_code=400, detail="Bot Token не настроен")
         return telegram_notifier.check_connection(token)
@@ -1187,7 +1206,10 @@ def create_app(
     @app.post("/api/telegram/test")
     def api_telegram_test(conn=Depends(get_conn)):
         settings = avito_db.get_telegram_settings(conn)
-        token = avito_db.get_telegram_token(conn)
+        try:
+            token = avito_db.get_telegram_token(conn)
+        except secret_store.SecretStoreError as exc:
+            raise secret_error(exc) from exc
         if not token:
             raise HTTPException(status_code=400, detail="Bot Token не настроен")
         if not settings["chat_id"]:

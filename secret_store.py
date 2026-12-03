@@ -8,9 +8,10 @@ database:
   salt, the KDF iteration count and the storage format version;
 * ``telegram_secrets`` / ``ai_secrets`` — AES-256-GCM envelopes.
 
-No master-key file, no DPAPI, no OS keychain, no Docker secret and no external
-service is used for storage.  DPAPI appears only in the one-shot migration of
-values written by older versions.
+No master-key file, no OS keychain, no Docker secret and no external service is
+used for storage.  The only supported on-disk format is the ``AHSE`` envelope
+described below; a value in any other format is reported as unsupported and is
+never treated as a configured secret.
 
 Threat model — read this before trusting the encryption
 -------------------------------------------------------
@@ -32,14 +33,11 @@ ciphertext cannot be moved from ``telegram:bot_token`` to ``ai:api_key``.
 
 from __future__ import annotations
 
-import ctypes
-import logging
 import os
 import secrets
 import sqlite3
 import threading
 from datetime import datetime, timezone
-from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -69,8 +67,6 @@ _SECRET_TARGETS: dict[str, tuple[str, str]] = {
     AI_API_KEY: ("ai_secrets", "api_key"),
 }
 
-logger = logging.getLogger("avito_secrets")
-
 
 # ----------------------------------------------------------------------
 # Errors
@@ -79,16 +75,12 @@ class SecretStoreError(RuntimeError):
     """Base class for secret storage failures."""
 
 
-class SecretMigrationRequired(SecretStoreError):
-    """The stored value uses the legacy Windows DPAPI format."""
-
-
 class SecretDecryptionError(SecretStoreError):
     """The value could not be authenticated or decrypted."""
 
 
 class SecretFormatError(SecretStoreError):
-    """The stored value is not a valid envelope."""
+    """The stored value is not a supported ``AHSE`` envelope."""
 
 
 # ----------------------------------------------------------------------
@@ -148,10 +140,9 @@ def _encrypt(key: bytes, name: str, plaintext: str) -> bytes:
 
 def _decrypt(key: bytes, name: str, blob: bytes) -> str:
     if not blob.startswith(ENVELOPE_MAGIC):
-        raise SecretMigrationRequired(
-            f"Секрет «{name}» сохранён в старом формате (Windows DPAPI). "
-            "Запустите приложение на Windows для автоматической миграции "
-            "или введите значение заново."
+        raise SecretFormatError(
+            f"Секрет «{name}» имеет неподдерживаемый формат. "
+            "Введите значение заново в настройках."
         )
     header = len(ENVELOPE_MAGIC) + 1
     if len(blob) < header + NONCE_SIZE + TAG_SIZE:
@@ -355,15 +346,18 @@ def list_secrets(conn: sqlite3.Connection) -> dict[str, bool]:
 
 
 def get_secret(conn: sqlite3.Connection, name: str) -> str | None:
-    """Return the decrypted secret or ``None`` when it is not configured."""
+    """Return the decrypted secret or ``None`` when it is not configured.
+
+    A stored value in an unsupported format raises :class:`SecretFormatError`;
+    it is never silently treated as a configured secret.
+    """
     blob = _read_secret_blob(conn, name)
     if blob is None:
         return None
     if not blob.startswith(ENVELOPE_MAGIC):
-        raise SecretMigrationRequired(
-            f"Секрет «{name}» сохранён в старом формате (Windows DPAPI). "
-            "Запустите приложение на Windows для автоматической миграции "
-            "или введите значение заново."
+        raise SecretFormatError(
+            f"Секрет «{name}» имеет неподдерживаемый формат. "
+            "Введите значение заново в настройках."
         )
     return _decrypt(_current_key(conn), name, blob)
 
@@ -395,163 +389,3 @@ def delete_secret(conn: sqlite3.Connection, name: str) -> bool:
     )
     return cursor.rowcount > 0
 
-
-# ----------------------------------------------------------------------
-# Legacy DPAPI migration
-# ----------------------------------------------------------------------
-def _dpapi_available() -> bool:
-    return os.name == "nt"
-
-
-class _DATA_BLOB(ctypes.Structure):
-    _fields_ = [
-        ("cbData", ctypes.c_ulong),
-        ("pbData", ctypes.POINTER(ctypes.c_char)),
-    ]
-
-
-def _make_blob(data: bytes) -> tuple[_DATA_BLOB, Any]:
-    buffer = ctypes.create_string_buffer(data)
-    return (
-        _DATA_BLOB(
-            len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))
-        ),
-        buffer,
-    )
-
-
-def _dpapi_decrypt(blob: bytes) -> str:
-    """Decrypt a legacy DPAPI blob (migration only, Windows only)."""
-    if not _dpapi_available():
-        raise SecretMigrationRequired(
-            "DPAPI недоступен на этой платформе; миграция возможна только "
-            "на Windows."
-        )
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
-    crypt32.CryptUnprotectData.argtypes = [
-        ctypes.POINTER(_DATA_BLOB),
-        ctypes.POINTER(ctypes.c_wchar_p),
-        ctypes.POINTER(_DATA_BLOB),
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_ulong,
-        ctypes.POINTER(_DATA_BLOB),
-    ]
-    crypt32.CryptUnprotectData.restype = ctypes.c_int
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-    in_blob, in_buffer = _make_blob(blob)
-    out_blob = _DATA_BLOB()
-    if not crypt32.CryptUnprotectData(
-        ctypes.byref(in_blob),
-        None,
-        None,
-        None,
-        None,
-        0x1,
-        ctypes.byref(out_blob),
-    ):
-        raise ctypes.WinError()
-    try:
-        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode(
-            "utf-8"
-        )
-    finally:
-        kernel32.LocalFree(out_blob.pbData)
-
-
-def _log_migration(result: dict[str, Any]) -> None:
-    if not (result["migrated"] or result["skipped"] or result["failed"]):
-        return
-    logger.info(
-        "secret migration: migrated=%s skipped=%s failed=%s",
-        result["migrated"],
-        result["skipped"],
-        result["failed"],
-    )
-    for error in result["errors"]:
-        logger.warning("secret migration: %s", error)
-
-
-def migrate_legacy_secrets(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Re-encrypt legacy DPAPI values with the SQLite-backed key.
-
-    The migration is repeatable and transactional:
-
-    * every legacy value is decrypted and re-encrypted in memory first;
-    * the new ciphertext is verified by decrypting it again;
-    * only then are the rows updated, inside a single transaction;
-    * the update is verified inside the same transaction, so any failure
-      rolls back and leaves the old values untouched.
-
-    A value that cannot be decrypted (for example a DPAPI blob from another
-    Windows account) is left as is and reported in ``errors``.
-    """
-    ensure_initialized(conn)
-    key = _current_key(conn)
-
-    legacy: list[tuple[str, bytes]] = []
-    for name in _SECRET_TARGETS:
-        blob = _read_secret_blob(conn, name)
-        if blob is not None and not blob.startswith(ENVELOPE_MAGIC):
-            legacy.append((name, blob))
-
-    result: dict[str, Any] = {
-        "migrated": 0,
-        "skipped": 0,
-        "failed": 0,
-        "errors": [],
-    }
-    if not legacy:
-        return result
-    if not _dpapi_available():
-        result["skipped"] = len(legacy)
-        result["errors"].append(
-            "DPAPI недоступен на этой платформе; значения не изменены"
-        )
-        _log_migration(result)
-        return result
-
-    plaintexts: dict[str, str] = {}
-    prepared: dict[str, bytes] = {}
-    for name, blob in legacy:
-        try:
-            plaintext = _dpapi_decrypt(blob)
-        except Exception as exc:  # noqa: BLE001 - reported, never raised
-            result["failed"] += 1
-            result["errors"].append(f"{name}: {type(exc).__name__}")
-            continue
-        new_blob = _encrypt(key, name, plaintext)
-        if _decrypt(key, name, new_blob) != plaintext:
-            result["failed"] += 1
-            result["errors"].append(f"{name}: verification failed")
-            continue
-        plaintexts[name] = plaintext
-        prepared[name] = new_blob
-
-    if not prepared:
-        _log_migration(result)
-        return result
-
-    now = _utcnow()
-    with conn:
-        for name, blob in prepared.items():
-            table, key_name = _SECRET_TARGETS[name]
-            conn.execute(
-                f"UPDATE {table} SET value = ?, updated_at = ? WHERE key = ?",
-                (blob, now, key_name),
-            )
-        # Verify inside the transaction: a mismatch rolls everything back.
-        for name, expected in plaintexts.items():
-            table, key_name = _SECRET_TARGETS[name]
-            row = conn.execute(
-                f"SELECT value FROM {table} WHERE key = ?", (key_name,)
-            ).fetchone()
-            if row is None or _decrypt(key, name, bytes(row["value"])) != expected:
-                raise SecretStoreError(
-                    f"migration verification failed for {name}; rolled back"
-                )
-    result["migrated"] = len(prepared)
-    _log_migration(result)
-    return result

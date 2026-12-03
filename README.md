@@ -19,31 +19,102 @@
 
 ## Требования
 
-- Python 3.13
-- Playwright для Python
-- Chromium (встроенный браузер Playwright или локально установленный Chromium/Chrome)
+- Python **3.11 или новее** (рекомендуется 3.11–3.13; проверено на 3.13).
+- Playwright для Python.
+- Chromium: встроенный браузер Playwright (рекомендуется) или явно указанный
+  системный Chromium/Chrome.
+
+Docker **не обязателен**: обычный запуск `python app.py` поддерживается на
+Windows, Linux и macOS.
 
 ## Установка
+
+### Windows
 
 ```powershell
 cd avito-public-search-probe
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m playwright install chromium
 ```
 
-Если Chromium уже установлен отдельно, можно не выполнять `playwright install chromium`, а передать путь к `chrome.exe` через `--browser-path` или переменную окружения `AVITO_BROWSER_PATH`.
+### Linux (Debian/Ubuntu, x64 и ARM64)
 
-Модуль автоматически ищет:
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip
+cd avito-public-search-probe
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m playwright install --with-deps chromium
+```
 
-- `%LOCALAPPDATA%\Chromium\Application\chrome.exe`
-- `%PROGRAMFILES%\Chromium\Application\chrome.exe`
-- `%PROGRAMFILES(X86)%\Chromium\Application\chrome.exe`
-- Chrome в стандартных каталогах `Program Files` / `LocalAppData`
-- `chromium`, `chromium-browser`, `chrome`, `google-chrome` в `PATH`
+`--with-deps` устанавливает системные библиотеки Chromium (`libnss3`,
+`libgbm1`, `libatk*`, `libcups2`, `libdrm2`, `libxkbcommon0`, `libasound2` и
+другие). На Debian 11/12/13 и Ubuntu 20.04/22.04/24.04, включая ARM64, это
+делается автоматически. На других дистрибутивах пакеты ставятся вручную; на
+Alpine (musl) Chromium от Playwright не запускается.
 
-Если ничего не найдено, Playwright использует свой установленный Chromium.
+### macOS (Intel и Apple Silicon)
+
+```bash
+cd avito-public-search-probe
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+Системные библиотеки Chromium на macOS не требуются. Если Gatekeeper
+блокирует скачанный браузер:
+
+```bash
+xattr -dr com.apple.quarantine ~/Library/Caches/ms-playwright
+```
+
+### Выбор браузера
+
+По умолчанию используется Chromium, установленный Playwright:
+
+- Windows: дополнительно выполняется исторический автопоиск
+  `%LOCALAPPDATA%\Chromium`, `%PROGRAMFILES%\Chromium`, Chrome и
+  `chromium`/`chrome` в `PATH`;
+- Linux и macOS: системный Chromium **не выбирается автоматически** — только
+  встроенный браузер Playwright.
+
+Явно указать браузер можно двумя способами:
+
+```bash
+python public_search_probe.py "<URL>" --browser-path "/usr/bin/chromium"
+```
+
+```bash
+export AVITO_BROWSER_PATH="/usr/bin/chromium"   # Linux/macOS
+set AVITO_BROWSER_PATH=C:\path\to\chrome.exe     # Windows (cmd)
+```
+
+### Дополнительные аргументы Chromium
+
+Переменная `AVITO_BROWSER_ARGS` передаёт дополнительные аргументы через
+запятую:
+
+```bash
+export AVITO_BROWSER_ARGS="--disable-gpu,--lang=ru-RU"
+```
+
+Особенности:
+
+- на Linux по умолчанию добавляется `--disable-dev-shm-usage` (контейнеры
+  часто имеют маленький `/dev/shm`);
+- `--no-sandbox` **не добавляется автоматически**; его можно передать только
+  явно, например `AVITO_BROWSER_ARGS="--no-sandbox"`;
+- пустая переменная игнорируется;
+- повторяющиеся аргументы удаляются.
 
 ## Запуск
 
@@ -52,6 +123,11 @@ python public_search_probe.py "https://www.avito.ru/ufa/tovary_dlya_kompyutera?c
 ```
 
 В PowerShell URL обязательно заключается в кавычки, потому что содержит `&`.
+На Linux/macOS — по той же причине:
+
+```bash
+python public_search_probe.py "https://www.avito.ru/ufa/tovary_dlya_kompyutera?cd=1&q=ax+router"
+```
 
 ### Аргументы
 
@@ -66,7 +142,7 @@ python public_search_probe.py "https://www.avito.ru/ufa/tovary_dlya_kompyutera?c
 | `--wait-ms` | `5000` | Дополнительное ожидание после загрузки, мс |
 | `--page-delay-ms` | `5000` | Пауза между страницами; в режиме одной страницы не используется |
 | `--max-pages` | `1` | Сколько страниц собирать; в текущем режиме максимум 1 |
-| `--browser-path` | автопоиск | Путь к `chrome.exe` / Chromium |
+| `--browser-path` | встроенный Chromium Playwright | Путь к `chrome.exe` / Chromium |
 | `--show-browser` | выключено | Диагностический режим: показать окно Chromium (`headless=False`) |
 | `--debug-dom` | выключено | Печать инвентаря DOM |
 | `--print-limit` | `10` | Сколько объявлений печатать в консоль |
@@ -81,6 +157,10 @@ python public_search_probe.py "https://www.avito.ru/ufa/tovary_dlya_kompyutera?c
 
 ```powershell
 python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Local\Chromium\Application\chrome.exe"
+```
+
+```bash
+python public_search_probe.py "<URL>" --browser-path "/usr/bin/chromium"
 ```
 
 Режим одной страницы включён по умолчанию; `--max-pages` больше 1 будет ограничен единицей.
@@ -194,7 +274,11 @@ python public_search_probe.py "<URL>"
 
 ### Единый запуск (Web UI + Scheduler)
 
-Основная команда:
+Основная команда одинакова на всех ОС:
+
+```bash
+python app.py
+```
 
 ```powershell
 python app.py
@@ -207,10 +291,15 @@ python app.py
 - Playwright-сборщик остаётся отдельным дочерним процессом;
 - один Scheduler обрабатывает и плановые, и ручные задания;
 - `SchedulerLock` удерживается всё время жизни приложения;
-- при Ctrl+C текущий сбор завершается в рамках `--timeout-seconds`
-  (по умолчанию 180 с), затем поток останавливается, `scheduler_state`
-  обновляется, stop-файл удаляется, lock освобождается;
+- при Ctrl+C (Windows) или SIGTERM/SIGINT (Linux/macOS) текущий сбор
+  завершается в рамках `--timeout-seconds` (по умолчанию 180 с), затем поток
+  останавливается, `scheduler_state` обновляется, stop-файл удаляется, lock
+  освобождается;
 - если lock уже занят другим экземпляром, `app.py` завершается с кодом 2.
+
+Docker не требуется: это обычный Python-процесс. Контейнер — необязательный
+способ запуска; отдельная Docker-конфигурация в этом репозитории не
+поставляется.
 
 Опции:
 
@@ -306,10 +395,14 @@ python scheduler.py --show-browser
 
 Блокировка второго экземпляра — файл `<db>.lock` (для production: `avito_hunter.lock`). На Windows используется `msvcrt.locking`, на POSIX — `fcntl.flock`. Блокировка снимается ОС при завершении/аварии процесса; при штатном выходе освобождается явно.
 
-Ctrl+C:
+Остановка:
 
+- Windows: Ctrl+C (`SIGINT`);
+- Linux/macOS: Ctrl+C (`SIGINT`) или `SIGTERM` (`kill <pid>`,
+  `systemctl stop`, `docker stop`);
 - новые поиски не запускаются;
-- текущий сбор дожидается завершения (до 30 секунд, затем процесс сборщика завершается);
+- текущий сбор дожидается завершения (до 30 секунд, затем процесс сборщика
+  завершается);
 - блокировка освобождается.
 
 В integrated-режиме `SchedulerManager.stop()` ждёт текущий сбор до
@@ -1050,7 +1143,7 @@ python tests\test_ai_auto.py
 python tests\test_secret_store.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 26/26 passed. UI AI score A–F: 65/65 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–T: 120/120 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 26/26 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1391,7 +1484,8 @@ Avito отдаёт дату как относительный текст в `[da
 ## Секреты
 
 Все секреты хранятся в одной SQLite-базе. Отдельных файлов мастер-ключей,
-DPAPI, системных хранилищ ключей, Docker Secrets и внешних сервисов нет.
+системных хранилищ ключей, Docker Secrets и внешних сервисов нет. Единственный
+поддерживаемый формат — конверт `AHSE`.
 
 ### Структура
 
@@ -1425,29 +1519,28 @@ DPAPI, системных хранилищ ключей, Docker Secrets и вн�
 обеспечивает контроль целостности, но **не защищает от кражи всей базы**.
 Не следует описывать этот механизм как защиту от компрометации сервера.
 
-### Миграция со старого формата
+### Неподдерживаемый формат
 
-Старые значения, зашифрованные Windows DPAPI, переносятся автоматически при
-первом запуске на Windows (`avito_db.init_secrets()`):
+Если в `telegram_secrets` или `ai_secrets` лежит значение без префикса `AHSE`
+(старый формат, повреждённая запись, чужая база), приложение не считает секрет
+настроенным:
 
-1. значение расшифровывается DPAPI;
-2. шифруется AES-256-GCM и проверяется обратной расшифровкой;
-3. только после этого строка обновляется — в одной транзакции;
-4. обновление проверяется внутри той же транзакции; при ошибке — откат.
+- `secret_store.get_secret()` бросает `SecretFormatError`;
+- `get_telegram_settings()` / `get_ai_settings()` возвращают
+  `token_status` / `api_key_status` = `unreadable` и
+  `token_configured` / `api_key_configured` = `false`;
+- Web API отвечает `409` с понятным сообщением, а не `500`;
+- в интерфейсе показывается «Сохранённый секрет повреждён или имеет
+  неподдерживаемый формат. Введите значение заново.»
 
-Миграция идемпотентна: повторный запуск ничего не меняет. Значение, которое
-не удалось расшифровать (например, DPAPI-блоб другой учётной записи Windows),
-остаётся нетронутым и не блокирует остальные. На Linux/в Docker старые
-DPAPI-значения расшифровать невозможно — их нужно один раз перенести на
-Windows либо ввести заново.
+Автоматической миграции старых форматов нет: значение нужно ввести заново.
 
 ### API модуля
 
 Все операции идут через `secret_store.py`:
 
 `ensure_initialized`, `has_settings`, `get_password`, `set_password`,
-`get_secret`, `set_secret`, `delete_secret`, `secret_exists`, `list_secrets`,
-`migrate_legacy_secrets`.
+`get_secret`, `set_secret`, `delete_secret`, `secret_exists`, `list_secrets`.
 
 `web_app.py`, `telegram_notifier.py`, `ai_provider.py` и остальные модули
 криптографию не дублируют.

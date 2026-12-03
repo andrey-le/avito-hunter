@@ -101,6 +101,13 @@ function aiBadge(item) {
   return `<span class="badge ${cls}" title="${escapeHtml(item.ai_verdict)}">${escapeHtml(score)} · ${escapeHtml(item.ai_verdict)}</span>`;
 }
 
+function secretStatusText(status, configured, okText, missingText) {
+  if (status === "unreadable") {
+    return "Сохранённый секрет повреждён или имеет неподдерживаемый формат. Введите значение заново.";
+  }
+  return configured ? okText : missingText;
+}
+
 function historyObject(item) {
   const payload = item.payload || {};
   return payload.title || payload.search_name || payload.avito_id || "—";
@@ -585,7 +592,12 @@ async function loadTelegram() {
   $("#telegram-chat-id").value = data.chat_id || "";
   $("#telegram-token").value = "";
   $("#telegram-token").placeholder = data.token_configured ? "Сохранён (••••••••)" : "Не настроено";
-  $("#telegram-status").textContent = data.token_configured ? "Токен сохранён (маскирован)" : "Не настроено";
+  $("#telegram-status").textContent = secretStatusText(
+    data.token_status,
+    data.token_configured,
+    "Токен сохранён (маскирован)",
+    "Не настроено"
+  );
   $("#telegram-enabled").checked = Boolean(data.enabled);
   $("#telegram-notify-new").checked = Boolean(data.notify_new);
   $("#telegram-notify-price-drop").checked = Boolean(data.notify_price_drop);
@@ -772,9 +784,12 @@ async function loadAI() {
   $("#ai-api-key").placeholder = data.api_key_configured
     ? "Сохранён (не отображается)"
     : "Не настроено";
-  $("#ai-status").textContent = data.api_key_configured
-    ? "API Key сохранён"
-    : "API Key не настроен";
+  $("#ai-status").textContent = secretStatusText(
+    data.api_key_status,
+    data.api_key_configured,
+    "API Key сохранён",
+    "API Key не настроен"
+  );
   $("#ai-connection").textContent = "";
   $("#ai-models-status").textContent = "";
 }
@@ -788,9 +803,12 @@ async function saveAISettings() {
   $("#ai-api-key").placeholder = data.api_key_configured
     ? "Сохранён (не отображается)"
     : "Не настроено";
-  $("#ai-status").textContent = data.api_key_configured
-    ? "API Key сохранён"
-    : "API Key не настроен";
+  $("#ai-status").textContent = secretStatusText(
+    data.api_key_status,
+    data.api_key_configured,
+    "API Key сохранён",
+    "API Key не настроен"
+  );
   return data;
 }
 
@@ -887,9 +905,12 @@ async function clearAIKey() {
     $("#ai-api-key").placeholder = data.api_key_configured
       ? "Сохранён (не отображается)"
       : "Не настроено";
-    $("#ai-status").textContent = data.api_key_configured
-      ? "API Key сохранён"
-      : "API Key не настроен";
+    $("#ai-status").textContent = secretStatusText(
+      data.api_key_status,
+      data.api_key_configured,
+      "API Key сохранён",
+      "API Key не настроен"
+    );
     toast("API Key удалён");
   } catch (error) {
     toast(error.message, true);

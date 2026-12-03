@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Tests A–T for the unified SQLite secret store (stage Secrets-1).
+"""Tests A–U for the unified SQLite secret store (stage CP-1).
 
-No real Avito, Telegram or AI requests are made.  The DPAPI helper below is
-used only to create legacy blobs for the migration tests.
+The store supports exactly one on-disk format: the ``AHSE`` AES-256-GCM
+envelope.  There is no DPAPI code, no migration and no Windows API usage.
+No real Avito, Telegram or AI requests are made.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -64,66 +64,11 @@ def blob_of(conn, table: str, key: str) -> bytes:
     return bytes(row["value"]) if row else b""
 
 
-def dpapi_encrypt(value: str) -> bytes:
-    """Create a legacy DPAPI blob (test helper, Windows only)."""
-    import ctypes
-
-    class DATA_BLOB(ctypes.Structure):
-        _fields_ = [
-            ("cbData", ctypes.c_ulong),
-            ("pbData", ctypes.POINTER(ctypes.c_char)),
-        ]
-
-    def make_blob(data: bytes):
-        buffer = ctypes.create_string_buffer(data)
-        return (
-            DATA_BLOB(
-                len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))
-            ),
-            buffer,
-        )
-
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
-    crypt32.CryptProtectData.argtypes = [
-        ctypes.POINTER(DATA_BLOB),
-        ctypes.c_wchar_p,
-        ctypes.POINTER(DATA_BLOB),
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_ulong,
-        ctypes.POINTER(DATA_BLOB),
-    ]
-    crypt32.CryptProtectData.restype = ctypes.c_int
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-    in_blob, in_buffer = make_blob(value.encode("utf-8"))
-    out_blob = DATA_BLOB()
-    if not crypt32.CryptProtectData(
-        ctypes.byref(in_blob),
-        None,
-        None,
-        None,
-        None,
-        0x1,
-        ctypes.byref(out_blob),
-    ):
-        raise ctypes.WinError()
-    try:
-        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
-    finally:
-        kernel32.LocalFree(out_blob.pbData)
-
-
-def insert_legacy(conn, table: str, key: str, value: str) -> bytes:
-    blob = dpapi_encrypt(value)
+def put_blob(conn, table: str, key: str, blob: bytes) -> None:
     with conn:
         conn.execute(
-            f"INSERT INTO {table}(key, value, updated_at) VALUES(?, ?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, blob, avito_db.utcnow()),
+            f"UPDATE {table} SET value = ? WHERE key = ?", (blob, key)
         )
-    return blob
 
 
 # ----------------------------------------------------------------------
@@ -178,11 +123,6 @@ def test_b_password() -> None:
         check("B: password not empty", bool(password), str(len(password)))
         check("B: password stable", secret_store.get_password(conn) == password)
         check("B: password long enough", len(password) >= 32, str(len(password)))
-        check(
-            "B: password not in settings row id",
-            password != "1",
-        )
-        # A second ensure_initialized must not rotate the password.
         secret_store.ensure_initialized(conn)
         check(
             "B: ensure_initialized idempotent",
@@ -289,173 +229,135 @@ def test_f_corruption() -> None:
             secret_store.set_secret(conn, secret_store.TELEGRAM_TOKEN, TOKEN)
         good = blob_of(conn, "telegram_secrets", "bot_token")
 
-        # Tampered ciphertext.
         tampered = bytearray(good)
         tampered[-1] ^= 0xFF
-        with conn:
-            conn.execute(
-                "UPDATE telegram_secrets SET value = ? WHERE key = 'bot_token'",
-                (bytes(tampered),),
-            )
+        put_blob(conn, "telegram_secrets", "bot_token", bytes(tampered))
         try:
             secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
             check("F: tampered rejected", False)
         except secret_store.SecretDecryptionError:
             check("F: tampered rejected", True)
 
-        # Truncated envelope.
-        with conn:
-            conn.execute(
-                "UPDATE telegram_secrets SET value = ? WHERE key = 'bot_token'",
-                (good[:10],),
-            )
+        put_blob(conn, "telegram_secrets", "bot_token", good[:10])
         try:
             secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
             check("F: truncated rejected", False)
         except secret_store.SecretFormatError:
             check("F: truncated rejected", True)
 
-        # Unknown envelope version.
         unknown = bytearray(good)
         unknown[4] = 99
-        with conn:
-            conn.execute(
-                "UPDATE telegram_secrets SET value = ? WHERE key = 'bot_token'",
-                (bytes(unknown),),
-            )
+        put_blob(conn, "telegram_secrets", "bot_token", bytes(unknown))
         try:
             secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
             check("F: unknown version rejected", False)
         except secret_store.SecretFormatError:
             check("F: unknown version rejected", True)
 
-        # Foreign format is treated as a legacy value.
-        with conn:
-            conn.execute(
-                "UPDATE telegram_secrets SET value = ? WHERE key = 'bot_token'",
-                (b"\x01\x02\x03\x04legacy",),
-            )
+        put_blob(
+            conn, "telegram_secrets", "bot_token", b"\x01\x02\x03\x04legacy"
+        )
         try:
             secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
             check("F: foreign format rejected", False)
-        except secret_store.SecretMigrationRequired:
+        except secret_store.SecretFormatError:
             check("F: foreign format rejected", True)
     finally:
         conn.close()
 
 
 # ----------------------------------------------------------------------
-# G — DPAPI migration
+# G — unsupported format is never reported as configured
 # ----------------------------------------------------------------------
-def test_g_migration() -> None:
-    if os.name != "nt":
-        check("G: skipped on non-Windows", True)
-        return
+def test_g_unsupported_format() -> None:
     conn = setup_db()
     try:
-        avito_db.init_db(conn)
-        legacy_token = insert_legacy(
-            conn, "telegram_secrets", "bot_token", TOKEN
-        )
-        legacy_key = insert_legacy(conn, "ai_secrets", "api_key", API_KEY)
-        check("G: legacy blob is not envelope", not legacy_token.startswith(b"AHSE"))
-
-        result = avito_db.init_secrets(conn)
-        check("G: migrated two", result["migrated"] == 2, str(result))
-        check("G: no failures", result["failed"] == 0, str(result))
-        check(
-            "G: token preserved",
-            avito_db.get_telegram_token(conn) == TOKEN,
-        )
-        check("G: key preserved", avito_db.get_ai_api_key(conn) == API_KEY)
-        check(
-            "G: token re-encrypted",
-            blob_of(conn, "telegram_secrets", "bot_token").startswith(b"AHSE"),
-        )
-        check(
-            "G: key re-encrypted",
-            blob_of(conn, "ai_secrets", "api_key").startswith(b"AHSE"),
-        )
-
-        again = avito_db.init_secrets(conn)
-        check("G: repeat is a no-op", again["migrated"] == 0, str(again))
-        check(
-            "G: token still preserved",
-            avito_db.get_telegram_token(conn) == TOKEN,
-        )
-    finally:
-        conn.close()
-
-
-# ----------------------------------------------------------------------
-# H — migration failure isolation
-# ----------------------------------------------------------------------
-def test_h_migration_failure() -> None:
-    if os.name != "nt":
-        check("H: skipped on non-Windows", True)
-        return
-    conn = setup_db()
-    try:
-        avito_db.init_db(conn)
-        insert_legacy(conn, "telegram_secrets", "bot_token", TOKEN)
-        broken = b"\x01\x00\x00\x00not-a-real-dpapi-blob"
-        with conn:
-            conn.execute(
-                "INSERT INTO ai_secrets(key, value, updated_at) "
-                "VALUES('api_key', ?, ?)",
-                (broken, avito_db.utcnow()),
-            )
-
-        result = avito_db.init_secrets(conn)
-        check("H: one migrated", result["migrated"] == 1, str(result))
-        check("H: one failed", result["failed"] == 1, str(result))
-        check("H: error reported", bool(result["errors"]), str(result))
-        check("H: good value migrated", avito_db.get_telegram_token(conn) == TOKEN)
-        check(
-            "H: broken value untouched",
-            blob_of(conn, "ai_secrets", "api_key") == broken,
-        )
-        try:
-            avito_db.get_ai_api_key(conn)
-            check("H: broken value raises", False)
-        except secret_store.SecretMigrationRequired:
-            check("H: broken value raises", True)
-    finally:
-        conn.close()
-
-
-# ----------------------------------------------------------------------
-# I — non-Windows behaviour
-# ----------------------------------------------------------------------
-def test_i_non_windows() -> None:
-    conn = setup_db()
-    original = secret_store._dpapi_available
-    try:
-        avito_db.init_db(conn)
+        secret_store.ensure_initialized(conn)
         with conn:
             conn.execute(
                 "INSERT INTO telegram_secrets(key, value, updated_at) "
                 "VALUES('bot_token', ?, ?)",
                 (b"\x01\x00\x00\x00legacy-blob", avito_db.utcnow()),
             )
-        secret_store._dpapi_available = lambda: False
-        result = avito_db.init_secrets(conn)
-        check("I: skipped", result["skipped"] == 1, str(result))
-        check("I: migrated none", result["migrated"] == 0, str(result))
-        check("I: error reported", bool(result["errors"]), str(result))
-        check(
-            "I: value untouched",
-            blob_of(conn, "telegram_secrets", "bot_token")
-            == b"\x01\x00\x00\x00legacy-blob",
-        )
         try:
-            avito_db.get_telegram_token(conn)
-            check("I: read raises", False)
-        except secret_store.SecretMigrationRequired:
-            check("I: read raises", True)
+            secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
+            check("G: read raises", False)
+        except secret_store.SecretFormatError:
+            check("G: read raises", True)
+        settings = avito_db.get_telegram_settings(conn)
+        check(
+            "G: not configured",
+            settings["token_configured"] is False,
+            str(settings),
+        )
+        check(
+            "G: status unreadable",
+            settings["token_status"] == "unreadable",
+            str(settings),
+        )
+        check(
+            "G: masked as not configured",
+            settings["token_masked"] == "Не настроено",
+            str(settings),
+        )
     finally:
-        secret_store._dpapi_available = original
         conn.close()
+
+
+# ----------------------------------------------------------------------
+# H — wrong password
+# ----------------------------------------------------------------------
+def test_h_wrong_password() -> None:
+    conn = setup_db()
+    try:
+        secret_store.ensure_initialized(conn)
+        with conn:
+            secret_store.set_secret(conn, secret_store.TELEGRAM_TOKEN, TOKEN)
+        with conn:
+            conn.execute(
+                "UPDATE secret_settings SET app_password = ? WHERE id = 1",
+                ("wrong-application-password",),
+            )
+        secret_store.clear_key_cache()
+        try:
+            secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
+            check("H: wrong password rejected", False)
+        except secret_store.SecretDecryptionError:
+            check("H: wrong password rejected", True)
+        settings = avito_db.get_telegram_settings(conn)
+        check(
+            "H: status unreadable",
+            settings["token_status"] == "unreadable",
+            str(settings),
+        )
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+# I — no DPAPI or Windows API left
+# ----------------------------------------------------------------------
+def test_i_no_dpapi() -> None:
+    source = (ROOT / "secret_store.py").read_text(encoding="utf-8")
+    for marker in (
+        "ctypes",
+        "windll",
+        "CryptProtect",
+        "CryptUnprotect",
+        "dpapi",
+        "DPAPI",
+        "migrate_legacy",
+        "SecretMigrationRequired",
+    ):
+        check(f"I: secret_store has no {marker}", marker not in source)
+    db_source = (ROOT / "avito_db.py").read_text(encoding="utf-8")
+    check("I: avito_db has no init_secrets", "init_secrets" not in db_source)
+    check(
+        "I: avito_db has no migrate_legacy",
+        "migrate_legacy" not in db_source,
+    )
+    check("I: avito_db has no DPAPI", "DPAPI" not in db_source)
+    check("I: avito_db has no ctypes", "ctypes" not in db_source)
 
 
 # ----------------------------------------------------------------------
@@ -517,7 +419,8 @@ def test_j_other_data() -> None:
             },
         )
         avito_db.set_app_setting(conn, "display_timezone", "Asia/Yekaterinburg")
-        insert_legacy(conn, "telegram_secrets", "bot_token", TOKEN)
+        with conn:
+            secret_store.set_secret(conn, secret_store.TELEGRAM_TOKEN, TOKEN)
 
         before = {
             table: count(conn, table)
@@ -531,11 +434,8 @@ def test_j_other_data() -> None:
                 "app_settings",
             )
         }
-        avito_db.init_secrets(conn)
-        after = {
-            table: count(conn, table)
-            for table in before
-        }
+        avito_db.init_db(conn)
+        after = {table: count(conn, table) for table in before}
         check("J: counts unchanged", before == after, f"{before} != {after}")
         check(
             "J: timezone preserved",
@@ -590,7 +490,6 @@ def test_k_password_change() -> None:
         new_blob = blob_of(conn, "telegram_secrets", "bot_token")
         check("K: ciphertext changed", new_blob != old_blob)
 
-        # The old password (with the old salt) must no longer open the value.
         old_key = secret_store._derive_key(
             old_password, old_salt, old_iterations
         )
@@ -673,6 +572,11 @@ def test_n_no_leak() -> None:
             )
             check("N: telegram save 200", response.status_code == 200, response.text)
             check("N: token not in response", TOKEN not in response.text)
+            check(
+                "N: token status ok",
+                response.json()["token_status"] == "ok",
+                response.text,
+            )
 
             response = client.put(
                 "/api/settings/ai",
@@ -685,6 +589,11 @@ def test_n_no_leak() -> None:
             )
             check("N: ai save 200", response.status_code == 200, response.text)
             check("N: key not in response", API_KEY not in response.text)
+            check(
+                "N: key status ok",
+                response.json()["api_key_status"] == "ok",
+                response.text,
+            )
 
             for path in (
                 "/api/settings/telegram",
@@ -719,7 +628,9 @@ def test_o_avito_db() -> None:
             enabled=True,
             notify_new=True,
         )
-        check("O: token configured", avito_db.get_telegram_settings(conn)["token_configured"])
+        settings = avito_db.get_telegram_settings(conn)
+        check("O: token configured", settings["token_configured"])
+        check("O: token status ok", settings["token_status"] == "ok")
         check("O: token roundtrip", avito_db.get_telegram_token(conn) == TOKEN)
 
         avito_db.set_ai_settings(
@@ -729,10 +640,11 @@ def test_o_avito_db() -> None:
             model="m",
             api_key=API_KEY,
         )
-        check("O: key configured", avito_db.get_ai_settings(conn)["api_key_configured"])
+        ai_settings = avito_db.get_ai_settings(conn)
+        check("O: key configured", ai_settings["api_key_configured"])
+        check("O: key status ok", ai_settings["api_key_status"] == "ok")
         check("O: key roundtrip", avito_db.get_ai_api_key(conn) == API_KEY)
 
-        # Saving without a token keeps the existing one.
         avito_db.set_telegram_settings(
             conn, bot_name="@bot", chat_id="42", enabled=True
         )
@@ -740,8 +652,16 @@ def test_o_avito_db() -> None:
 
         avito_db.clear_telegram_settings(conn)
         check("O: token cleared", avito_db.get_telegram_token(conn) is None)
+        check(
+            "O: token status missing",
+            avito_db.get_telegram_settings(conn)["token_status"] == "missing",
+        )
         avito_db.clear_ai_api_key(conn)
         check("O: key cleared", avito_db.get_ai_api_key(conn) is None)
+        check(
+            "O: key status missing",
+            avito_db.get_ai_settings(conn)["api_key_status"] == "missing",
+        )
     finally:
         conn.close()
 
@@ -750,13 +670,9 @@ def test_o_avito_db() -> None:
 # P — old database without secret_settings
 # ----------------------------------------------------------------------
 def test_p_old_database() -> None:
-    if os.name != "nt":
-        check("P: skipped on non-Windows", True)
-        return
     conn = setup_db()
     try:
         avito_db.init_db(conn)
-        insert_legacy(conn, "telegram_secrets", "bot_token", TOKEN)
         with conn:
             conn.execute("DROP TABLE secret_settings")
         check(
@@ -776,9 +692,10 @@ def test_p_old_database() -> None:
             ).fetchone()[0]
             == 1,
         )
-        result = avito_db.init_secrets(conn)
-        check("P: migrated", result["migrated"] == 1, str(result))
-        check("P: token preserved", avito_db.get_telegram_token(conn) == TOKEN)
+        check("P: no row yet", count(conn, "secret_settings") == 0)
+        secret_store.ensure_initialized(conn)
+        check("P: row created", count(conn, "secret_settings") == 1)
+        check("P: no secrets", avito_db.get_telegram_token(conn) is None)
     finally:
         conn.close()
 
@@ -789,8 +706,7 @@ def test_p_old_database() -> None:
 def test_q_fresh() -> None:
     conn = setup_db()
     try:
-        result = avito_db.init_secrets(conn)
-        check("Q: nothing to migrate", result["migrated"] == 0, str(result))
+        secret_store.ensure_initialized(conn)
         check("Q: settings created", secret_store.has_settings(conn))
         check("Q: no secrets", avito_db.get_telegram_token(conn) is None)
         check("Q: no ai key", avito_db.get_ai_api_key(conn) is None)
@@ -801,6 +717,14 @@ def test_q_fresh() -> None:
                 secret_store.TELEGRAM_TOKEN: False,
                 secret_store.AI_API_KEY: False,
             },
+        )
+        check(
+            "Q: telegram status missing",
+            avito_db.get_telegram_settings(conn)["token_status"] == "missing",
+        )
+        check(
+            "Q: ai status missing",
+            avito_db.get_ai_settings(conn)["api_key_status"] == "missing",
         )
     finally:
         conn.close()
@@ -871,6 +795,65 @@ def test_t_no_plaintext() -> None:
     check("T: envelope present", b"AHSE" in raw)
 
 
+# ----------------------------------------------------------------------
+# U — Web API returns 409 for an unreadable secret
+# ----------------------------------------------------------------------
+def test_u_api_409() -> None:
+    conn = setup_db()
+    try:
+        secret_store.ensure_initialized(conn)
+        with conn:
+            conn.execute(
+                "INSERT INTO telegram_secrets(key, value, updated_at) "
+                "VALUES('bot_token', ?, ?)",
+                (b"\x01\x00\x00\x00legacy-blob", avito_db.utcnow()),
+            )
+            conn.execute(
+                "INSERT INTO ai_secrets(key, value, updated_at) "
+                "VALUES('api_key', ?, ?)",
+                (b"\x01\x00\x00\x00legacy-blob", avito_db.utcnow()),
+            )
+        app = web_app.create_app(DB_PATH)
+        with TestClient(app) as client:
+            response = client.post("/api/telegram/check")
+            check(
+                "U: telegram check 409",
+                response.status_code == 409,
+                response.text,
+            )
+            check(
+                "U: telegram no blob",
+                "legacy-blob" not in response.text,
+            )
+            response = client.post("/api/telegram/test")
+            check(
+                "U: telegram test 409",
+                response.status_code == 409,
+                response.text,
+            )
+            response = client.post("/api/settings/ai/check")
+            check(
+                "U: ai check 409",
+                response.status_code == 409,
+                response.text,
+            )
+            check("U: ai no blob", "legacy-blob" not in response.text)
+            response = client.get("/api/settings/telegram")
+            check(
+                "U: telegram status unreadable",
+                response.json()["token_status"] == "unreadable",
+                response.text,
+            )
+            response = client.get("/api/settings/ai")
+            check(
+                "U: ai status unreadable",
+                response.json()["api_key_status"] == "unreadable",
+                response.text,
+            )
+    finally:
+        conn.close()
+
+
 def main() -> int:
     logging.getLogger("avito_ai").handlers.clear()
     logging.getLogger("avito_ai").addHandler(logging.NullHandler())
@@ -883,9 +866,9 @@ def main() -> int:
         test_d_ai_key()
         test_e_delete()
         test_f_corruption()
-        test_g_migration()
-        test_h_migration_failure()
-        test_i_non_windows()
+        test_g_unsupported_format()
+        test_h_wrong_password()
+        test_i_no_dpapi()
         test_j_other_data()
         test_k_password_change()
         test_l_nonce()
@@ -897,6 +880,7 @@ def main() -> int:
         test_r_maintenance()
         test_s_unknown_name()
         test_t_no_plaintext()
+        test_u_api_409()
     finally:
         remove_db(DB_PATH)
 

@@ -7,6 +7,7 @@ No real browser, Avito request, or Telegram message is used.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -69,22 +70,96 @@ class FakePopen:
 
 def main() -> int:
     # A — Playwright launch options.
-    default = public_search_probe.browser_launch_kwargs(True)
+    default = public_search_probe.browser_launch_kwargs(True, extra_args=[])
     check("A: default headless", default["headless"] is True, str(default))
-    check("A: headless has no window args", "args" not in default, str(default))
-    visible = public_search_probe.browser_launch_kwargs(False)
+    check(
+        "A: headless has no window args",
+        "--start-maximized" not in default.get("args", []),
+        str(default),
+    )
+    visible = public_search_probe.browser_launch_kwargs(False, extra_args=[])
     check("A: diagnostic visible", visible["headless"] is False, str(visible))
     check(
         "A: visible maximizes window",
-        visible.get("args") == ["--start-maximized"],
+        "--start-maximized" in visible.get("args", []),
         str(visible),
     )
-    with_path = public_search_probe.browser_launch_kwargs(True, "C:/chrome.exe")
+    with_path = public_search_probe.browser_launch_kwargs(
+        True, "C:/chrome.exe", extra_args=[]
+    )
     check(
         "A: browser path forwarded",
         with_path.get("executable_path") == "C:/chrome.exe",
         str(with_path),
     )
+
+    # A2 — AVITO_BROWSER_ARGS parsing and Chromium defaults.
+    check("A2: empty args", public_search_probe.parse_browser_args("") == [])
+    check("A2: none args", public_search_probe.parse_browser_args(None) == [])
+    check(
+        "A2: comma separated",
+        public_search_probe.parse_browser_args("--a,--b") == ["--a", "--b"],
+    )
+    check(
+        "A2: spaces preserved",
+        public_search_probe.parse_browser_args("--user-agent=Mozilla 5.0")
+        == ["--user-agent=Mozilla 5.0"],
+    )
+    check(
+        "A2: empty items ignored",
+        public_search_probe.parse_browser_args("--a,,--b,") == ["--a", "--b"],
+    )
+    explicit = public_search_probe.browser_launch_kwargs(
+        True, extra_args=["--no-sandbox"]
+    )
+    check(
+        "A2: explicit no-sandbox kept",
+        "--no-sandbox" in explicit.get("args", []),
+        str(explicit),
+    )
+    automatic = public_search_probe.browser_launch_kwargs(True, extra_args=[])
+    check(
+        "A2: no automatic no-sandbox",
+        "--no-sandbox" not in automatic.get("args", []),
+        str(automatic),
+    )
+    deduped = public_search_probe.browser_launch_kwargs(
+        True, extra_args=["--disable-dev-shm-usage", "--disable-dev-shm-usage"]
+    )
+    check(
+        "A2: no duplicate args",
+        deduped.get("args", []).count("--disable-dev-shm-usage") == 1,
+        str(deduped),
+    )
+    if sys.platform.startswith("linux"):
+        check(
+            "A2: linux dev-shm default",
+            "--disable-dev-shm-usage" in automatic.get("args", []),
+            str(automatic),
+        )
+    else:
+        check(
+            "A2: non-linux has no dev-shm default",
+            "--disable-dev-shm-usage" not in automatic.get("args", []),
+            str(automatic),
+        )
+
+    # A3 — browser selection.
+    with patch.dict(
+        os.environ, {"AVITO_BROWSER_PATH": "/explicit/chrome"}, clear=False
+    ):
+        check(
+            "A3: explicit path wins",
+            public_search_probe.find_browser() == "/explicit/chrome",
+        )
+    with patch.dict(os.environ, {"AVITO_BROWSER_PATH": ""}, clear=False):
+        if os.name == "nt":
+            check("A3: windows autodiscovery runs", True)
+        else:
+            check(
+                "A3: posix uses bundled chromium",
+                public_search_probe.find_browser() is None,
+            )
 
     # B — collector command.
     headless_command = scheduler.collector_command(7, Path("db.sqlite"), headless=True)

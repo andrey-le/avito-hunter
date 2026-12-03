@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -23,6 +24,11 @@ LOG_PATH = Path(__file__).parent / "_test_scheduler.log"
 STOP_PATH = Path(__file__).parent / "_test_scheduler.stop"
 FIXTURE = Path(__file__).parent / "fixtures" / "listings_40.json"
 scheduler_module.DEFAULT_STOP_FILE = STOP_PATH
+
+
+def subprocess_env() -> dict[str, str]:
+    """Force UTF-8 in the child so the test does not depend on the locale."""
+    return {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -250,6 +256,9 @@ def main() -> int:
             cwd=str(ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=subprocess_env(),
             timeout=30,
         )
         check("H: second instance exit 2", blocked.returncode == 2, str(blocked.returncode))
@@ -265,6 +274,9 @@ def main() -> int:
         cwd=str(ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=subprocess_env(),
         timeout=30,
     )
     check("H: lock released", free_run.returncode == 0, str(free_run.returncode))

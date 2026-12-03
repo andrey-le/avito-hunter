@@ -456,16 +456,6 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
 
 
-def init_secrets(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Prepare the secret store and migrate legacy DPAPI values.
-
-    Safe to call on every start: the settings row is created once and the
-    migration is a no-op when there is nothing left to convert.
-    """
-    secret_store.ensure_initialized(conn)
-    return secret_store.migrate_legacy_secrets(conn)
-
-
 def normalize_bool(value: Any) -> bool | None:
     if value is None:
         return None
@@ -1961,15 +1951,28 @@ def _setting_bool(conn: sqlite3.Connection, key: str) -> bool:
     return (get_app_setting(conn, key) or "0") == "1"
 
 
+def _secret_status(conn: sqlite3.Connection, name: str) -> str:
+    """Return ``ok``, ``missing`` or ``unreadable`` for a stored secret.
+
+    A row in the database is not enough: the value must also decrypt with the
+    current key.  An unsupported or corrupted value is reported as
+    ``unreadable`` instead of being silently treated as configured.
+    """
+    try:
+        value = secret_store.get_secret(conn, name)
+    except secret_store.SecretStoreError:
+        return "unreadable"
+    return "ok" if value is not None else "missing"
+
+
 def get_telegram_settings(conn: sqlite3.Connection) -> dict[str, Any]:
-    token_row = conn.execute(
-        "SELECT value FROM telegram_secrets WHERE key = 'bot_token'"
-    ).fetchone()
-    configured = token_row is not None
+    status = _secret_status(conn, secret_store.TELEGRAM_TOKEN)
+    configured = status == "ok"
     return {
         "bot_name": get_app_setting(conn, "telegram_bot_name") or "",
         "chat_id": get_app_setting(conn, "telegram_chat_id") or "",
         "token_configured": configured,
+        "token_status": status,
         "token_masked": "••••••••" if configured else "Не настроено",
         "enabled": _setting_bool(conn, "telegram_enabled"),
         "notify_new": _setting_bool(conn, "telegram_notify_new"),
@@ -2082,9 +2085,7 @@ def _setting_int(conn: sqlite3.Connection, key: str, default: int) -> int:
 
 def get_ai_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     """Return AI provider settings without ever returning the API key."""
-    key_row = conn.execute(
-        "SELECT 1 FROM ai_secrets WHERE key = 'api_key'"
-    ).fetchone()
+    status = _secret_status(conn, secret_store.AI_API_KEY)
     return {
         "provider_name": get_app_setting(conn, "ai_provider_name")
         or AI_PROVIDER_DEFAULT_NAME,
@@ -2099,7 +2100,8 @@ def get_ai_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "timeout_seconds": _setting_int(
             conn, "ai_timeout_seconds", AI_PROVIDER_DEFAULT_TIMEOUT_SECONDS
         ),
-        "api_key_configured": key_row is not None,
+        "api_key_configured": status == "ok",
+        "api_key_status": status,
     }
 
 
