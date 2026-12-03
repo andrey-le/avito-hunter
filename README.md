@@ -119,7 +119,7 @@ python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Lo
 - `price_history` — `id`, `avito_id`, `price`, `observed_at`. Начальная цена пишется при первом обнаружении; новая запись — только при фактическом изменении.
 - `listing_status_history` — `id`, `avito_id`, `status_type`, `old_value`, `new_value`, `observed_at`, `source_text`. `status_type`: `reservation`, `shipping_available`, `ready_to_ship`.
 - `scan_history` — `id`, `started_at`, `finished_at`, `status`, `cards_found`, `new_listings`, `updated_listings`, `price_changes`, `status_changes`, `duplicates`, `errors`, `search_id`.
-- `search_queries` — `id`, `name`, `url`, `enabled`, `interval_minutes`, `created_at`, `updated_at`, `last_run_at`, `next_run_at`, `last_status`, `last_error`, `ai_profile_id` (FK на `ai_profiles`, `ON DELETE SET NULL`).
+- `search_queries` — `id`, `name`, `url`, `enabled`, `interval_minutes`, `created_at`, `updated_at`, `last_run_at`, `next_run_at`, `last_status`, `last_error`, `ai_profile_id` (FK на `ai_profiles`, `ON DELETE SET NULL`), `telegram_enabled`, `ai_filter_enabled`, `ai_min_score`, `ai_allowed_verdicts`, `ai_unanalyzed_policy`.
 - `ai_profiles` — пользовательские AI-профили: `id`, `name`, `description`, `prompt`, `enabled`, `version`, `created_at`, `updated_at`.
 - `ai_analyses` — одна актуальная AI-запись на объявление: `id`, `listing_id` (UNIQUE, FK на `listings` с `ON DELETE CASCADE`), `profile_id` (FK на `ai_profiles` с `ON DELETE SET NULL`), `profile_version`, `model`, `schema_version`, `score`, `verdict`, `confidence`, `result_json`, `analyzed_at`.
 - `listing_searches` — связь `(avito_id, search_id)`, `first_found_at`, `last_found_at`; FK на `listings` и `search_queries`.
@@ -133,7 +133,7 @@ python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Lo
 
 ### Миграция
 
-`avito_db.init_db()` создаёт отсутствующие таблицы и индексы, добавляет недостающие столбцы в `listings`, `scan_history` и `search_queries`, создаёт `search_queries`/`ai_profiles`/`ai_analyses`/`listing_searches`/`scheduler_state`/`app_settings`/`telegram_secrets`/`ai_secrets`/`telegram_outbox`/`telegram_delivery_history`/`telegram_suppressed_events` и безопасно вызывается повторно. Существующие записи, история цен и статусов не удаляются. Старые объявления после миграции остаются без связей с поисками; фиктивные поиски не создаются. Новые настройки (`telegram_exclude_reserved`, `telegram_exclude_delivery`, `display_timezone`, `ai_*`) не создаются принудительно: при отсутствии они читаются как значения по умолчанию, поэтому миграция не меняет поведение существующей базы. `search_queries.ai_profile_id` добавляется идемпотентно; существующие поиски получают `NULL`.
+`avito_db.init_db()` создаёт отсутствующие таблицы и индексы, добавляет недостающие столбцы в `listings`, `scan_history` и `search_queries`, создаёт `search_queries`/`ai_profiles`/`ai_analyses`/`listing_searches`/`scheduler_state`/`app_settings`/`telegram_secrets`/`ai_secrets`/`telegram_outbox`/`telegram_delivery_history`/`telegram_suppressed_events` и безопасно вызывается повторно. Существующие записи, история цен и статусов не удаляются. Старые объявления после миграции остаются без связей с поисками; фиктивные поиски не создаются. Новые настройки (`telegram_exclude_reserved`, `telegram_exclude_delivery`, `display_timezone`, `ai_*`) не создаются принудительно: при отсутствии они читаются как значения по умолчанию, поэтому миграция не меняет поведение существующей базы. `search_queries.ai_profile_id` и настройки Telegram-рассылки добавляются идемпотентно; существующие поиски получают `telegram_enabled=1`, `ai_filter_enabled=0`, `ai_min_score=NULL`, `ai_allowed_verdicts=NULL`, `ai_unanalyzed_policy='send'`.
 
 ### CLI базы
 
@@ -355,7 +355,7 @@ python scheduler.py
 Страницы:
 
 - `/` — главная статистика и последние события (со статусами объявлений);
-- `/searches` — поиски, добавление, изменение, включение/отключение, удаление, ручной запуск;
+- `/searches` — поиски, добавление, изменение, включение/отключение, удаление, ручной запуск, AI-профиль и индивидуальные Telegram-настройки;
 - `/listings` — объявления с фильтрами, сортировкой, статусом, AI-оценкой и постраничным отображением;
 - `/listings/{id}` — карточка, статус, AI-анализ, история цен и статусов, поиски;
 - `/scheduler` — состояние планировщика, очередь, ошибки, журнал, запуск/остановка;
@@ -490,6 +490,60 @@ Failed-уведомление можно вернуть в очередь кно
 прокрутку. Кнопка «Повторить» для `failed` сохранена. Сортировка — последние
 записи первыми, как и раньше. Пагинация не добавлялась: API по-прежнему
 возвращает до 50 записей, а высота ограничивается внутренней прокруткой.
+
+### Индивидуальные Telegram-настройки поисков
+
+Для каждого сохранённого поиска в модальном окне редактирования есть блок
+«Telegram-уведомления»:
+
+- `telegram_enabled` — рассылка для поиска включена (по умолчанию `1`);
+- `ai_filter_enabled` — использовать AI-фильтрацию (по умолчанию `0`);
+- `ai_min_score` — минимальный score 0–100 или пусто;
+- `ai_allowed_verdicts` — список разрешённых вердиктов или пусто;
+- `ai_unanalyzed_policy` — `send` (по умолчанию) или `skip`.
+
+Если AI-фильтр выключен, объявление отправляется независимо от AI-анализа.
+Если включён, объявление должно удовлетворять всем заданным условиям:
+score не ниже порога и verdict входит в разрешённый список. Если ни score,
+ни verdicts не заданы, AI-фильтр фактически не ограничивает рассылку.
+
+`ai_unanalyzed_policy=skip` не отправляет объявления без AI-анализа.
+Последующий ручной AI-анализ не вызывает отложенную отправку: подавление
+остаётся окончательным для этого события.
+
+Правила нескольких поисков:
+
+- учитываются все поиски, связанные с объявлением;
+- настройки каждого поиска проверяются независимо;
+- отправляется одно уведомление, если хотя бы один поиск разрешает отправку;
+- если ни один поиск не разрешает, уведомление подавляется;
+- при нескольких разрешающих поисках в сообщение включаются их названия;
+- если объявление сначала найдено одним поиском, а позднее связано с другим,
+  и новый поиск разрешает отправку, создаётся одно уведомление;
+- если уведомление уже отправлено или находится в outbox, повторная отправка
+  не создаётся;
+- изменение настроек само по себе не вызывает повторную отправку старых
+  объявлений.
+
+Приоритеты:
+
+1. Глобальный `telegram_enabled` и `telegram_notify_new`.
+2. Глобальные фильтры `telegram_exclude_reserved` и
+   `telegram_exclude_delivery`.
+3. Индивидуальные настройки поиска.
+4. AI-фильтр поиска.
+
+Причины подавления в `telegram_suppressed_events.reason`:
+
+- `search_disabled` — рассылка для поиска выключена;
+- `ai_score_low` — AI-оценка ниже порога;
+- `ai_verdict_not_allowed` — вердикт не разрешён;
+- `ai_unanalyzed_skip` — AI-анализа нет, выбрана политика `skip`;
+- `global_reserved` — глобальный фильтр зарезервированных;
+- `global_delivery` — глобальный фильтр доставки.
+
+Причины объединяются через запятую. Повторная обработка того же события не
+создаёт дубликат записи аудита.
 
 ### Статусы объявлений
 
@@ -863,7 +917,8 @@ source.backup(destination)
   компактной истории Telegram;
 - `avito_hunter_20261202_215556_ai1_before.db` — перед этапом AI-провайдера;
 - `avito_hunter_20261202_224702_ai2_before.db` — перед этапом AI-профилей;
-- `avito_hunter_20261202_235958_ai3_before.db` — перед этапом AI-анализов.
+- `avito_hunter_20261202_235958_ai3_before.db` — перед этапом AI-анализов;
+- `avito_hunter_20261203_005555_telegram4_before.db` — перед этапом индивидуальных Telegram-настроек.
 
 Очистка базы автоматически создаёт ещё одну копию в `backups/` перед
 удалением данных. Резервная копия проверяется через
@@ -918,9 +973,12 @@ python tests\test_ai_analyses.py
 python tests\test_ai_analysis_service.py
 python tests\test_ai_analyses_web.py
 python tests\test_ai_analyses_ui.py
+python tests\test_search_telegram_settings.py
+python tests\test_search_telegram_web.py
+python tests\test_search_telegram_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 41/41 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 24/24 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 41/41 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 24/24 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1285,7 +1343,9 @@ Avito отдаёт дату как относительный текст в `[da
 - `ready_to_ship` в текущей разметке не обнаружен: у всех 50 объявлений `NULL`, а не `false`.
 - `shipping_text` может быть `NULL`, если доставка подтверждена только иконкой без текстовой надписи.
 - Фильтры Telegram применяются только к `new_listing`; `price_drop`, `reservation`, `search_error` и `http_429` не фильтруются.
-- Подавление `new_listing` окончательное: изменение настроек не отправляет ранее подавленные объявления.
+- Индивидуальные настройки поиска применяются только к `new_listing`; глобальные `telegram_enabled` и `telegram_notify_new` имеют приоритет.
+- Подавление `new_listing` окончательное: изменение настроек не отправляет ранее подавленные объявления; ручной AI-анализ после `ai_unanalyzed_policy=skip` не вызывает отложенную отправку.
+- Одно объявление даёт максимум одно `new_listing`-уведомление независимо от числа связанных поисков.
 - Часовой пояс влияет только на отображение в Web UI; SQLite, `next_run_at`, интервалы и сравнение времени Scheduler остаются в UTC.
 - Сырые строки `scheduler.log` и `scheduler_collector.log` не преобразуются: это текстовый журнал, а не структурированные временные метки Web UI.
 - Начальные статусы новых объявлений пишутся в `listing_status_history` с `old_value=null`; `scan_history.status_changes` считает только переходы уже существующих объявлений.
@@ -1337,6 +1397,9 @@ python tests\test_ai_analyses.py
 python tests\test_ai_analysis_service.py
 python tests\test_ai_analyses_web.py
 python tests\test_ai_analyses_ui.py
+python tests\test_search_telegram_settings.py
+python tests\test_search_telegram_web.py
+python tests\test_search_telegram_ui.py
 python public_search_probe.py --search-id 1
 python public_search_probe.py --search-id 1 --show-browser
 python avito_db.py --db avito_hunter.db search-list
@@ -1352,7 +1415,7 @@ python app.py --show-browser
 
 Ожидаемый результат на текущем уфимском URL: 1 страница, 40 карточек, 40 уникальных объявлений, 6 primary-дат, 7 кандидатов даты, `title_count=40` из `<title>`, `page-title/count=1` отдельно, `scope=regional`, остановка `no_next_page`. Точные числа зависят от момента запуска и сохраняются в `results/report.json`.
 
-Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 69/69 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 35/35 passed; обслуживание базы A–I: 82/82 passed; ссылки на главной A–C: 19/19 passed; страница поисков A–D: 44/44 passed; SchedulerManager A–K: 38/38 passed; integrated lifecycle A–M: 45/45 passed; планировщик UI A–C: 12/12 passed; статусы A–H: 41/41 passed; фильтрация Telegram A–O: 61/61 passed; часовой пояс A–P: 84/84 passed; UI smoke Stage 8: 24/24 passed; headless A–L: 28/28 passed; компактная история Telegram A–H: 22/22 passed; AI adapter A–T: 45/45 passed; AI Web API A–L: 70/70 passed; AI UI A–H: 22/22 passed; AI profiles A–O: 47/47 passed; AI analysis schema A–R: 52/52 passed; AI profiles Web API A–N: 72/72 passed; AI profiles UI A–H: 14/14 passed; AI analyses A–M: 41/41 passed; AI analysis service A–N: 27/27 passed; AI analyses Web API A–P: 46/46 passed; AI analyses UI A–H: 21/21 passed.
+Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 69/69 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 35/35 passed; обслуживание базы A–I: 82/82 passed; ссылки на главной A–C: 19/19 passed; страница поисков A–D: 44/44 passed; SchedulerManager A–K: 38/38 passed; integrated lifecycle A–M: 45/45 passed; планировщик UI A–C: 12/12 passed; статусы A–H: 41/41 passed; фильтрация Telegram A–O: 61/61 passed; часовой пояс A–P: 84/84 passed; UI smoke Stage 8: 24/24 passed; headless A–L: 28/28 passed; компактная история Telegram A–H: 22/22 passed; AI adapter A–T: 45/45 passed; AI Web API A–L: 70/70 passed; AI UI A–H: 22/22 passed; AI profiles A–O: 47/47 passed; AI analysis schema A–R: 52/52 passed; AI profiles Web API A–N: 72/72 passed; AI profiles UI A–H: 14/14 passed; AI analyses A–M: 41/41 passed; AI analysis service A–N: 27/27 passed; AI analyses Web API A–P: 46/46 passed; AI analyses UI A–H: 21/21 passed; per-search Telegram A–R: 37/37 passed; per-search Telegram Web API A–H: 38/38 passed; per-search Telegram UI A–D: 15/15 passed.
 
 Миграция Stage 8 проверена на копии production-базы, созданной через SQLite Backup API: `init_db()` дважды подряд не изменил счётчики `listings`, `price_history`, `listing_status_history`, `scan_history`, `search_queries`, `listing_searches`, `app_settings`, `telegram_secrets`, `telegram_outbox`, `telegram_delivery_history`; создана таблица `telegram_suppressed_events`; `PRAGMA integrity_check = ok`; настройки Telegram и выбранный часовой пояс сохранены. Резервная копия перед этапом: `backups/avito_hunter_20261202_192315_stage8_before.db`.
 
@@ -1363,5 +1426,7 @@ python app.py --show-browser
 Перед этапом AI-профилей создана резервная копия `backups/avito_hunter_20261202_224702_ai2_before.db` через SQLite Backup API, `PRAGMA integrity_check = ok`. Добавлены таблица `ai_profiles` и колонка `search_queries.ai_profile_id`; существующие данные не менялись.
 
 Перед этапом AI-анализов создана резервная копия `backups/avito_hunter_20261202_235958_ai3_before.db` через SQLite Backup API, `PRAGMA integrity_check = ok`. Добавлена таблица `ai_analyses`; существующие данные не менялись.
+
+Перед этапом индивидуальных Telegram-настроек создана резервная копия `backups/avito_hunter_20261203_005555_telegram4_before.db` через SQLite Backup API, `PRAGMA integrity_check = ok`. Добавлены колонки `search_queries.telegram_enabled`, `ai_filter_enabled`, `ai_min_score`, `ai_allowed_verdicts`, `ai_unanalyzed_policy`; существующие данные не менялись.
 
 `--max-pages` больше 1 будет ограничен единицей. Если 429 приходит на основной документ, сбор останавливается; XHR 429 фиксируется без повторов. Повторяйте запуск после паузы, а не учащайте запросы.

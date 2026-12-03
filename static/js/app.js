@@ -242,6 +242,19 @@ function openSearchModal(search = null) {
   $("#search-enabled").checked = search ? Boolean(search.enabled) : true;
   populateSearchAIProfiles();
   $("#search-ai-profile").value = search && search.ai_profile_id ? String(search.ai_profile_id) : "";
+  $("#search-telegram-enabled").checked = search ? Boolean(search.telegram_enabled) : true;
+  $("#search-ai-filter-enabled").checked = search ? Boolean(search.ai_filter_enabled) : false;
+  $("#search-ai-min-score").value =
+    search && search.ai_min_score !== null && search.ai_min_score !== undefined
+      ? search.ai_min_score
+      : "";
+  $("#search-ai-unanalyzed-policy").value = search
+    ? search.ai_unanalyzed_policy || "send"
+    : "send";
+  const allowed = new Set(search ? search.ai_allowed_verdicts || [] : []);
+  $$(".search-ai-verdict").forEach((checkbox) => {
+    checkbox.checked = allowed.has(checkbox.value);
+  });
 }
 
 function closeSearchModal() {
@@ -252,6 +265,7 @@ async function submitSearchForm(event) {
   event.preventDefault();
   const id = $("#search-id").value;
   const profileValue = $("#search-ai-profile").value;
+  const minScore = $("#search-ai-min-score").value;
   const payload = {
     name: $("#search-name").value.trim(),
     url: $("#search-url").value.trim(),
@@ -259,6 +273,13 @@ async function submitSearchForm(event) {
     enabled: $("#search-enabled").checked,
     ai_profile_id: profileValue ? Number(profileValue) : null,
     clear_ai_profile: !profileValue,
+    telegram_enabled: $("#search-telegram-enabled").checked,
+    ai_filter_enabled: $("#search-ai-filter-enabled").checked,
+    ai_min_score: minScore ? Number(minScore) : null,
+    ai_allowed_verdicts: $$(".search-ai-verdict")
+      .filter((checkbox) => checkbox.checked)
+      .map((checkbox) => checkbox.value),
+    ai_unanalyzed_policy: $("#search-ai-unanalyzed-policy").value,
   };
   try {
     if (id) {

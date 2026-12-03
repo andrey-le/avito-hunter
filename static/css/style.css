@@ -213,6 +213,8 @@ textarea {
 }
 .ai-analysis-controls label { margin-bottom: 0; }
 .ai-analysis-controls select { min-width: 220px; }
+.search-telegram-settings { margin: 10px 0; }
+.search-telegram-settings h3 { font-size: 15px; margin: 0 0 8px; }
 .ai-test-result {
   margin-top: 14px;
   border-top: 1px solid var(--border);

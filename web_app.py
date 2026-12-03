@@ -51,6 +51,11 @@ class SearchCreate(BaseModel):
     interval_minutes: int = Field(default=60, ge=1, le=10080)
     enabled: bool = True
     ai_profile_id: int | None = None
+    telegram_enabled: bool = True
+    ai_filter_enabled: bool = False
+    ai_min_score: int | None = Field(default=None, ge=0, le=100)
+    ai_allowed_verdicts: list[str] = Field(default_factory=list)
+    ai_unanalyzed_policy: str = "send"
 
     @field_validator("url")
     @classmethod
@@ -58,6 +63,21 @@ class SearchCreate(BaseModel):
         value = value.strip()
         if not value.startswith(("http://", "https://")):
             raise ValueError("URL must start with http:// or https://")
+        return value
+
+    @field_validator("ai_unanalyzed_policy")
+    @classmethod
+    def validate_policy(cls, value: str) -> str:
+        if value not in ("send", "skip"):
+            raise ValueError("ai_unanalyzed_policy must be send or skip")
+        return value
+
+    @field_validator("ai_allowed_verdicts")
+    @classmethod
+    def validate_verdicts(cls, value: list[str]) -> list[str]:
+        for verdict in value:
+            if verdict not in ai_analysis.VERDICTS:
+                raise ValueError(f"Unsupported AI verdict: {verdict}")
         return value
 
 
@@ -68,6 +88,11 @@ class SearchUpdate(BaseModel):
     enabled: bool | None = None
     ai_profile_id: int | None = None
     clear_ai_profile: bool = False
+    telegram_enabled: bool | None = None
+    ai_filter_enabled: bool | None = None
+    ai_min_score: int | None = Field(default=None, ge=0, le=100)
+    ai_allowed_verdicts: list[str] | None = None
+    ai_unanalyzed_policy: str | None = None
 
     @field_validator("url")
     @classmethod
@@ -77,6 +102,23 @@ class SearchUpdate(BaseModel):
         value = value.strip()
         if not value.startswith(("http://", "https://")):
             raise ValueError("URL must start with http:// or https://")
+        return value
+
+    @field_validator("ai_unanalyzed_policy")
+    @classmethod
+    def validate_policy(cls, value: str | None) -> str | None:
+        if value is not None and value not in ("send", "skip"):
+            raise ValueError("ai_unanalyzed_policy must be send or skip")
+        return value
+
+    @field_validator("ai_allowed_verdicts")
+    @classmethod
+    def validate_verdicts(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        for verdict in value:
+            if verdict not in ai_analysis.VERDICTS:
+                raise ValueError(f"Unsupported AI verdict: {verdict}")
         return value
 
 
@@ -337,14 +379,20 @@ def create_app(
 
     @app.get("/api/searches")
     def api_searches(conn=Depends(get_conn)):
-        return localize([dict(row) for row in avito_db.list_searches(conn)], conn)
+        return localize(
+            [
+                avito_db.search_to_dict(row)
+                for row in avito_db.list_searches(conn)
+            ],
+            conn,
+        )
 
     @app.get("/api/searches/{search_id}")
     def api_get_search(search_id: int, conn=Depends(get_conn)):
         row = avito_db.get_search(conn, search_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Поиск не найден")
-        return localize(dict(row), conn)
+        return localize(avito_db.search_to_dict(row), conn)
 
     @app.post("/api/searches", status_code=201)
     def api_create_search(payload: SearchCreate, conn=Depends(get_conn)):
@@ -356,10 +404,18 @@ def create_app(
                 interval_minutes=payload.interval_minutes,
                 enabled=payload.enabled,
                 ai_profile_id=payload.ai_profile_id,
+                telegram_enabled=payload.telegram_enabled,
+                ai_filter_enabled=payload.ai_filter_enabled,
+                ai_min_score=payload.ai_min_score,
+                ai_allowed_verdicts=payload.ai_allowed_verdicts,
+                ai_unanalyzed_policy=payload.ai_unanalyzed_policy,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return localize(dict(avito_db.get_search(conn, search_id)), conn)
+        return localize(
+            avito_db.search_to_dict(avito_db.get_search(conn, search_id)),
+            conn,
+        )
 
     @app.put("/api/searches/{search_id}")
     def api_update_search(
@@ -384,20 +440,70 @@ def create_app(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return localize(dict(row), conn)
+
+        telegram_fields = {
+            "telegram_enabled",
+            "ai_filter_enabled",
+            "ai_min_score",
+            "ai_allowed_verdicts",
+            "ai_unanalyzed_policy",
+        }
+        if telegram_fields & payload.model_fields_set:
+            current = avito_db.search_to_dict(
+                avito_db.get_search(conn, search_id)
+            )
+            try:
+                row = avito_db.set_search_telegram_settings(
+                    conn,
+                    search_id,
+                    telegram_enabled=(
+                        payload.telegram_enabled
+                        if "telegram_enabled" in payload.model_fields_set
+                        else current["telegram_enabled"]
+                    ),
+                    ai_filter_enabled=(
+                        payload.ai_filter_enabled
+                        if "ai_filter_enabled" in payload.model_fields_set
+                        else current["ai_filter_enabled"]
+                    ),
+                    ai_min_score=(
+                        payload.ai_min_score
+                        if "ai_min_score" in payload.model_fields_set
+                        else current["ai_min_score"]
+                    ),
+                    ai_allowed_verdicts=(
+                        payload.ai_allowed_verdicts
+                        if "ai_allowed_verdicts" in payload.model_fields_set
+                        else current["ai_allowed_verdicts"]
+                    ),
+                    ai_unanalyzed_policy=(
+                        payload.ai_unanalyzed_policy
+                        if "ai_unanalyzed_policy" in payload.model_fields_set
+                        else current["ai_unanalyzed_policy"]
+                    ),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return localize(avito_db.search_to_dict(row), conn)
 
     @app.post("/api/searches/{search_id}/enable")
     def api_enable_search(search_id: int, conn=Depends(get_conn)):
         if not avito_db.set_search_enabled(conn, search_id, True):
             raise HTTPException(status_code=404, detail="Поиск не найден")
         avito_db.schedule_search_now(conn, search_id)
-        return localize(dict(avito_db.get_search(conn, search_id)), conn)
+        return localize(
+            avito_db.search_to_dict(avito_db.get_search(conn, search_id)),
+            conn,
+        )
 
     @app.post("/api/searches/{search_id}/disable")
     def api_disable_search(search_id: int, conn=Depends(get_conn)):
         if not avito_db.set_search_enabled(conn, search_id, False):
             raise HTTPException(status_code=404, detail="Поиск не найден")
-        return localize(dict(avito_db.get_search(conn, search_id)), conn)
+        return localize(
+            avito_db.search_to_dict(avito_db.get_search(conn, search_id)),
+            conn,
+        )
 
     @app.delete("/api/searches/{search_id}")
     def api_delete_search(search_id: int, conn=Depends(get_conn)):

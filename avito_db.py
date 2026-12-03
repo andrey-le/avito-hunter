@@ -142,6 +142,18 @@ def _ensure_search_query_columns(conn: sqlite3.Connection) -> None:
             "ALTER TABLE search_queries ADD COLUMN ai_profile_id INTEGER "
             "REFERENCES ai_profiles(id) ON DELETE SET NULL"
         )
+    additions = {
+        "telegram_enabled": "INTEGER NOT NULL DEFAULT 1",
+        "ai_filter_enabled": "INTEGER NOT NULL DEFAULT 0",
+        "ai_min_score": "INTEGER",
+        "ai_allowed_verdicts": "TEXT",
+        "ai_unanalyzed_policy": "TEXT NOT NULL DEFAULT 'send'",
+    }
+    for name, declaration in additions.items():
+        if name not in existing:
+            conn.execute(
+                f"ALTER TABLE search_queries ADD COLUMN {name} {declaration}"
+            )
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -270,7 +282,12 @@ def init_db(conn: sqlite3.Connection) -> None:
                 last_status TEXT,
                 last_error TEXT,
                 ai_profile_id INTEGER REFERENCES ai_profiles(id)
-                    ON DELETE SET NULL
+                    ON DELETE SET NULL,
+                telegram_enabled INTEGER NOT NULL DEFAULT 1,
+                ai_filter_enabled INTEGER NOT NULL DEFAULT 0,
+                ai_min_score INTEGER,
+                ai_allowed_verdicts TEXT,
+                ai_unanalyzed_policy TEXT NOT NULL DEFAULT 'send'
             )
             """
         )
@@ -928,6 +945,107 @@ def get_ai_analysis_stats(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def search_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """Convert a search row to an API-friendly dict."""
+    item = dict(row)
+    raw = item.get("ai_allowed_verdicts")
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            item["ai_allowed_verdicts"] = (
+                [str(value) for value in parsed]
+                if isinstance(parsed, list)
+                else []
+            )
+        except (TypeError, ValueError):
+            item["ai_allowed_verdicts"] = []
+    else:
+        item["ai_allowed_verdicts"] = []
+    item["telegram_enabled"] = bool(item.get("telegram_enabled", 1))
+    item["ai_filter_enabled"] = bool(item.get("ai_filter_enabled", 0))
+    item["ai_min_score"] = item.get("ai_min_score")
+    item["ai_unanalyzed_policy"] = item.get("ai_unanalyzed_policy") or "send"
+    return item
+
+
+def _normalize_search_telegram_settings(
+    telegram_enabled: bool,
+    ai_filter_enabled: bool,
+    ai_min_score: int | None,
+    ai_allowed_verdicts: list[str] | None,
+    ai_unanalyzed_policy: str,
+) -> tuple[int, int, int | None, str | None, str]:
+    if ai_min_score is not None:
+        ai_min_score = int(ai_min_score)
+        if not 0 <= ai_min_score <= 100:
+            raise ValueError("ai_min_score must be between 0 and 100")
+    if ai_unanalyzed_policy not in ("send", "skip"):
+        raise ValueError("ai_unanalyzed_policy must be 'send' or 'skip'")
+    from ai_analysis import VERDICTS
+
+    allowed: list[str] = []
+    for verdict in ai_allowed_verdicts or []:
+        if verdict not in VERDICTS:
+            raise ValueError(f"Unsupported AI verdict: {verdict}")
+        if verdict not in allowed:
+            allowed.append(verdict)
+    raw = json.dumps(allowed, ensure_ascii=False) if allowed else None
+    return (
+        int(bool(telegram_enabled)),
+        int(bool(ai_filter_enabled)),
+        ai_min_score,
+        raw,
+        ai_unanalyzed_policy,
+    )
+
+
+def set_search_telegram_settings(
+    conn: sqlite3.Connection,
+    search_id: int,
+    telegram_enabled: bool = True,
+    ai_filter_enabled: bool = False,
+    ai_min_score: int | None = None,
+    ai_allowed_verdicts: list[str] | None = None,
+    ai_unanalyzed_policy: str = "send",
+) -> sqlite3.Row | None:
+    search = get_search(conn, search_id)
+    if search is None:
+        return None
+    (
+        telegram_value,
+        filter_value,
+        min_score,
+        allowed_raw,
+        policy,
+    ) = _normalize_search_telegram_settings(
+        telegram_enabled,
+        ai_filter_enabled,
+        ai_min_score,
+        ai_allowed_verdicts,
+        ai_unanalyzed_policy,
+    )
+    with conn:
+        conn.execute(
+            """
+            UPDATE search_queries
+            SET telegram_enabled = ?, ai_filter_enabled = ?,
+                ai_min_score = ?, ai_allowed_verdicts = ?,
+                ai_unanalyzed_policy = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                telegram_value,
+                filter_value,
+                min_score,
+                allowed_raw,
+                policy,
+                utcnow(),
+                search_id,
+            ),
+        )
+    return get_search(conn, search_id)
+
+
 def create_search(
     conn: sqlite3.Connection,
     name: str,
@@ -935,6 +1053,11 @@ def create_search(
     interval_minutes: int = 60,
     enabled: bool = True,
     ai_profile_id: int | None = None,
+    telegram_enabled: bool = True,
+    ai_filter_enabled: bool = False,
+    ai_min_score: int | None = None,
+    ai_allowed_verdicts: list[str] | None = None,
+    ai_unanalyzed_policy: str = "send",
 ) -> int:
     name = name.strip()
     url = url.strip()
@@ -946,14 +1069,28 @@ def create_search(
         raise ValueError("interval_minutes must be >= 1")
     if ai_profile_id is not None and get_ai_profile(conn, ai_profile_id) is None:
         raise ValueError(f"AI profile {ai_profile_id} not found")
+    (
+        telegram_value,
+        filter_value,
+        min_score,
+        allowed_raw,
+        policy,
+    ) = _normalize_search_telegram_settings(
+        telegram_enabled,
+        ai_filter_enabled,
+        ai_min_score,
+        ai_allowed_verdicts,
+        ai_unanalyzed_policy,
+    )
     now = utcnow()
     with conn:
         cursor = conn.execute(
             """
             INSERT INTO search_queries(
                 name, url, enabled, interval_minutes, created_at, updated_at,
-                ai_profile_id
-            ) VALUES(?, ?, ?, ?, ?, ?, ?)
+                ai_profile_id, telegram_enabled, ai_filter_enabled,
+                ai_min_score, ai_allowed_verdicts, ai_unanalyzed_policy
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name,
@@ -963,6 +1100,11 @@ def create_search(
                 now,
                 now,
                 ai_profile_id,
+                telegram_value,
+                filter_value,
+                min_score,
+                allowed_raw,
+                policy,
             ),
         )
         return int(cursor.lastrowid)
@@ -1270,9 +1412,9 @@ def _upsert_listing_search(
     search_id: int | None,
     observed_at: str,
     stats: dict[str, Any],
-) -> None:
+) -> bool:
     if search_id is None:
-        return
+        return False
     existing = conn.execute(
         "SELECT 1 FROM listing_searches WHERE avito_id = ? AND search_id = ?",
         (avito_id, search_id),
@@ -1285,15 +1427,16 @@ def _upsert_listing_search(
         )
         stats["updated_links"] += 1
         stats["updated_link_ids"].append(avito_id)
-    else:
-        conn.execute(
-            "INSERT INTO listing_searches("
-            "avito_id, search_id, first_found_at, last_found_at"
-            ") VALUES(?, ?, ?, ?)",
-            (avito_id, search_id, observed_at, observed_at),
-        )
-        stats["new_links"] += 1
-        stats["new_link_ids"].append(avito_id)
+        return False
+    conn.execute(
+        "INSERT INTO listing_searches("
+        "avito_id, search_id, first_found_at, last_found_at"
+        ") VALUES(?, ?, ?, ?)",
+        (avito_id, search_id, observed_at, observed_at),
+    )
+    stats["new_links"] += 1
+    stats["new_link_ids"].append(avito_id)
+    return True
 
 
 def import_announcements(
@@ -1446,7 +1589,7 @@ def import_announcements(
                         observed_at,
                         shipping_text,
                     )
-                _upsert_listing_search(
+                is_new_link = _upsert_listing_search(
                     conn, avito_id, search_id, observed_at, stats
                 )
                 try:
@@ -1463,6 +1606,7 @@ def import_announcements(
                         shipping_available,
                         search_id,
                         observed_at,
+                        is_new_link=is_new_link,
                     )
                 except Exception as exc:
                     stats["errors"].append(f"telegram enqueue: {exc}")
@@ -1588,7 +1732,7 @@ def import_announcements(
                     avito_id,
                 ),
             )
-            _upsert_listing_search(
+            is_new_link = _upsert_listing_search(
                 conn, avito_id, search_id, observed_at, stats
             )
             try:
@@ -1605,6 +1749,7 @@ def import_announcements(
                     shipping_available,
                     search_id,
                     observed_at,
+                    is_new_link=is_new_link,
                 )
             except Exception as exc:
                 stats["errors"].append(f"telegram enqueue: {exc}")

@@ -48,7 +48,10 @@ def format_message(event_type: str, payload: dict[str, Any]) -> str:
     title = _escape(payload.get("title"))
     price = _escape(_price_text(payload))
     location = _escape(payload.get("location"))
-    search_name = _escape(payload.get("search_name"))
+    search_value = payload.get("search_names") or payload.get("search_name")
+    if isinstance(search_value, list):
+        search_value = ", ".join(str(item) for item in search_value)
+    search_name = _escape(search_value)
     url = _escape(_absolute_url(payload.get("url")))
     link = f'<a href="{url}">Ссылка</a>' if url else ""
 
@@ -132,6 +135,103 @@ def _search_name(conn: sqlite3.Connection, search_id: int | None) -> str:
     return row["name"] if row else "—"
 
 
+def _parse_allowed_verdicts(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(value) for value in data]
+
+
+def evaluate_new_listing_filters(
+    conn: sqlite3.Connection,
+    avito_id: str,
+    settings: dict[str, Any],
+    new_reserved: Any,
+    new_shipping: Any,
+) -> dict[str, Any]:
+    """Evaluate global and per-search filters for a new-listing event.
+
+    Global filters have priority.  If no search is linked (for example a CLI
+    import without ``--search-id``), the event is allowed as before.
+    """
+    reasons: list[str] = []
+    if settings["exclude_reserved"] and new_reserved is True:
+        reasons.append("global_reserved")
+    if settings["exclude_delivery"] and new_shipping is False:
+        reasons.append("global_delivery")
+    if reasons:
+        return {
+            "allowed": False,
+            "reason": ",".join(reasons),
+            "search_names": [],
+        }
+
+    rows = conn.execute(
+        """
+        SELECT sq.id, sq.name, sq.telegram_enabled, sq.ai_filter_enabled,
+               sq.ai_min_score, sq.ai_allowed_verdicts,
+               sq.ai_unanalyzed_policy
+        FROM listing_searches ls
+        JOIN search_queries sq ON sq.id = ls.search_id
+        WHERE ls.avito_id = ?
+        ORDER BY sq.id
+        """,
+        (avito_id,),
+    ).fetchall()
+    if not rows:
+        return {"allowed": True, "reason": None, "search_names": []}
+
+    analysis = conn.execute(
+        "SELECT score, verdict FROM ai_analyses WHERE listing_id = ?",
+        (avito_id,),
+    ).fetchone()
+    allowed_names: list[str] = []
+    for row in rows:
+        if not row["telegram_enabled"]:
+            reasons.append("search_disabled")
+            continue
+        if not row["ai_filter_enabled"]:
+            allowed_names.append(row["name"])
+            continue
+        if analysis is None:
+            if (row["ai_unanalyzed_policy"] or "send") == "skip":
+                reasons.append("ai_unanalyzed_skip")
+                continue
+            allowed_names.append(row["name"])
+            continue
+        if (
+            row["ai_min_score"] is not None
+            and analysis["score"] < row["ai_min_score"]
+        ):
+            reasons.append("ai_score_low")
+            continue
+        allowed_verdicts = _parse_allowed_verdicts(
+            row["ai_allowed_verdicts"]
+        )
+        if allowed_verdicts and analysis["verdict"] not in allowed_verdicts:
+            reasons.append("ai_verdict_not_allowed")
+            continue
+        allowed_names.append(row["name"])
+
+    if allowed_names:
+        return {
+            "allowed": True,
+            "reason": None,
+            "search_names": allowed_names,
+        }
+    unique_reasons = list(dict.fromkeys(reasons))
+    return {
+        "allowed": False,
+        "reason": ",".join(unique_reasons) or "no_allowed_search",
+        "search_names": [],
+    }
+
+
 def enqueue_import_events(
     conn: sqlite3.Connection,
     announcement: dict[str, Any],
@@ -143,6 +243,7 @@ def enqueue_import_events(
     new_shipping: Any,
     search_id: int | None,
     observed_at: str,
+    is_new_link: bool = False,
 ) -> None:
     """Create notification events inside the import transaction."""
     settings = avito_db.get_telegram_settings(conn)
@@ -162,33 +263,81 @@ def enqueue_import_events(
         "search_name": search_name,
     }
 
-    if existing is None and settings["notify_new"]:
+    if settings["notify_new"] and (existing is None or is_new_link):
         event_key = f"new_listing:{avito_id}"
-        reasons = []
-        if settings["exclude_reserved"] and new_reserved is True:
-            reasons.append("reserved")
-        if settings["exclude_delivery"] and new_shipping is False:
-            reasons.append("delivery")
-        if reasons:
-            # Terminal marker: the listing stays in SQLite and in the Web UI,
-            # but this event must never be created later (for example after a
-            # settings change or a re-import).
-            avito_db.record_suppressed_event(
-                conn,
-                event_key,
-                "new_listing",
-                avito_id,
-                "+".join(reasons),
-                observed_at,
+        outbox_row = conn.execute(
+            "SELECT id, status, payload_json FROM telegram_outbox "
+            "WHERE event_key = ?",
+            (event_key,),
+        ).fetchone()
+        if outbox_row is None:
+            if existing is None and avito_db.is_event_suppressed(
+                conn, event_key
+            ):
+                # A re-created listing keeps its terminal suppression marker.
+                # A genuinely new search link on an existing listing is
+                # handled below and may re-evaluate the filters.
+                pass
+            else:
+                decision = evaluate_new_listing_filters(
+                    conn, avito_id, settings, new_reserved, new_shipping
+                )
+                if decision["allowed"]:
+                    # A later search may allow a listing that was previously
+                    # suppressed.  The outbox event_key still guarantees one
+                    # notification per listing.
+                    conn.execute(
+                        "DELETE FROM telegram_suppressed_events "
+                        "WHERE event_key = ?",
+                        (event_key,),
+                    )
+                    payload = dict(base)
+                    payload["search_names"] = decision["search_names"]
+                    enqueue_event(
+                        conn,
+                        "new_listing",
+                        event_key,
+                        payload,
+                        created_at=observed_at,
+                    )
+                else:
+                    avito_db.record_suppressed_event(
+                        conn,
+                        event_key,
+                        "new_listing",
+                        avito_id,
+                        decision["reason"],
+                        observed_at,
+                    )
+        elif outbox_row["status"] == "pending":
+            # A new search may allow the same listing while the notification
+            # is still pending.  Keep one event, but enrich its search names.
+            decision = evaluate_new_listing_filters(
+                conn, avito_id, settings, new_reserved, new_shipping
             )
-        elif not avito_db.is_event_suppressed(conn, event_key):
-            enqueue_event(
-                conn,
-                "new_listing",
-                event_key,
-                base,
-                created_at=observed_at,
-            )
+            if decision["allowed"]:
+                payload = json.loads(outbox_row["payload_json"] or "{}")
+                existing_names = payload.get("search_names")
+                if not isinstance(existing_names, list):
+                    existing_names = (
+                        [payload["search_name"]]
+                        if payload.get("search_name")
+                        else []
+                    )
+                merged = list(
+                    dict.fromkeys(existing_names + decision["search_names"])
+                )
+                if merged != existing_names:
+                    payload["search_names"] = merged
+                    payload["text"] = format_message("new_listing", payload)
+                    conn.execute(
+                        "UPDATE telegram_outbox SET payload_json = ? "
+                        "WHERE id = ?",
+                        (
+                            json.dumps(payload, ensure_ascii=False),
+                            outbox_row["id"],
+                        ),
+                    )
 
     if (
         existing is not None

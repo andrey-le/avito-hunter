@@ -183,7 +183,7 @@ def main() -> int:
     check("B: two suppressed rows", len(suppressed(conn)) == 2, str(len(suppressed(conn))))
     check(
         "B: suppressed reason reserved",
-        {row["reason"] for row in suppressed(conn)} == {"reserved"},
+        {row["reason"] for row in suppressed(conn)} == {"global_reserved"},
     )
     conn.close()
 
@@ -212,7 +212,7 @@ def main() -> int:
     )
     check(
         "C: suppressed reason delivery",
-        {row["reason"] for row in suppressed(conn)} == {"delivery"},
+        {row["reason"] for row in suppressed(conn)} == {"global_delivery"},
     )
     conn.close()
 
@@ -232,7 +232,10 @@ def main() -> int:
     check("D: unknown notified", "new_listing:d-unknown" in keys)
     check(
         "D: both reason recorded",
-        any(row["reason"] == "reserved+delivery" for row in suppressed(conn)),
+        any(
+            row["reason"] == "global_reserved,global_delivery"
+            for row in suppressed(conn)
+        ),
     )
     conn.close()
 

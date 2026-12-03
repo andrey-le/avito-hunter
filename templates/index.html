@@ -60,6 +60,28 @@
       <label>AI-профиль
         <select id="search-ai-profile"><option value="">Нет</option></select>
       </label>
+      <div class="panel search-telegram-settings">
+        <h3>Telegram-уведомления</h3>
+        <label class="checkbox"><input id="search-telegram-enabled" type="checkbox" checked> Рассылка для этого поиска включена</label>
+        <label class="checkbox"><input id="search-ai-filter-enabled" type="checkbox"> Использовать AI-фильтрацию</label>
+        <div class="ai-params">
+          <label>Минимальный AI score<input id="search-ai-min-score" type="number" min="0" max="100" placeholder="не задан"></label>
+          <label>Без AI-анализа
+            <select id="search-ai-unanalyzed-policy">
+              <option value="send">Отправлять</option>
+              <option value="skip">Пропускать</option>
+            </select>
+          </label>
+        </div>
+        <div class="toggle-grid">
+          <label class="checkbox"><input class="search-ai-verdict" type="checkbox" value="priority"> priority</label>
+          <label class="checkbox"><input class="search-ai-verdict" type="checkbox" value="interesting"> interesting</label>
+          <label class="checkbox"><input class="search-ai-verdict" type="checkbox" value="questionable"> questionable</label>
+          <label class="checkbox"><input class="search-ai-verdict" type="checkbox" value="uninteresting"> uninteresting</label>
+          <label class="checkbox"><input class="search-ai-verdict" type="checkbox" value="insufficient_data"> insufficient_data</label>
+        </div>
+        <p class="muted">Если AI-фильтр включён, но не заданы score и вердикты, рассылка не ограничивается. Если выбрано «Пропускать» неанализированные объявления, последующий ручной AI-анализ не вызовет повторную отправку уведомления.</p>
+      </div>
       <label class="checkbox"><input id="search-enabled" type="checkbox" checked> Включён</label>
       <div class="modal-actions">
         <button type="button" class="btn secondary" id="search-cancel">Отмена</button>
