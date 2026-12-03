@@ -221,11 +221,21 @@ def main() -> int:
                 )
                 page.wait_for_selector("#listings-table tr")
                 table = page.inner_text("#listings-table")
-                check("F: AI column value", "70" in table and "interesting" in table, table)
+                check("F: AI column value", "70" in table, table)
+                check(
+                    "F: AI verdict tooltip",
+                    page.evaluate(
+                        "() => Array.from(document.querySelectorAll("
+                        "'#listings-table .badge[title]')).some("
+                        "el => el.getAttribute('title') === 'interesting')"
+                    ),
+                )
                 page.select_option("#filter-ai-verdict", "interesting")
                 page.click("#listing-filters button[type=submit]")
                 page.wait_for_function(
-                    "document.querySelector('#listings-table').textContent.includes('interesting')"
+                    "Array.from(document.querySelectorAll("
+                    "'#listings-table .badge[title]')).some("
+                    "el => el.getAttribute('title') === 'interesting')"
                 )
                 check("F: verdict filter", True)
                 page.select_option("#filter-ai-verdict", "priority")

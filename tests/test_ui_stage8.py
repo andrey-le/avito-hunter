@@ -232,8 +232,16 @@ def main() -> int:
             )
             check(
                 "detail: status description",
-                "Зарезервировано" in page.inner_text("#listing-detail"),
-                page.inner_text("#listing-detail")[:300],
+                "Зарезервировано"
+                in (
+                    page.locator("#listing-detail .listing-status")
+                    .first.get_attribute("title")
+                    or ""
+                ),
+                str(
+                    page.locator("#listing-detail .listing-status")
+                    .first.get_attribute("title")
+                ),
             )
             check(
                 "detail: Moscow time",

@@ -121,10 +121,10 @@ def test_a_source() -> None:
     )
     check("A: dashboard has no aiBadge", "aiBadge(x)" not in dashboard)
     check(
-        "A: listings page keeps text status",
-        "listingStatus(x.status)" in js,
+        "A: listings page uses dot",
+        "listingStatusDot(x.status)" in js,
     )
-    check("A: listings page keeps aiBadge", "aiBadge(x)" in js)
+    check("A: listings page uses score", "aiScoreBadge(x)" in js)
 
 
 # ----------------------------------------------------------------------
@@ -186,14 +186,20 @@ def test_b_browser() -> None:
                 text[:300],
             )
 
-            # The listings page keeps the textual status.
+            # The listings page uses the same compact dot.
             page.goto(f"http://127.0.0.1:{PORT}/listings", wait_until="networkidle")
-            page.wait_for_selector("#listings-table tr")
-            listings_text = page.inner_text("#listings-table")
+            page.wait_for_selector("#listings-table .listing-status")
+            listings_dots = page.locator("#listings-table .listing-status.compact")
             check(
-                "B: listings keep text",
-                "Зарезервировано" in listings_text,
-                listings_text[:300],
+                "B: listings use dot",
+                listings_dots.count() >= 1,
+                str(listings_dots.count()),
+            )
+            check(
+                "B: listings dot tooltip",
+                "Зарезервировано"
+                in (listings_dots.first.get_attribute("title") or ""),
+                str(listings_dots.first.get_attribute("title")),
             )
 
             # Mobile width: the events block does not overflow the page.

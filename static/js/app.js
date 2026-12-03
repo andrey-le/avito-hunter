@@ -431,8 +431,8 @@ async function loadListings(pageNumber = 1) {
       <td>${fmtDate(x.published_at)}</td>
       <td>${fmtDate(x.first_seen_at)}</td>
       <td>${fmtDate(x.last_seen_at)}</td>
-      <td>${listingStatus(x.status)}</td>
-      <td>${aiBadge(x)}</td>
+      <td>${listingStatusDot(x.status)}</td>
+      <td>${aiScoreBadge(x)}</td>
       <td>${fmt(x.search_names)}</td>
       <td><a href="${escapeHtml(avitoUrl(x.url))}" target="_blank" rel="noopener">Avito</a></td>
     </tr>
@@ -468,7 +468,7 @@ async function loadListingDetail() {
       <div class="panel">
         <h2>${fmt(l.title)}</h2>
         <div class="detail-grid">
-          <div class="item"><div class="label">Статус</div>${listingStatus(l.status)}<div class="muted">${escapeHtml(l.status?.description || "")}</div></div>
+          <div class="item"><div class="label">Статус</div>${listingStatusDot(l.status)}</div>
           <div class="item"><div class="label">Цена</div>${fmt(l.price)}</div>
           <div class="item"><div class="label">Город</div>${fmt(l.location)}</div>
           <div class="item"><div class="label">Публикация</div>${fmtDate(l.published_at)} (${fmt(l.published_at_precision)})</div>

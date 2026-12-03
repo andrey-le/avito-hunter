@@ -167,8 +167,8 @@ def main() -> int:
     check("D: no separate reserve header", "<th>Резерв</th>" not in html)
     check("D: no separate delivery header", "<th>Доставка</th>" not in html)
     check("D: status helper", "function listingStatus" in js)
-    check("D: list uses status", "listingStatus(x.status)" in js)
-    check("D: detail uses status", "listingStatus(l.status)" in js)
+    check("D: list uses status dot", "listingStatusDot(x.status)" in js)
+    check("D: detail uses status dot", "listingStatusDot(l.status)" in js)
     check("D: red dot", ".listing-status.red .dot" in css)
     check("D: yellow dot", ".listing-status.yellow .dot" in css)
     check("D: green dot", ".listing-status.green .dot" in css)
@@ -248,16 +248,16 @@ def main() -> int:
         yellow_unknown["description"],
     )
 
-    # G — the dashboard renders the compact dot, the listings page the text.
+    # G — the dashboard and the listings page render the compact dot.
     check(
         "G: dashboard uses status dot",
-        js.count("listingStatusDot(x.status)") >= 3,
+        js.count("listingStatusDot(x.status)") >= 4,
         str(js.count("listingStatusDot(x.status)")),
     )
     check(
-        "G: listings keep status text",
-        js.count("listingStatus(x.status)") >= 1,
-        str(js.count("listingStatus(x.status)")),
+        "G: detail uses status dot",
+        js.count("listingStatusDot(l.status)") >= 1,
+        str(js.count("listingStatusDot(l.status)")),
     )
     check("G: dashboard new section", 'id="events-new"' in html)
 
