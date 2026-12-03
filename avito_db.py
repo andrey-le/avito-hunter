@@ -2393,16 +2393,22 @@ def get_recent_events(
     return {
         "new_listings": with_status(
             rows(
-                "SELECT avito_id, title, price, location, first_seen_at, url, "
-                "is_reserved, shipping_available "
-                "FROM listings ORDER BY first_seen_at DESC LIMIT ?"
+                "SELECT l.avito_id, l.title, l.price, l.location, "
+                "l.first_seen_at, l.url, l.is_reserved, l.shipping_available, "
+                "a.score AS ai_score, a.verdict AS ai_verdict "
+                "FROM listings l "
+                "LEFT JOIN ai_analyses a ON a.listing_id = l.avito_id "
+                "ORDER BY l.first_seen_at DESC LIMIT ?"
             )
         ),
         "price_changes": with_status(
             rows(
                 "SELECT ph.id, ph.avito_id, ph.price, ph.observed_at, "
-                "l.title, l.url, l.is_reserved, l.shipping_available "
-                "FROM price_history ph JOIN listings l ON l.avito_id = ph.avito_id "
+                "l.title, l.url, l.is_reserved, l.shipping_available, "
+                "a.score AS ai_score, a.verdict AS ai_verdict "
+                "FROM price_history ph "
+                "JOIN listings l ON l.avito_id = ph.avito_id "
+                "LEFT JOIN ai_analyses a ON a.listing_id = l.avito_id "
                 "ORDER BY ph.id DESC LIMIT ?"
             )
         ),
@@ -2410,9 +2416,11 @@ def get_recent_events(
             rows(
                 "SELECT h.id, h.avito_id, h.old_value, h.new_value, "
                 "h.observed_at, h.source_text, l.title, "
-                "l.is_reserved, l.shipping_available "
+                "l.is_reserved, l.shipping_available, "
+                "a.score AS ai_score, a.verdict AS ai_verdict "
                 "FROM listing_status_history h "
                 "JOIN listings l ON l.avito_id = h.avito_id "
+                "LEFT JOIN ai_analyses a ON a.listing_id = l.avito_id "
                 "WHERE h.status_type = 'reservation' "
                 "ORDER BY h.id DESC LIMIT ?"
             )

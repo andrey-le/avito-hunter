@@ -162,19 +162,19 @@ async function loadDashboard() {
   const e = data.events;
   $("#events-new").innerHTML = e.new_listings.length
     ? e.new_listings.map((x) => eventItem(
-        `${listingStatus(x.status)} <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
+        `${listingStatus(x.status)} ${aiBadge(x)} <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
         eventMeta([fmt(x.location), fmtDate(x.first_seen_at), avitoLink(x.url)])
       )).join("")
     : `<p class="muted">Нет данных</p>`;
   $("#events-prices").innerHTML = e.price_changes.length
     ? e.price_changes.map((x) => eventItem(
-        `${listingStatus(x.status)} ${fmt(x.title)} — ${fmt(x.price)} ₽`,
+        `${listingStatus(x.status)} ${aiBadge(x)} ${fmt(x.title)} — ${fmt(x.price)} ₽`,
         eventMeta([fmtDate(x.observed_at), avitoLink(x.url)])
       )).join("")
     : `<p class="muted">Нет данных</p>`;
   $("#events-reservations").innerHTML = e.reservation_changes.length
     ? e.reservation_changes.map((x) => eventItem(
-        `${listingStatus(x.status)} ${fmt(x.title)}: ${fmt(x.old_value)} → ${fmt(x.new_value)}`,
+        `${listingStatus(x.status)} ${aiBadge(x)} ${fmt(x.title)}: ${fmt(x.old_value)} → ${fmt(x.new_value)}`,
         `${fmtDate(x.observed_at)} · ${fmt(x.source_text)}`
       )).join("")
     : `<p class="muted">Нет данных</p>`;
@@ -386,11 +386,10 @@ async function loadListings(pageNumber = 1) {
       <td>${fmtDate(x.last_seen_at)}</td>
       <td>${listingStatus(x.status)}</td>
       <td>${aiBadge(x)}</td>
-      <td>${triBadge(x.ready_to_ship)}</td>
       <td>${fmt(x.search_names)}</td>
       <td><a href="${escapeHtml(avitoUrl(x.url))}" target="_blank" rel="noopener">Avito</a></td>
     </tr>
-  `).join("") || `<tr><td colspan="11" class="muted">Нет объявлений</td></tr>`;
+  `).join("") || `<tr><td colspan="10" class="muted">Нет объявлений</td></tr>`;
   renderPagination("#listings-pagination", data, loadListings);
 }
 

@@ -207,6 +207,7 @@ def main() -> int:
             check("listings: status header", "СТАТУС" in headers_upper, str(headers))
             check("listings: no reserve header", "РЕЗЕРВ" not in headers_upper, str(headers))
             check("listings: no delivery header", "ДОСТАВКА" not in headers_upper, str(headers))
+            check("listings: no ready header", "ГОТОВ" not in headers_upper, str(headers))
             check(
                 "listings: four status indicators",
                 page.locator("#listings-table .listing-status").count() == 4,
