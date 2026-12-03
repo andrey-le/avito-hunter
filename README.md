@@ -125,8 +125,9 @@ python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Lo
 - `listing_searches` — связь `(avito_id, search_id)`, `first_found_at`, `last_found_at`; FK на `listings` и `search_queries`.
 - `scheduler_state` — `last_check_at`, `current_search_id`, `last_error`, `started_at`, `stopped_at`.
 - `app_settings` — обычные настройки: Telegram (`telegram_bot_name`, `telegram_chat_id`, `telegram_enabled`, `telegram_notify_*`, `telegram_exclude_reserved`, `telegram_exclude_delivery`), часовой пояс (`display_timezone`), AI-провайдер (`ai_provider_name`, `ai_base_url`, `ai_model`, `ai_temperature`, `ai_max_tokens`, `ai_timeout_seconds`) и автоматический AI-анализ (`ai_auto_enabled`, `ai_auto_max_per_cycle`, `ai_auto_timeout_seconds`, `ai_auto_enabled_at`, `ai_auto_analyzed_total`, `ai_auto_errors_total`, `ai_auto_last_error`, `ai_auto_last_run_at`).
-- `telegram_secrets` — только DPAPI-зашифрованный Bot Token.
-- `ai_secrets` — только DPAPI-зашифрованный API Key AI-провайдера.
+- `secret_settings` — одна строка (`id = 1`) с паролем приложения, солью KDF, числом итераций, версией формата и датами создания/изменения. Пароль генерируется случайно при первом запуске и никогда не выводится в API, HTML и логи.
+- `telegram_secrets` — Bot Token в конверте AES-256-GCM.
+- `ai_secrets` — API Key AI-провайдера в конверте AES-256-GCM.
 - `telegram_outbox` — transactional outbox уведомлений: `event_type`, `event_key`, `payload_json`, `status`, `attempts`, `next_attempt_at`, `sent_at`, `last_error`, `telegram_message_id`.
 - `telegram_delivery_history` — история попыток отправки: `outbox_id`, `attempted_at`, `status`, `http_status`, `error`, `response_json`.
 - `telegram_suppressed_events` — окончательно подавленные фильтрами события: `event_key` (PK), `event_type`, `avito_id`, `reason`, `created_at`. Запись создаётся в той же транзакции, что и импорт объявления; она не попадает в `telegram_outbox` и не отправляется.
@@ -434,7 +435,7 @@ FastAPI не запускает Playwright внутри веб-сервера. �
 Токен:
 
 - хранится отдельно в `telegram_secrets`;
-- шифруется Windows DPAPI (текущий пользователь);
+- шифруется AES-256-GCM ключом, производным от пароля приложения (PBKDF2-HMAC-SHA256);
 - не пишется в `scheduler.log`;
 - не включается в исключения и ответы API.
 
@@ -672,7 +673,7 @@ LM Studio, vLLM и другие совместимые серверы; конк�
 
 API Key:
 
-- хранится только в `ai_secrets` в DPAPI-зашифрованном виде;
+- хранится только в `ai_secrets` в зашифрованном виде (AES-256-GCM);
 - не возвращается через API, HTML или JavaScript;
 - при повторном сохранении без ввода ключа существующий ключ сохраняется;
 - заменить ключ можно вводом нового значения, удалить — кнопкой «Удалить ключ»
@@ -1045,9 +1046,10 @@ python tests\test_search_telegram_settings.py
 python tests\test_search_telegram_web.py
 python tests\test_search_telegram_ui.py
 python tests\test_ai_auto.py
+python tests\test_secret_store.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 25/25 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 25/25 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–T: 120/120 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1385,6 +1387,70 @@ Avito отдаёт дату как относительный текст в `[da
 | `5` | Карточки не найдены, структура отличается |
 | `130` | Прервано пользователем |
 
+## Секреты
+
+Все секреты хранятся в одной SQLite-базе. Отдельных файлов мастер-ключей,
+DPAPI, системных хранилищ ключей, Docker Secrets и внешних сервисов нет.
+
+### Структура
+
+| Таблица | Содержимое |
+|---|---|
+| `secret_settings` | одна строка `id = 1`: `app_password`, `kdf_salt`, `kdf_iterations`, `format_version`, `created_at`, `updated_at` |
+| `telegram_secrets` | `bot_token` в конверте AES-256-GCM |
+| `ai_secrets` | `api_key` в конверте AES-256-GCM |
+
+Пароль приложения генерируется случайно (`secrets.token_urlsafe(32)`) при
+первом запуске и хранится в `secret_settings` в открытом виде — иначе
+приложение не смогло бы расшифровать секреты без участия пользователя.
+Пароль никогда не выводится в API, HTML и логи.
+
+### Шифрование
+
+- ключ: PBKDF2-HMAC-SHA256(`app_password`, `kdf_salt`, `kdf_iterations`) → 32 байта;
+- алгоритм: AES-256-GCM, уникальный случайный nonce (12 байт) на каждое значение;
+- конверт: `b"AHSE" | version(1) | nonce(12) | ciphertext + tag(16)`;
+- AAD привязан к логическому имени секрета (`telegram:bot_token`, `ai:api_key`),
+  поэтому конверт нельзя переставить между таблицами;
+- при расшифровке проверяется тег GCM: повреждённое или подменённое значение
+  даёт `SecretDecryptionError`, а не «мусор».
+
+### Важное ограничение
+
+Пароль и зашифрованные секреты лежат в **одной и той же** базе. Любой, кто
+получил полную копию файла SQLite, может прочитать пароль и расшифровать все
+секреты. Шифрование защищает от частичной утечки (дамп отдельной таблицы,
+лог, просмотр базы в DB Browser, резервная копия без `secret_settings`) и
+обеспечивает контроль целостности, но **не защищает от кражи всей базы**.
+Не следует описывать этот механизм как защиту от компрометации сервера.
+
+### Миграция со старого формата
+
+Старые значения, зашифрованные Windows DPAPI, переносятся автоматически при
+первом запуске на Windows (`avito_db.init_secrets()`):
+
+1. значение расшифровывается DPAPI;
+2. шифруется AES-256-GCM и проверяется обратной расшифровкой;
+3. только после этого строка обновляется — в одной транзакции;
+4. обновление проверяется внутри той же транзакции; при ошибке — откат.
+
+Миграция идемпотентна: повторный запуск ничего не меняет. Значение, которое
+не удалось расшифровать (например, DPAPI-блоб другой учётной записи Windows),
+остаётся нетронутым и не блокирует остальные. На Linux/в Docker старые
+DPAPI-значения расшифровать невозможно — их нужно один раз перенести на
+Windows либо ввести заново.
+
+### API модуля
+
+Все операции идут через `secret_store.py`:
+
+`ensure_initialized`, `has_settings`, `get_password`, `set_password`,
+`get_secret`, `set_secret`, `delete_secret`, `secret_exists`, `list_secrets`,
+`migrate_legacy_secrets`.
+
+`web_app.py`, `telegram_notifier.py`, `ai_provider.py` и остальные модули
+криптографию не дублируют.
+
 ## Ограничения
 
 - Одна страница за запуск.
@@ -1401,7 +1467,7 @@ Avito отдаёт дату как относительный текст в `[da
 - `/models` не является обязательным: если сервер его не поддерживает, модель указывается вручную.
 - Некоторые OpenAI Compatible серверы не поддерживают `temperature` или `max_tokens`; в этом случае возвращается ошибка провайдера без скрытых повторных запросов с изменёнными параметрами.
 - JSON Schema и Structured Outputs не предполагаются обязательными; их поддержка будет учитываться отдельно при развитии анализатора.
-- API Key AI-провайдера, как и Telegram Bot Token, шифруется Windows DPAPI и доступен только текущему пользователю Windows.
+- API Key AI-провайдера, как и Telegram Bot Token, хранится в SQLite в конверте AES-256-GCM; ключ шифрования производится из пароля приложения, который лежит в той же базе (см. раздел «Секреты»).
 - Нет stealth-плагинов, подмены User-Agent/Canvas/WebGL, прокси и CAPTCHA-solving.
 - Модуль не авторизуется и не открывает скрытые разделы.
 - Селекторы привязаны к фактической разметке Avito на дату проверки и могут измениться.

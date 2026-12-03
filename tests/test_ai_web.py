@@ -106,8 +106,9 @@ def main() -> int:
     blob = conn.execute(
         "SELECT value FROM ai_secrets WHERE key = 'api_key'"
     ).fetchone()["value"]
+    decrypted = avito_db.get_ai_api_key(conn)
     check("B: key not plaintext", TOKEN.encode() not in blob)
-    check("B: DPAPI roundtrip", avito_db.unprotect_secret(blob) == TOKEN)
+    check("B: secret roundtrip", decrypted == TOKEN)
     conn.close()
 
     # C — persistence after restart.

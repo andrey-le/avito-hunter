@@ -251,6 +251,7 @@ def create_app(
         conn = avito_db.connect(resolved_db)
         try:
             avito_db.init_db(conn)
+            avito_db.init_secrets(conn)
         finally:
             conn.close()
         app.state.db_initialized = True

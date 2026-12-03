@@ -5,10 +5,13 @@
 __pycache__/
 *.py[cod]
 results/
+backups/
+secrets/
 *.db-journal
 *.db-wal
 *.db-shm
 tests/_*.db
+tests/_test_*
 scheduler.log
 scheduler_collector.log
 *.lock

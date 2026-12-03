@@ -58,6 +58,7 @@ DELETE_ORDER: tuple[str, ...] = (
 PRESERVED_TABLES: tuple[str, ...] = (
     "search_queries",
     "app_settings",
+    "secret_settings",
     "telegram_secrets",
     "ai_secrets",
     "ai_profiles",

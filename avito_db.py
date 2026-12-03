@@ -9,9 +9,7 @@ already extracted announcement dictionaries here.  Unknown tri-state values
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
-import os
 import re
 import sqlite3
 import sys
@@ -19,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import secret_store
 
 DEFAULT_DB_PATH = Path("avito_hunter.db")
 DEFAULT_TIMEZONE = "Europe/Moscow"
@@ -345,6 +345,19 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS secret_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                app_password TEXT NOT NULL,
+                kdf_salt BLOB NOT NULL,
+                kdf_iterations INTEGER NOT NULL,
+                format_version INTEGER NOT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS telegram_outbox (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 event_type TEXT NOT NULL,
@@ -441,6 +454,16 @@ def init_db(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_ai_analyses_analyzed_at "
             "ON ai_analyses(analyzed_at)"
         )
+
+
+def init_secrets(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Prepare the secret store and migrate legacy DPAPI values.
+
+    Safe to call on every start: the settings row is created once and the
+    migration is a no-op when there is nothing left to convert.
+    """
+    secret_store.ensure_initialized(conn)
+    return secret_store.migrate_legacy_secrets(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -1885,93 +1908,6 @@ def get_scan_history(
     ).fetchall()
 
 
-class _DATA_BLOB(ctypes.Structure):
-    _fields_ = [
-        ("cbData", ctypes.c_ulong),
-        ("pbData", ctypes.POINTER(ctypes.c_char)),
-    ]
-
-
-def _make_blob(data: bytes) -> tuple[_DATA_BLOB, Any]:
-    buffer = ctypes.create_string_buffer(data)
-    return (
-        _DATA_BLOB(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))),
-        buffer,
-    )
-
-
-def protect_secret(secret: str) -> bytes:
-    """Encrypt a secret with Windows DPAPI (current user scope)."""
-    if os.name != "nt":
-        raise RuntimeError("DPAPI is available only on Windows")
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
-    crypt32.CryptProtectData.argtypes = [
-        ctypes.POINTER(_DATA_BLOB),
-        ctypes.c_wchar_p,
-        ctypes.POINTER(_DATA_BLOB),
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_ulong,
-        ctypes.POINTER(_DATA_BLOB),
-    ]
-    crypt32.CryptProtectData.restype = ctypes.c_int
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-    in_blob, in_buffer = _make_blob(secret.encode("utf-8"))
-    out_blob = _DATA_BLOB()
-    if not crypt32.CryptProtectData(
-        ctypes.byref(in_blob),
-        None,
-        None,
-        None,
-        None,
-        0x1,
-        ctypes.byref(out_blob),
-    ):
-        raise ctypes.WinError()
-    try:
-        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
-    finally:
-        kernel32.LocalFree(out_blob.pbData)
-
-
-def unprotect_secret(blob: bytes) -> str:
-    """Decrypt a DPAPI-protected secret."""
-    if os.name != "nt":
-        raise RuntimeError("DPAPI is available only on Windows")
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
-    crypt32.CryptUnprotectData.argtypes = [
-        ctypes.POINTER(_DATA_BLOB),
-        ctypes.POINTER(ctypes.c_wchar_p),
-        ctypes.POINTER(_DATA_BLOB),
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_ulong,
-        ctypes.POINTER(_DATA_BLOB),
-    ]
-    crypt32.CryptUnprotectData.restype = ctypes.c_int
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-    in_blob, in_buffer = _make_blob(blob)
-    out_blob = _DATA_BLOB()
-    if not crypt32.CryptUnprotectData(
-        ctypes.byref(in_blob),
-        None,
-        None,
-        None,
-        None,
-        0x1,
-        ctypes.byref(out_blob),
-    ):
-        raise ctypes.WinError()
-    try:
-        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8")
-    finally:
-        kernel32.LocalFree(out_blob.pbData)
-
-
 def set_scheduler_state(
     conn: sqlite3.Connection, key: str, value: str | None
 ) -> None:
@@ -2053,12 +1989,7 @@ def get_telegram_settings(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def get_telegram_token(conn: sqlite3.Connection) -> str | None:
-    row = conn.execute(
-        "SELECT value FROM telegram_secrets WHERE key = 'bot_token'"
-    ).fetchone()
-    if row is None:
-        return None
-    return unprotect_secret(row["value"])
+    return secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
 
 
 def set_telegram_settings(
@@ -2076,6 +2007,7 @@ def set_telegram_settings(
     exclude_reserved: bool = False,
     exclude_delivery: bool = False,
 ) -> dict[str, Any]:
+    secret_store.ensure_initialized(conn)
     now = utcnow()
     values = {
         "telegram_bot_name": bot_name,
@@ -2101,19 +2033,10 @@ def set_telegram_settings(
                 (key, value, now),
             )
         if clear_token:
-            conn.execute(
-                "DELETE FROM telegram_secrets WHERE key = 'bot_token'"
-            )
+            secret_store.delete_secret(conn, secret_store.TELEGRAM_TOKEN)
         elif bot_token:
-            encrypted = protect_secret(bot_token)
-            conn.execute(
-                """
-                INSERT INTO telegram_secrets(key, value, updated_at)
-                VALUES('bot_token', ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value, updated_at = excluded.updated_at
-                """,
-                (encrypted, now),
+            secret_store.set_secret(
+                conn, secret_store.TELEGRAM_TOKEN, bot_token
             )
     return get_telegram_settings(conn)
 
@@ -2123,7 +2046,7 @@ def clear_telegram_settings(conn: sqlite3.Connection) -> None:
         conn.execute(
             "DELETE FROM app_settings WHERE key LIKE 'telegram_%'"
         )
-        conn.execute("DELETE FROM telegram_secrets WHERE key = 'bot_token'")
+        secret_store.delete_secret(conn, secret_store.TELEGRAM_TOKEN)
 
 
 AI_PROVIDER_DEFAULT_NAME = "AI Provider"
@@ -2181,12 +2104,7 @@ def get_ai_settings(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def get_ai_api_key(conn: sqlite3.Connection) -> str | None:
-    row = conn.execute(
-        "SELECT value FROM ai_secrets WHERE key = 'api_key'"
-    ).fetchone()
-    if row is None:
-        return None
-    return unprotect_secret(row["value"])
+    return secret_store.get_secret(conn, secret_store.AI_API_KEY)
 
 
 def set_ai_settings(
@@ -2200,7 +2118,8 @@ def set_ai_settings(
     api_key: str | None = None,
     clear_api_key: bool = False,
 ) -> dict[str, Any]:
-    """Persist AI provider settings; the API key is DPAPI-encrypted."""
+    """Persist AI provider settings; the API key is AES-256-GCM encrypted."""
+    secret_store.ensure_initialized(conn)
     now = utcnow()
     values = {
         "ai_provider_name": provider_name.strip(),
@@ -2222,24 +2141,15 @@ def set_ai_settings(
                 (key, value, now),
             )
         if clear_api_key:
-            conn.execute("DELETE FROM ai_secrets WHERE key = 'api_key'")
+            secret_store.delete_secret(conn, secret_store.AI_API_KEY)
         elif api_key:
-            encrypted = protect_secret(api_key)
-            conn.execute(
-                """
-                INSERT INTO ai_secrets(key, value, updated_at)
-                VALUES('api_key', ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value, updated_at = excluded.updated_at
-                """,
-                (encrypted, now),
-            )
+            secret_store.set_secret(conn, secret_store.AI_API_KEY, api_key)
     return get_ai_settings(conn)
 
 
 def clear_ai_api_key(conn: sqlite3.Connection) -> None:
     with conn:
-        conn.execute("DELETE FROM ai_secrets WHERE key = 'api_key'")
+        secret_store.delete_secret(conn, secret_store.AI_API_KEY)
 
 
 # ----------------------------------------------------------------------

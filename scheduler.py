@@ -552,6 +552,7 @@ class Scheduler:
     def _connect(self):
         conn = avito_db.connect(self.db_path)
         avito_db.init_db(conn)
+        avito_db.init_secrets(conn)
         return conn
 
     def due_searches(self, conn: Any, now: str | None = None) -> list[Any]:

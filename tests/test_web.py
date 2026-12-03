@@ -327,9 +327,10 @@ def main() -> int:
     blob = conn.execute(
         "SELECT value FROM telegram_secrets WHERE key = 'bot_token'"
     ).fetchone()["value"]
+    decrypted = avito_db.get_telegram_token(conn)
     conn.close()
     check("O: token not plaintext in DB", token.encode() not in blob)
-    check("O: DPAPI roundtrip", avito_db.unprotect_secret(blob) == token)
+    check("O: secret roundtrip", decrypted == token)
     for log_path in (ROOT / "scheduler.log", ROOT / "scheduler_collector.log"):
         if log_path.exists():
             check(
