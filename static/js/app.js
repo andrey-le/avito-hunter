@@ -795,6 +795,45 @@ async function saveAISettings() {
   return data;
 }
 
+function renderAIAutoStatus(data) {
+  const el = $("#ai-auto-status");
+  if (!el) return;
+  const parts = [
+    data.enabled ? "Автоматический анализ включён" : "Автоматический анализ выключен",
+    `за цикл: ${data.max_per_cycle ?? 5}`,
+    `таймаут: ${data.timeout_seconds ?? 120} с`,
+    `ожидает анализа: ${data.pending ?? 0}`,
+  ];
+  if (data.last_run_at) parts.push(`последний запуск: ${fmtDate(data.last_run_at)}`);
+  el.textContent = parts.join(" · ");
+}
+
+async function loadAIAuto() {
+  const data = await api("/api/settings/ai/auto");
+  $("#ai-auto-enabled").checked = Boolean(data.enabled);
+  $("#ai-auto-max-per-cycle").value = data.max_per_cycle ?? 5;
+  $("#ai-auto-timeout").value = data.timeout_seconds ?? 120;
+  renderAIAutoStatus(data);
+}
+
+async function saveAIAuto(event) {
+  event.preventDefault();
+  try {
+    const data = await api("/api/settings/ai/auto", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: $("#ai-auto-enabled").checked,
+        max_per_cycle: Number($("#ai-auto-max-per-cycle").value || 5),
+        timeout_seconds: Number($("#ai-auto-timeout").value || 120),
+      }),
+    });
+    renderAIAutoStatus(data);
+    toast("Настройки автоматического анализа сохранены");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 async function saveAI(event) {
   event.preventDefault();
   try {
@@ -910,16 +949,24 @@ async function loadAIStats() {
   try {
     const data = await api("/api/ai/stats");
     const verdicts = data.by_verdict || {};
+    const auto = data.auto || {};
     root.innerHTML = [
       statCard("Проанализировано", data.total_analyzed ?? 0),
       statCard("Средний score", data.average_score ?? "—"),
       statCard("Без анализа", data.unanalyzed ?? 0),
+      statCard("Авто-анализ", auto.enabled ? "включён" : "выключен"),
+      statCard("Авто проанализировано", auto.analyzed_total ?? 0),
+      statCard("Ожидает анализа", auto.pending ?? 0),
+      statCard("Ошибок авто", auto.errors_total ?? 0),
       statCard("priority", verdicts.priority ?? 0),
       statCard("interesting", verdicts.interesting ?? 0),
       statCard("questionable", verdicts.questionable ?? 0),
       statCard("uninteresting", verdicts.uninteresting ?? 0),
       statCard("insufficient_data", verdicts.insufficient_data ?? 0),
     ].join("");
+    if (auto.last_error) {
+      root.innerHTML += `<p class="muted">Последняя ошибка авто-анализа: ${escapeHtml(auto.last_error)}</p>`;
+    }
   } catch (error) {
     root.innerHTML = `<p class="muted">Не удалось получить AI-статистику: ${escapeHtml(error.message)}</p>`;
   }
@@ -1198,6 +1245,7 @@ function bindCommon() {
   $("#telegram-test")?.addEventListener("click", testTelegram);
   $("#timezone-form")?.addEventListener("submit", saveTimezone);
   $("#ai-form")?.addEventListener("submit", saveAI);
+  $("#ai-auto-form")?.addEventListener("submit", saveAIAuto);
   $("#ai-check")?.addEventListener("click", checkAI);
   $("#ai-models")?.addEventListener("click", loadAIModels);
   $("#ai-clear-key")?.addEventListener("click", clearAIKey);
@@ -1228,7 +1276,7 @@ async function init() {
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") await loadScheduler();
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadMaintenance(); }
+    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadMaintenance(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {

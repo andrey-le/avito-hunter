@@ -941,6 +941,23 @@ def get_ai_analysis_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "by_verdict": by_verdict,
         "average_score": round(float(average), 1) if average is not None else None,
         "unanalyzed": unanalyzed,
+        "auto": _ai_auto_stats(conn),
+    }
+
+
+def _ai_auto_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Automatic analysis counters for the AI section of the UI."""
+    auto = get_ai_auto_settings(conn)
+    since = auto["enabled_at"]
+    return {
+        "enabled": auto["enabled"],
+        "analyzed_total": auto["analyzed_total"],
+        "errors_total": auto["errors_total"],
+        "pending": count_ai_auto_pending(conn, since) if since else 0,
+        "max_per_cycle": auto["max_per_cycle"],
+        "timeout_seconds": auto["timeout_seconds"],
+        "last_error": auto["last_error"],
+        "last_run_at": auto["last_run_at"],
     }
 
 
@@ -2114,6 +2131,13 @@ AI_PROVIDER_DEFAULT_TEMPERATURE = 0.1
 AI_PROVIDER_DEFAULT_MAX_TOKENS = 4096
 AI_PROVIDER_DEFAULT_TIMEOUT_SECONDS = 120
 
+# Automatic AI analysis of newly discovered listings (stage AI-4).
+AI_AUTO_DEFAULT_MAX_PER_CYCLE = 5
+AI_AUTO_DEFAULT_TIMEOUT_SECONDS = 120
+AI_AUTO_MAX_PER_CYCLE = 50
+AI_AUTO_MIN_TIMEOUT_SECONDS = 10
+AI_AUTO_MAX_TIMEOUT_SECONDS = 600
+
 
 def _setting_float(
     conn: sqlite3.Connection, key: str, default: float
@@ -2216,6 +2240,183 @@ def set_ai_settings(
 def clear_ai_api_key(conn: sqlite3.Connection) -> None:
     with conn:
         conn.execute("DELETE FROM ai_secrets WHERE key = 'api_key'")
+
+
+# ----------------------------------------------------------------------
+# Automatic AI analysis settings and queue (stage AI-4)
+# ----------------------------------------------------------------------
+def _upsert_app_setting(
+    conn: sqlite3.Connection, key: str, value: str, now: str
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO app_settings(key, value, updated_at)
+        VALUES(?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value, updated_at = excluded.updated_at
+        """,
+        (key, value, now),
+    )
+
+
+def _bump_app_setting(
+    conn: sqlite3.Connection, key: str, delta: int, now: str
+) -> None:
+    """Atomically add *delta* to an integer setting stored as text."""
+    conn.execute(
+        """
+        INSERT INTO app_settings(key, value, updated_at)
+        VALUES(?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+            value = CAST(CAST(app_settings.value AS INTEGER) + ? AS TEXT),
+            updated_at = excluded.updated_at
+        """,
+        (key, str(int(delta)), now, int(delta)),
+    )
+
+
+def get_ai_auto_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return automatic AI analysis settings with safe defaults."""
+    return {
+        "enabled": _setting_bool(conn, "ai_auto_enabled"),
+        "max_per_cycle": _setting_int(
+            conn, "ai_auto_max_per_cycle", AI_AUTO_DEFAULT_MAX_PER_CYCLE
+        ),
+        "timeout_seconds": _setting_int(
+            conn, "ai_auto_timeout_seconds", AI_AUTO_DEFAULT_TIMEOUT_SECONDS
+        ),
+        "enabled_at": get_app_setting(conn, "ai_auto_enabled_at") or "",
+        "analyzed_total": _setting_int(conn, "ai_auto_analyzed_total", 0),
+        "errors_total": _setting_int(conn, "ai_auto_errors_total", 0),
+        "last_error": get_app_setting(conn, "ai_auto_last_error") or "",
+        "last_run_at": get_app_setting(conn, "ai_auto_last_run_at") or "",
+    }
+
+
+def set_ai_auto_settings(
+    conn: sqlite3.Connection,
+    enabled: bool,
+    max_per_cycle: int | None = None,
+    timeout_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Validate and persist automatic AI analysis settings.
+
+    Enabling the feature records ``ai_auto_enabled_at``.  Only listings first
+    seen after that moment are eligible, so switching the feature on never
+    triggers a mass re-analysis of the accumulated database.
+    """
+    current = get_ai_auto_settings(conn)
+    max_per_cycle = (
+        current["max_per_cycle"]
+        if max_per_cycle is None
+        else int(max_per_cycle)
+    )
+    timeout_seconds = (
+        current["timeout_seconds"]
+        if timeout_seconds is None
+        else int(timeout_seconds)
+    )
+    if not 1 <= max_per_cycle <= AI_AUTO_MAX_PER_CYCLE:
+        raise ValueError(
+            f"ai_auto_max_per_cycle должен быть от 1 до {AI_AUTO_MAX_PER_CYCLE}"
+        )
+    if not AI_AUTO_MIN_TIMEOUT_SECONDS <= timeout_seconds <= AI_AUTO_MAX_TIMEOUT_SECONDS:
+        raise ValueError(
+            "ai_auto_timeout_seconds должен быть от "
+            f"{AI_AUTO_MIN_TIMEOUT_SECONDS} до {AI_AUTO_MAX_TIMEOUT_SECONDS}"
+        )
+
+    now = utcnow()
+    with conn:
+        _upsert_app_setting(
+            conn, "ai_auto_enabled", "1" if enabled else "0", now
+        )
+        _upsert_app_setting(
+            conn, "ai_auto_max_per_cycle", str(max_per_cycle), now
+        )
+        _upsert_app_setting(
+            conn, "ai_auto_timeout_seconds", str(timeout_seconds), now
+        )
+        if enabled and not current["enabled"]:
+            _upsert_app_setting(conn, "ai_auto_enabled_at", now, now)
+    return get_ai_auto_settings(conn)
+
+
+def set_ai_auto_enabled_at(conn: sqlite3.Connection, value: str) -> None:
+    with conn:
+        _upsert_app_setting(conn, "ai_auto_enabled_at", value, utcnow())
+
+
+def record_ai_auto_result(
+    conn: sqlite3.Connection, ok: bool, error: str | None = None
+) -> None:
+    """Update the automatic analysis counters after one attempt."""
+    now = utcnow()
+    with conn:
+        if ok:
+            _bump_app_setting(conn, "ai_auto_analyzed_total", 1, now)
+        else:
+            _bump_app_setting(conn, "ai_auto_errors_total", 1, now)
+            _upsert_app_setting(
+                conn, "ai_auto_last_error", (error or "")[:500], now
+            )
+
+
+def mark_ai_auto_run(conn: sqlite3.Connection) -> None:
+    now = utcnow()
+    with conn:
+        _upsert_app_setting(conn, "ai_auto_last_run_at", now, now)
+
+
+_AI_AUTO_CANDIDATE_WHERE = """
+    l.first_seen_at IS NOT NULL
+    AND l.first_seen_at >= ?
+    AND NOT EXISTS (
+        SELECT 1 FROM ai_analyses a WHERE a.listing_id = l.avito_id
+    )
+    AND EXISTS (
+        SELECT 1
+        FROM listing_searches ls
+        JOIN search_queries sq ON sq.id = ls.search_id
+        JOIN ai_profiles p ON p.id = sq.ai_profile_id
+        WHERE ls.avito_id = l.avito_id AND p.enabled = 1
+    )
+"""
+
+
+def list_ai_auto_candidates(
+    conn: sqlite3.Connection, since: str, limit: int
+) -> list[sqlite3.Row]:
+    """List new listings that still need an automatic AI analysis.
+
+    A listing is eligible when it was first seen at or after *since*, has no
+    stored AI result yet and is linked to at least one search whose AI profile
+    is enabled.  Ordering is deterministic: oldest first, then by id.
+    """
+    if not since:
+        return []
+    return conn.execute(
+        f"""
+        SELECT l.avito_id, l.first_seen_at
+        FROM listings l
+        WHERE {_AI_AUTO_CANDIDATE_WHERE}
+        ORDER BY l.first_seen_at ASC, l.avito_id ASC
+        LIMIT ?
+        """,
+        (since, max(1, int(limit))),
+    ).fetchall()
+
+
+def count_ai_auto_pending(conn: sqlite3.Connection, since: str) -> int:
+    """Count listings that are still waiting for an automatic analysis."""
+    if not since:
+        return 0
+    return int(
+        conn.execute(
+            f"SELECT COUNT(*) FROM listings l WHERE {_AI_AUTO_CANDIDATE_WHERE}",
+            (since,),
+        ).fetchone()[0]
+    )
 
 
 def schedule_search_now(conn: sqlite3.Connection, search_id: int) -> bool:

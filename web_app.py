@@ -160,6 +160,12 @@ class AISettingsUpdate(BaseModel):
         return value
 
 
+class AIAutoSettingsUpdate(BaseModel):
+    enabled: bool = False
+    max_per_cycle: int | None = Field(default=None, ge=1, le=50)
+    timeout_seconds: int | None = Field(default=None, ge=10, le=600)
+
+
 class AIProfileCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
@@ -910,6 +916,34 @@ def create_app(
     def api_clear_ai_key(conn=Depends(get_conn)):
         avito_db.clear_ai_api_key(conn)
         return avito_db.get_ai_settings(conn)
+
+    def ai_auto_payload(conn) -> dict[str, Any]:
+        settings = avito_db.get_ai_auto_settings(conn)
+        settings["pending"] = (
+            avito_db.count_ai_auto_pending(conn, settings["enabled_at"])
+            if settings["enabled_at"]
+            else 0
+        )
+        return localize(settings, conn)
+
+    @app.get("/api/settings/ai/auto")
+    def api_get_ai_auto(conn=Depends(get_conn)):
+        return ai_auto_payload(conn)
+
+    @app.put("/api/settings/ai/auto")
+    def api_set_ai_auto(
+        payload: AIAutoSettingsUpdate, conn=Depends(get_conn)
+    ):
+        try:
+            avito_db.set_ai_auto_settings(
+                conn,
+                enabled=payload.enabled,
+                max_per_cycle=payload.max_per_cycle,
+                timeout_seconds=payload.timeout_seconds,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ai_auto_payload(conn)
 
     @app.post("/api/settings/ai/check")
     def api_check_ai(conn=Depends(get_conn)):

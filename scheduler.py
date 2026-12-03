@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+import ai_auto_analysis
 import avito_db
 import telegram_notifier
 
@@ -510,6 +511,7 @@ class Scheduler:
         wake_event: threading.Event | None = None,
         run_guard: threading.Lock | None = None,
         headless: bool = True,
+        auto_analysis: ai_auto_analysis.AutoAnalysisRunner | None = None,
     ):
         self.db_path = Path(db_path).resolve()
         self.headless = bool(headless)
@@ -524,6 +526,9 @@ class Scheduler:
         self.delay_seconds = max(0, int(delay_seconds))
         self.poll_seconds = max(1, int(poll_seconds))
         self.logger = logger or logging.getLogger("avito_scheduler")
+        self.auto_analysis = auto_analysis or ai_auto_analysis.AutoAnalysisRunner(
+            db_path=self.db_path, logger=self.logger
+        )
         self.stop_event = threading.Event()
         self.wake_event = wake_event or threading.Event()
         self.run_guard = run_guard or threading.Lock()
@@ -594,6 +599,10 @@ class Scheduler:
             finally:
                 self.is_collecting.clear()
                 self.current_search_id = None
+                # The scan is committed at this point: let the automatic AI
+                # worker pick up the listings it has just discovered.  The
+                # call only sets an event and never blocks the scheduler.
+                self.auto_analysis.trigger()
 
     def _run_one_inner(self, conn: Any, search: Any) -> RunResult:
         search_id = int(search["id"])
@@ -823,10 +832,15 @@ class Scheduler:
                         self._wait(self.delay_seconds)
         finally:
             conn.close()
+        if not dry_run:
+            # ``--once`` exits right after this call, so the automatic AI step
+            # runs synchronously instead of in the background worker.
+            self.auto_analysis.run_cycle()
         return results
 
     def run_forever(self) -> None:
         conn = self._connect()
+        self.auto_analysis.start()
         try:
             while not self.stop_event.is_set():
                 if self.stop_file.exists():
@@ -863,6 +877,7 @@ class Scheduler:
                 if self.delay_seconds:
                     self._wait(self.delay_seconds)
         finally:
+            self.auto_analysis.stop()
             conn.close()
 
 

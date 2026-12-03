@@ -317,6 +317,28 @@
         <button type="button" class="btn danger" id="ai-clear-key">Удалить ключ</button>
       </div>
     </form>
+
+    <div class="ai-auto-block">
+      <h3>Автоматический анализ новых объявлений</h3>
+      <p class="muted">
+        Анализируются только объявления, впервые найденные после включения.
+        Ручной анализ и повторный анализ работают независимо.
+      </p>
+      <form id="ai-auto-form">
+        <label class="checkbox">
+          <input id="ai-auto-enabled" type="checkbox">
+          Включить автоматический анализ
+        </label>
+        <div class="ai-params">
+          <label>Объявлений за цикл<input id="ai-auto-max-per-cycle" type="number" min="1" max="50" value="5"></label>
+          <label>Таймаут анализа, сек<input id="ai-auto-timeout" type="number" min="10" max="600" value="120"></label>
+        </div>
+        <p class="muted" id="ai-auto-status">Автоматический анализ выключен</p>
+        <div class="actions">
+          <button type="submit" class="btn">Сохранить</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <div class="panel telegram-history-panel">

@@ -124,7 +124,7 @@ python public_search_probe.py "<URL>" --browser-path "C:\Users\<user>\AppData\Lo
 - `ai_analyses` — одна актуальная AI-запись на объявление: `id`, `listing_id` (UNIQUE, FK на `listings` с `ON DELETE CASCADE`), `profile_id` (FK на `ai_profiles` с `ON DELETE SET NULL`), `profile_version`, `model`, `schema_version`, `score`, `verdict`, `confidence`, `result_json`, `analyzed_at`.
 - `listing_searches` — связь `(avito_id, search_id)`, `first_found_at`, `last_found_at`; FK на `listings` и `search_queries`.
 - `scheduler_state` — `last_check_at`, `current_search_id`, `last_error`, `started_at`, `stopped_at`.
-- `app_settings` — обычные настройки: Telegram (`telegram_bot_name`, `telegram_chat_id`, `telegram_enabled`, `telegram_notify_*`, `telegram_exclude_reserved`, `telegram_exclude_delivery`), часовой пояс (`display_timezone`) и AI-провайдер (`ai_provider_name`, `ai_base_url`, `ai_model`, `ai_temperature`, `ai_max_tokens`, `ai_timeout_seconds`).
+- `app_settings` — обычные настройки: Telegram (`telegram_bot_name`, `telegram_chat_id`, `telegram_enabled`, `telegram_notify_*`, `telegram_exclude_reserved`, `telegram_exclude_delivery`), часовой пояс (`display_timezone`), AI-провайдер (`ai_provider_name`, `ai_base_url`, `ai_model`, `ai_temperature`, `ai_max_tokens`, `ai_timeout_seconds`) и автоматический AI-анализ (`ai_auto_enabled`, `ai_auto_max_per_cycle`, `ai_auto_timeout_seconds`, `ai_auto_enabled_at`, `ai_auto_analyzed_total`, `ai_auto_errors_total`, `ai_auto_last_error`, `ai_auto_last_run_at`).
 - `telegram_secrets` — только DPAPI-зашифрованный Bot Token.
 - `ai_secrets` — только DPAPI-зашифрованный API Key AI-провайдера.
 - `telegram_outbox` — transactional outbox уведомлений: `event_type`, `event_key`, `payload_json`, `status`, `attempts`, `next_attempt_at`, `sent_at`, `last_error`, `telegram_message_id`.
@@ -798,8 +798,10 @@ API:
 
 ### AI-анализ объявлений
 
-На этом этапе реализован ручной анализ и повторный анализ. Автоматического
-анализа при появлении объявления, фоновых повторов и массового анализа нет.
+Ручной анализ и повторный анализ доступны всегда. Автоматический анализ новых
+объявлений — отдельная опция (по умолчанию выключена), см. раздел
+«Автоматический AI-анализ новых объявлений». Массового анализа накопленной базы
+и автоматических повторов нет.
 
 Хранение:
 
@@ -830,7 +832,9 @@ API:
 
 - `GET /api/listings/{avito_id}/ai-analysis` — текущий результат или `null`;
 - `POST /api/listings/{avito_id}/ai-analysis` — выполнить/повторить анализ;
-- `GET /api/ai/stats` — статистика;
+- `GET /api/ai/stats` — статистика (включая блок `auto`);
+- `GET /api/settings/ai/auto` — настройки автоматического анализа;
+- `PUT /api/settings/ai/auto` — сохранить настройки автоматического анализа;
 - `GET /api/listings` — фильтры `ai_verdict`, `ai_score_min`,
   `ai_score_max`, `ai_analyzed`.
 
@@ -844,7 +848,65 @@ UI:
 - в списке объявлений — компактная колонка AI (score + verdict);
 - фильтры по verdict, диапазону score и наличию анализа;
 - на `/ai-profiles` — компактная статистика: проанализировано, средний score,
-  без анализа и количество по каждому verdict.
+  без анализа, количество по каждому verdict и блок автоматического анализа
+  (включён/выключен, проанализировано автоматически, ожидает анализа, ошибок).
+
+### Автоматический AI-анализ новых объявлений
+
+Опция по умолчанию **выключена**. Включается на `/settings` в разделе
+«AI-провайдер» → «Автоматический анализ новых объявлений».
+
+Настройки (`app_settings`):
+
+| Ключ | По умолчанию | Назначение |
+|---|---|---|
+| `ai_auto_enabled` | `0` | включить автоматический анализ |
+| `ai_auto_max_per_cycle` | `5` | максимум объявлений за один цикл (1–50) |
+| `ai_auto_timeout_seconds` | `120` | таймаут одного анализа, сек (10–600) |
+| `ai_auto_enabled_at` | — | момент включения; более ранние объявления не анализируются |
+| `ai_auto_analyzed_total` | `0` | счётчик успешных автоматических анализов |
+| `ai_auto_errors_total` | `0` | счётчик ошибок |
+| `ai_auto_last_error` | — | текст последней ошибки (без секретов) |
+| `ai_auto_last_run_at` | — | время последнего цикла |
+
+Условия анализа объявления:
+
+1. AI Provider настроен (`base_url` и `model` заданы);
+2. объявление впервые найдено **после** `ai_auto_enabled_at`;
+3. у объявления ещё нет записи в `ai_analyses`;
+4. существует хотя бы один поиск с включённым AI-профилем.
+
+Если подходящих поисков несколько, берётся профиль **первого поиска по ID**
+(`ORDER BY sq.id ASC`). Это детерминированное правило только для автоматического
+режима; ручной выбор профиля не изменился.
+
+Момент запуска:
+
+- сборщик Playwright никогда не обращается к AI;
+- после завершения сбора и записи результатов в SQLite `Scheduler` вызывает
+  `AutoAnalysisRunner.trigger()`;
+- анализ выполняется в отдельном фоновом потоке `avito-ai-auto`, поэтому
+  медленный провайдер не блокирует следующий сбор;
+- `scheduler.py --once` выполняет один цикл синхронно перед выходом.
+
+Защита от повторного анализа:
+
+- запись в `ai_analyses` — единственный признак успешного анализа; при её
+  наличии объявление больше не выбирается;
+- `ai_analysis_service` держит блокировку на `avito_id`, поэтому ручной и
+  автоматический анализ одного объявления не выполняются одновременно
+  (`analysis_in_progress`);
+- один цикл не запускается параллельно с другим (`cycle_in_progress`);
+- ошибка AI не создаёт запись и не мешает следующему циклу; объявление
+  остаётся в очереди и будет повторено при следующем сборе.
+
+Ошибки (429, 503, timeout, авторизация, некорректный ответ) обрабатываются через
+существующий `AIProviderError`: пишутся в `scheduler.log` с уровнем WARNING,
+увеличивают `ai_auto_errors_total`, не останавливают планировщик и сбор.
+API-ключ в логах не появляется (`ai_provider.sanitize_text`).
+
+Telegram не меняется: автоматический анализ не создаёт сообщений, не отправляет
+результат AI и не снимает подавление существующих фильтров.
 
 ### Обслуживание базы данных
 
@@ -982,9 +1044,10 @@ python tests\test_ai_analyses_ui.py
 python tests\test_search_telegram_settings.py
 python tests\test_search_telegram_web.py
 python tests\test_search_telegram_ui.py
+python tests\test_ai_auto.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 25/25 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 25/25 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 

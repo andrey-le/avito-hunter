@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -108,15 +109,41 @@ def resolve_profile(
     return {"ok": True, "profile": dict(profile)}
 
 
+def resolve_auto_profile(conn, avito_id: str) -> dict[str, Any] | None:
+    """Pick the profile for an automatic analysis.
+
+    The rule is deterministic and intentionally different from the manual
+    ``resolve_profile``: the profile of the first suitable search query by ID
+    wins, so several searches that found the same listing never produce
+    several analyses.  Disabled profiles are never selected.
+    """
+    row = conn.execute(
+        """
+        SELECT p.*
+        FROM listing_searches ls
+        JOIN search_queries sq ON sq.id = ls.search_id
+        JOIN ai_profiles p ON p.id = sq.ai_profile_id
+        WHERE ls.avito_id = ? AND p.enabled = 1
+        ORDER BY sq.id ASC, p.id ASC
+        LIMIT 1
+        """,
+        (avito_id,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
 def analyze_listing_and_save(
     db_path: str | Path,
     avito_id: str,
     profile_id: int | None = None,
     http_client: Any | None = None,
+    timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Run one manual analysis and persist the validated result.
 
     On any error the previous successful ``ai_analyses`` row is left untouched.
+    ``timeout_seconds`` overrides the provider timeout for this single call; it
+    is used by the automatic analysis to honour its own limit.
     """
     lock = _listing_lock(avito_id)
     if not lock.acquire(blocking=False):
@@ -163,6 +190,8 @@ def analyze_listing_and_save(
         profile = resolved["profile"]
         profile_version = int(profile["version"])
         config = ai_provider.AIConfig.from_settings(settings, api_key)
+        if timeout_seconds is not None:
+            config = replace(config, timeout_seconds=float(timeout_seconds))
         listing_payload = ai_analysis.build_listing_payload(listing)
 
         try:
