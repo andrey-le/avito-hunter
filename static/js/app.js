@@ -2,6 +2,65 @@ const page = window.ACTIVE_PAGE || "dashboard";
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 
+const THEME_KEY = "avito-theme";
+const THEME_MEDIA = window.matchMedia
+  ? window.matchMedia("(prefers-color-scheme: dark)")
+  : null;
+
+function storedTheme() {
+  try {
+    const value = localStorage.getItem(THEME_KEY);
+    return value === "light" || value === "dark" ? value : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function systemTheme() {
+  return THEME_MEDIA && THEME_MEDIA.matches ? "dark" : "light";
+}
+
+function applyTheme(theme, persist) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch (error) {
+      // Private mode / disabled storage: the theme still applies for this page.
+    }
+  }
+  const button = $("#theme-toggle");
+  if (button) {
+    const label = next === "dark" ? "Светлая тема" : "Тёмная тема";
+    button.setAttribute("title", label);
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-pressed", next === "dark" ? "true" : "false");
+  }
+}
+
+function initTheme() {
+  // The inline script in base.html already set the initial attribute before
+  // first paint; this call only syncs the toggle state and binds the handler.
+  applyTheme(storedTheme() || systemTheme(), false);
+  $("#theme-toggle")?.addEventListener("click", () => {
+    const current = document.documentElement.getAttribute("data-theme");
+    applyTheme(current === "dark" ? "light" : "dark", true);
+  });
+  if (THEME_MEDIA) {
+    const onChange = (event) => {
+      // A manual choice always wins over the OS preference.
+      if (storedTheme()) return;
+      applyTheme(event.matches ? "dark" : "light", false);
+    };
+    if (THEME_MEDIA.addEventListener) {
+      THEME_MEDIA.addEventListener("change", onChange);
+    } else if (THEME_MEDIA.addListener) {
+      THEME_MEDIA.addListener(onChange);
+    }
+  }
+}
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -1570,6 +1629,12 @@ function bindCommon() {
   $("#browser-ua-preset")?.addEventListener("change", updateBrowserUaFields);
   $("#manual-continue")?.addEventListener("click", () => sendManualAction("continue"));
   $("#manual-cancel")?.addEventListener("click", () => sendManualAction("cancel"));
+  $$("[data-close-modal]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const modal = button.closest(".modal");
+      if (modal) modal.classList.add("hidden");
+    });
+  });
   $("#toggle-token")?.addEventListener("click", () => {
     const input = $("#telegram-token");
     input.type = input.type === "password" ? "text" : "password";
@@ -1578,6 +1643,7 @@ function bindCommon() {
 }
 
 async function init() {
+  initTheme();
   bindCommon();
   try {
     if (page === "dashboard") await loadDashboard();

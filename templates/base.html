@@ -4,6 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Avito Hunter</title>
+  <script>
+    // Apply the saved/system theme before the stylesheet paints to avoid a
+    // flash of the wrong theme.  The toggle itself lives in app.js.
+    (function () {
+      try {
+        var saved = localStorage.getItem("avito-theme");
+        var theme = saved === "light" || saved === "dark"
+          ? saved
+          : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (error) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="/static/css/style.css?v={{ static_version }}">
 </head>
 <body data-page="{{ active_page }}">
@@ -18,6 +33,26 @@
       <a href="/ai-profiles" class="{{ 'active' if active_page == 'ai_profiles' else '' }}">AI-профили</a>
       <a href="/settings" class="{{ 'active' if active_page == 'settings' else '' }}">Настройки</a>
     </nav>
+    <div class="topbar-actions">
+      <button type="button" class="theme-toggle" id="theme-toggle"
+              title="Переключить тему" aria-label="Переключить тему"
+              aria-pressed="false">
+        <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17"
+             fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2"/><path d="M12 20v2"/>
+          <path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/>
+          <path d="M2 12h2"/><path d="M20 12h2"/>
+          <path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17"
+             fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+        </svg>
+      </button>
+    </div>
   </header>
   <main class="container">
     {% block content %}{% endblock %}
