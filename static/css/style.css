@@ -76,6 +76,27 @@ h2 { font-size: 17px; margin: 0 0 12px; }
   word-break: break-word;
 }
 .scheduler-stats .stat .label { font-size: 12px; }
+#stats-grid {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 8px;
+}
+#stats-grid .stat {
+  padding: 10px 8px;
+}
+#stats-grid .stat .value {
+  font-size: 18px;
+  margin-top: 2px;
+}
+#stats-grid .stat .label {
+  font-size: 11px;
+  line-height: 1.25;
+}
+@media (max-width: 1200px) {
+  #stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  #stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .storage-stats {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 10px;
