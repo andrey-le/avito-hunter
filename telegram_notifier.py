@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,11 @@ TELEGRAM_API = "https://api.telegram.org"
 # longer than this.  After the deadline it is sent as a fallback so a broken or
 # disabled AI provider never loses notifications.
 AI_HOLD_SECONDS = 300
+# Telegram rejects messages longer than this.  The AI score line is appended to
+# an already formatted message, so the final text is kept within the limit.
+MAX_MESSAGE_LENGTH = 4096
+# The project stores AI scores on a 0–100 scale (see ai_analysis.py).
+AI_SCORE_MAX = 100
 
 
 def utcnow() -> str:
@@ -48,6 +54,64 @@ def _escape(value: Any) -> str:
     return html.escape(str(value if value is not None else "—"))
 
 
+_HTML_TAG_RE = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*)>")
+
+
+def _limit_message(text: str, limit: int = MAX_MESSAGE_LENGTH) -> str:
+    """Keep an HTML message within Telegram's length limit.
+
+    The cut never splits an HTML tag or entity, and tags left open by the cut
+    are closed so Telegram can still parse the message.
+    """
+    if len(text) <= limit:
+        return text
+    suffix = "…"
+
+    def trim(budget: int) -> str:
+        cut = text[: max(0, budget)]
+        if cut.rfind("<") > cut.rfind(">"):
+            cut = cut[: cut.rfind("<")]
+        if cut.rfind("&") > cut.rfind(";"):
+            cut = cut[: cut.rfind("&")]
+        return cut
+
+    def open_tags(value: str) -> list[str]:
+        tags: list[str] = []
+        for match in _HTML_TAG_RE.finditer(value):
+            closing = match.group(1)
+            tag = match.group(2).lower()
+            rest = match.group(3)
+            if closing:
+                if tags and tags[-1] == tag:
+                    tags.pop()
+            elif not rest.rstrip().endswith("/"):
+                tags.append(tag)
+        return tags
+
+    budget = limit - len(suffix)
+    cut = trim(budget)
+    closing = "".join(f"</{tag}>" for tag in reversed(open_tags(cut)))
+    while cut and len(cut) + len(suffix) + len(closing) > limit:
+        budget -= len(cut) + len(suffix) + len(closing) - limit
+        cut = trim(budget)
+        closing = "".join(f"</{tag}>" for tag in reversed(open_tags(cut)))
+    return cut + suffix + closing
+
+
+def _ai_score_line(payload: dict[str, Any]) -> str:
+    """Return the AI score line for a new-listing message, if available."""
+    score = payload.get("ai_score")
+    if score is None or isinstance(score, bool):
+        return ""
+    try:
+        score_int = int(score)
+    except (TypeError, ValueError):
+        return ""
+    if not 0 <= score_int <= AI_SCORE_MAX:
+        return ""
+    return f"🤖 AI: {_escape(score_int)}/{AI_SCORE_MAX}"
+
+
 def format_message(event_type: str, payload: dict[str, Any]) -> str:
     title = _escape(payload.get("title"))
     price = _escape(_price_text(payload))
@@ -60,45 +124,50 @@ def format_message(event_type: str, payload: dict[str, Any]) -> str:
     link = f'<a href="{url}">Ссылка</a>' if url else ""
 
     if event_type == "new_listing":
-        return (
+        ai_line = _ai_score_line(payload)
+        ai_suffix = f"{ai_line}\n" if ai_line else ""
+        message = (
             "🆕 <b>Новое объявление</b>\n\n"
             f"<b>Название:</b> {title}\n"
             f"<b>Цена:</b> {price}\n"
             f"<b>Местоположение:</b> {location}\n"
-            f"<b>Найдено в поиске:</b> {search_name}\n\n{link}"
+            f"<b>Найдено в поиске:</b> {search_name}\n"
+            f"{ai_suffix}\n{link}"
         )
-    if event_type == "price_drop":
+    elif event_type == "price_drop":
         old_price = _escape(payload.get("old_price"))
         new_price = _escape(payload.get("new_price"))
         change = _escape(payload.get("change"))
-        return (
+        message = (
             "📉 <b>Снижение цены</b>\n\n"
             f"<b>Название:</b> {title}\n"
             f"<b>Было:</b> {old_price}\n"
             f"<b>Стало:</b> {new_price}\n"
             f"<b>Изменение:</b> −{change}\n\n{link}"
         )
-    if event_type == "reservation":
-        return (
+    elif event_type == "reservation":
+        message = (
             "🔒 <b>Объявление зарезервировано</b>\n\n"
             f"<b>Название:</b> {title}\n"
             f"<b>Цена:</b> {price}\n\n{link}"
         )
-    if event_type == "search_error":
-        return (
+    elif event_type == "search_error":
+        message = (
             "⚠️ <b>Ошибка поиска</b>\n\n"
             f"<b>Поиск:</b> {search_name}\n"
             f"<b>Время:</b> {_escape(payload.get('time'))}\n"
             f"<b>Ошибка:</b> {_escape(payload.get('error'))}"
         )
-    if event_type == "http_429":
-        return (
+    elif event_type == "http_429":
+        message = (
             "🚫 <b>HTTP 429</b>\n\n"
             f"<b>Поиск:</b> {search_name}\n"
             f"<b>Время:</b> {_escape(payload.get('time'))}\n"
             f"<b>Ошибка:</b> {_escape(payload.get('error'))}"
         )
-    return _escape(payload.get("text") or "Avito Hunter")
+    else:
+        message = _escape(payload.get("text") or "Avito Hunter")
+    return _limit_message(message)
 
 
 def enqueue_event(
@@ -140,6 +209,24 @@ def _search_name(conn: sqlite3.Connection, search_id: int | None) -> str:
         "SELECT name FROM search_queries WHERE id = ?", (search_id,)
     ).fetchone()
     return row["name"] if row else "—"
+
+
+def _stored_ai_score(conn: sqlite3.Connection, avito_id: str) -> int | None:
+    """Return the stored AI score for a listing, or None when absent/invalid."""
+    if not avito_id:
+        return None
+    row = conn.execute(
+        "SELECT score FROM ai_analyses WHERE listing_id = ?", (avito_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        score = int(row["score"])
+    except (TypeError, ValueError):
+        return None
+    if not 0 <= score <= AI_SCORE_MAX:
+        return None
+    return score
 
 
 def _parse_allowed_verdicts(raw: Any) -> list[str]:
@@ -318,12 +405,41 @@ def evaluate_ai_filter(
     }
 
 
-def _payload_avito_id(row: Any) -> str:
+def _load_payload(row: Any) -> dict[str, Any]:
     try:
         payload = json.loads(row["payload_json"] or "{}")
     except (TypeError, ValueError):
         payload = {}
-    return str(payload.get("avito_id") or "")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _payload_avito_id(row: Any) -> str:
+    return str(_load_payload(row).get("avito_id") or "")
+
+
+def _apply_ai_score(
+    conn: sqlite3.Connection,
+    payload: dict[str, Any],
+    avito_id: str,
+) -> bool:
+    """Set or clear ``ai_score`` in a new-listing payload.
+
+    Returns True when the payload changed.  A fallback event (released after
+    the AI hold timeout without an analysis) never gets an AI score, and an
+    already frozen score is never replaced.
+    """
+    if payload.get("ai_fallback"):
+        if "ai_score" in payload:
+            payload.pop("ai_score", None)
+            return True
+        return False
+    if payload.get("ai_score") is not None:
+        return False
+    score = _stored_ai_score(conn, avito_id)
+    if score is None:
+        return False
+    payload["ai_score"] = score
+    return True
 
 
 def _hold_deadline(created_at: str) -> str:
@@ -359,11 +475,25 @@ def release_held_events(
         if analysis is not None:
             decision = evaluate_ai_filter(conn, avito_id)
             if decision["allowed"]:
+                # Freeze the score of the analysis that released the event.
+                payload = _load_payload(row)
+                payload.pop("ai_fallback", None)
+                score = _stored_ai_score(conn, avito_id)
+                if score is not None:
+                    payload["ai_score"] = score
+                else:
+                    payload.pop("ai_score", None)
+                payload["text"] = format_message(row["event_type"], payload)
                 with conn:
                     conn.execute(
                         "UPDATE telegram_outbox SET status = 'pending', "
-                        "next_attempt_at = ?, last_error = NULL WHERE id = ?",
-                        (now, row["id"]),
+                        "next_attempt_at = ?, last_error = NULL, "
+                        "payload_json = ? WHERE id = ?",
+                        (
+                            now,
+                            json.dumps(payload, ensure_ascii=False),
+                            row["id"],
+                        ),
                     )
                 released += 1
             else:
@@ -383,12 +513,21 @@ def release_held_events(
                     )
                 suppressed += 1
         elif row["next_attempt_at"] and row["next_attempt_at"] <= now:
+            # Fallback send without an analysis: never show an AI score.
+            payload = _load_payload(row)
+            payload["ai_fallback"] = True
+            payload.pop("ai_score", None)
+            payload["text"] = format_message(row["event_type"], payload)
             with conn:
                 conn.execute(
                     "UPDATE telegram_outbox SET status = 'pending', "
-                    "next_attempt_at = ?, last_error = 'ai_hold_timeout' "
-                    "WHERE id = ?",
-                    (now, row["id"]),
+                    "next_attempt_at = ?, last_error = 'ai_hold_timeout', "
+                    "payload_json = ? WHERE id = ?",
+                    (
+                        now,
+                        json.dumps(payload, ensure_ascii=False),
+                        row["id"],
+                    ),
                 )
             released += 1
     return {
@@ -424,7 +563,9 @@ def enqueue_import_events(
         "title": announcement.get("title"),
         "price": announcement.get("price"),
         "price_text": announcement.get("price_text"),
-        "location": announcement.get("location"),
+        "location": avito_db.normalize_location(
+            announcement.get("location")
+        ),
         "url": announcement.get("link") or announcement.get("url"),
         "search_name": search_name,
     }
@@ -459,6 +600,9 @@ def enqueue_import_events(
                     )
                     payload = dict(base)
                     payload["search_names"] = decision["search_names"]
+                    score = _stored_ai_score(conn, avito_id)
+                    if score is not None:
+                        payload["ai_score"] = score
                     hold = should_hold_for_ai(conn, avito_id)
                     enqueue_event(
                         conn,
@@ -502,6 +646,10 @@ def enqueue_import_events(
                 )
                 if merged != existing_names:
                     payload["search_names"] = merged
+                    if not payload.get("ai_fallback"):
+                        score = _stored_ai_score(conn, avito_id)
+                        if score is not None:
+                            payload["ai_score"] = score
                     payload["text"] = format_message("new_listing", payload)
                     conn.execute(
                         "UPDATE telegram_outbox SET payload_json = ? "
@@ -853,6 +1001,19 @@ def process_outbox(
             payload = json.loads(row["payload_json"])
         except (TypeError, ValueError):
             payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if row["event_type"] == "new_listing" and _apply_ai_score(
+            conn, payload, str(payload.get("avito_id") or "")
+        ):
+            # The analysis appeared while the event was pending.  Persist the
+            # frozen score so retries and repeated processing stay identical.
+            payload["text"] = format_message(row["event_type"], payload)
+            with conn:
+                conn.execute(
+                    "UPDATE telegram_outbox SET payload_json = ? WHERE id = ?",
+                    (json.dumps(payload, ensure_ascii=False), row["id"]),
+                )
         text = payload.get("text") or format_message(row["event_type"], payload)
         result = send_message(token, chat_id, text, http_client=http_client)
 

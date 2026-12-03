@@ -542,17 +542,78 @@ _LOCATION_NOMINATIVE: dict[str, str] = {
     "жуковском": "Жуковский",
     "раменском": "Раменское",
     "сергиевом посаде": "Сергиев Посад",
+    # Additional cities observed in stored data.  This is an exact-match
+    # lookup, not a declension algorithm: compound names, hyphens and unknown
+    # values are returned unchanged.  Ambiguous forms (for example "Пушкине",
+    # which can be "Пушкин" or "Пушкино") are intentionally absent.
+    "анжеро-судженске": "Анжеро-Судженск",
+    "арамиле": "Арамиль",
+    "астрахани": "Астрахань",
+    "белгороде": "Белгород",
+    "буе": "Буй",
+    "великом новгороде": "Великий Новгород",
+    "верх-туле": "Верх-Тула",
+    "владивостоке": "Владивосток",
+    "вольске": "Вольск",
+    "вурнарах": "Вурнары",
+    "горячем ключе": "Горячий Ключ",
+    "гусиноозерске": "Гусиноозерск",
+    "дзержинске": "Дзержинск",
+    "дмитрове": "Дмитров",
+    "ейске": "Ейск",
+    "ельце": "Елец",
+    "заводоуковске": "Заводоуковск",
+    "ижевске": "Ижевск",
+    "калининграде": "Калининград",
+    "калуге": "Калуга",
+    "киришах": "Кириши",
+    "копейске": "Копейск",
+    "костроме": "Кострома",
+    "кунгуре": "Кунгур",
+    "куртамыше": "Куртамыш",
+    "кызыле": "Кызыл",
+    "магнитогорске": "Магнитогорск",
+    "малаховке": "Малаховка",
+    "мегете": "Мегет",
+    "муроме": "Муром",
+    "набережных челнах": "Набережные Челны",
+    "нижневартовске": "Нижневартовск",
+    "новокузнецке": "Новокузнецк",
+    "новокуйбышевске": "Новокуйбышевск",
+    "новомосковске": "Новомосковск",
+    "нолинске": "Нолинск",
+    "обнинске": "Обнинск",
+    "оренбурге": "Оренбург",
+    "павловском посаде": "Павловский Посад",
+    "рыбинске": "Рыбинск",
+    "серпухове": "Серпухов",
+    "сестрорецке": "Сестрорецк",
+    "тайцах": "Тайцы",
+    "талдоме": "Талдом",
+    "тамани": "Тамань",
+    "тихорецке": "Тихорецк",
+    "ульяновске": "Ульяновск",
+    "ханты-мансийске": "Ханты-Мансийск",
+    "шуе": "Шуя",
+    "щербинке": "Щербинка",
+    "электростали": "Электросталь",
+    "энгельсе": "Энгельс",
 }
 
 
 def normalize_location(value: Any) -> str | None:
     """Return the city in the nominative case when it is known.
 
-    Avito's link title uses the prepositional case ("в Москве"), while the
-    image alt uses the nominative one ("Москва").  The collector prefers the
-    nominative source; this function is the safety net for the title fallback
-    and for the one-time normalization of already stored rows.  Unknown
-    values are returned unchanged.
+    Avito's visible location and link title use the prepositional case
+    ("Москве", "в Москве"), while the image alt uses the nominative one
+    ("Москва").  The collector prefers the image alt; this function is the
+    safety net for the visible-location/title fallback and for the one-time
+    normalization of already stored rows.
+
+    The lookup is exact-match against a curated list of known cities.  It is
+    deliberately not a suffix-stripping algorithm: compound names, hyphens,
+    non-standard endings and unknown values are returned unchanged, so a
+    wrong nominative is never invented.
     """
     if value is None:
         return None
@@ -561,6 +622,32 @@ def normalize_location(value: Any) -> str | None:
         return text
     key = text.lower().replace("ё", "е")
     return _LOCATION_NOMINATIVE.get(key, text)
+
+
+def _backup_database(db_path: str | Path) -> Path:
+    """Create a consistent SQLite backup before a data migration."""
+    db_path = Path(db_path).resolve()
+    backups_dir = db_path.parent / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_path = backups_dir / f"{db_path.stem}_{stamp}_normalize_locations.db"
+    counter = 1
+    while backup_path.exists():
+        backup_path = backups_dir / (
+            f"{db_path.stem}_{stamp}_normalize_locations_{counter}.db"
+        )
+        counter += 1
+    source = sqlite3.connect(str(db_path), timeout=30)
+    destination = sqlite3.connect(str(backup_path))
+    try:
+        source.backup(destination)
+        # Keep the backup as a single self-contained file instead of a WAL DB.
+        destination.execute("PRAGMA journal_mode = DELETE")
+        destination.commit()
+    finally:
+        destination.close()
+        source.close()
+    return backup_path
 
 
 def bool_text(value: Any) -> str:
@@ -3081,12 +3168,30 @@ def main() -> int:
                     print(f"{avito_id}: {old!r} -> {new!r}")
                 print(f"Будет обновлено: {len(changes)}")
                 return 0
+            if not changes:
+                print("Обновлено: 0")
+                return 0
+            backup_path = _backup_database(args.db)
+            report_path = backup_path.with_suffix(".json")
+            report_path.write_text(
+                json.dumps(
+                    [
+                        {"avito_id": avito_id, "old": old, "new": new}
+                        for avito_id, old, new in changes
+                    ],
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
             with conn:
                 for avito_id, _, new in changes:
                     conn.execute(
                         "UPDATE listings SET location = ? WHERE avito_id = ?",
                         (new, avito_id),
                     )
+            print(f"Резервная копия: {backup_path}")
+            print(f"Отчёт об изменениях: {report_path}")
             print(f"Обновлено: {len(changes)}")
             return 0
         if args.command == "import":

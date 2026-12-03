@@ -555,6 +555,17 @@ FastAPI не запускает Playwright внутри веб-сервера. �
 - `search_error` — ошибка завершения поиска;
 - `http_429` — HTTP 429 с дедупликацией по поиску и часу.
 
+В сообщение `new_listing` добавляется отдельная строка `🤖 AI: <score>/100`,
+если для объявления уже сохранён AI-анализ. Балл берётся из
+`ai_analyses.score` (шкала проекта — 0–100) и не требует дополнительного
+запроса к AI-провайдеру. Если анализа нет, строка не выводится. Для события,
+удержанного до появления анализа, используется балл того анализа, который
+освободил событие; для fallback-отправки после таймаута без анализа строка не
+выводится. Балл фиксируется в `payload_json` и не дублируется при повторной
+обработке outbox. Остальные части сообщения и HTML-экранирование не меняются;
+итоговый текст ограничен лимитом Telegram (4096 символов) с сохранением
+корректной HTML-разметки.
+
 Повторный импорт и нахождение объявления вторым поиском не создают
 повторные уведомления. Старые 50 объявлений после миграции уведомлений не
 получают.
@@ -1206,6 +1217,35 @@ API:
 - `shipping_text` — исходная найденная надпись о доставке.
 - `shipping_available` и `ready_to_ship` обновляются независимо; готовность не выводится из факта доставки.
 
+### Названия городов
+
+Avito отдаёт название города в разных падежах: `alt` изображения карточки —
+в именительном (`"<title>, Новокузнецк"`), видимый
+`[data-marker="item-location"]` и `title` ссылки — часто в предложном
+(`Новокузнецке`, `в Новокузнецке`). Сборщик сначала берёт `alt`, поэтому
+новые объявления сохраняются в именительном падеже. Если `alt` нет, значение
+из `item-location`/`title` проходит через `avito_db.normalize_location()` —
+точный поиск по курируемому списку известных городов. Это не алгоритм
+склонения: составные названия, дефисы, нестандартные окончания и неизвестные
+значения возвращаются без изменений, чтобы не вывести заведомо неправильное
+название.
+
+Для уже сохранённых записей есть безопасная нормализация:
+
+```powershell
+# Предпросмотр: ничего не записывает
+python avito_db.py --db avito_hunter.db normalize-locations --dry-run
+
+# Применение: сначала создаёт резервную копию и JSON-отчёт,
+# затем обновляет только известные предложные формы
+python avito_db.py --db avito_hunter.db normalize-locations
+```
+
+Команда создаёт `backups/<db>_<timestamp>_normalize_locations.db` и
+`backups/<db>_<timestamp>_normalize_locations.json` (пары `old` → `new`).
+Корректные именительные значения не меняются. Массовую замену в production
+базе следует выполнять только после проверки `--dry-run`.
+
 ### Тесты
 
 ```powershell
@@ -1225,7 +1265,9 @@ python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
 python tests\test_listing_status.py
+python tests\test_location.py
 python tests\test_telegram_filters.py
+python tests\test_telegram_ai_score.py
 python tests\test_timezone.py
 python tests\test_ui_stage8.py
 python tests\test_ui_ai_score.py
@@ -1251,7 +1293,7 @@ python tests\test_storage_maintenance.py
 python tests\test_storage_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 26/26 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 29/29 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1345,7 +1387,7 @@ https://www.avito.ru/ufa/bytovaya_elektronika?context=H4sIAAAAAAAA_wEmANn_YToxOn
 - `price` — число из `meta[itemprop="price"]` (резервно — цифры из текста цены);
 - `price_text` — отображаемая цена;
 - `currency` — `RUB` из `meta[itemprop="priceCurrency"]`;
-- `location` — `[data-marker="item-location"]`; если пуст, из `title`-атрибута ссылки;
+- `location` — сначала из `alt` изображения карточки (`"<title>, Новокузнецк"`, именительный падеж); если `alt` отсутствует или не совпадает с заголовком — из `[data-marker="item-location"]`; если пуст — из `title`-атрибута ссылки. Видимый `item-location` и `title` Avito часто отдают предложный падеж (`Новокузнецке`, `в Новокузнецке`), поэтому они используются только как резерв;
 - `link` — абсолютная ссылка из `[data-marker="item-title"]`;
 - `description` — `p` внутри `[class*="bottomBlock"]`;
 - `published_at` — primary ISO-дата из **видимой** даты карточки; `null`, если видимой даты нет;
@@ -1438,7 +1480,7 @@ Avito отдаёт дату как относительный текст в `[da
 | Ссылка | `href` у `[data-marker="item-title"]` |
 | Цена | `[data-marker="item-price"]`, `meta[itemprop="price"]` |
 | Валюта | `meta[itemprop="priceCurrency"]` |
-| Местоположение | `[data-marker="item-location"]` |
+| Местоположение | `img[alt]` (именительный падеж), резерв — `[data-marker="item-location"]` и `title` ссылки |
 | Описание | `p` внутри `[class*="bottomBlock"]` |
 | Дата | `[data-marker="item-date"]` |
 | Резерв | бейдж `[class*="galleryBadge"]` с текстом `Забронировано` |
@@ -1721,7 +1763,9 @@ python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
 python tests\test_listing_status.py
+python tests\test_location.py
 python tests\test_telegram_filters.py
+python tests\test_telegram_ai_score.py
 python tests\test_timezone.py
 python tests\test_ui_stage8.py
 python tests\test_ui_ai_score.py

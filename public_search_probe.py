@@ -124,17 +124,21 @@ EXTRACT_JS = r"""
     }
 
     const locationEl = card.querySelector('[data-marker="item-location"]');
-    let location = clean(locationEl?.textContent);
+    let location = null;
     // Prefer the image alt: Avito writes it in the nominative case
-    // ("<title>, Москва"), while the link title uses the prepositional one
-    // ("<title> в Москве").
-    if (!location && title) {
+    // ("<title>, Москва"), while the visible location and the link title use
+    // the prepositional one ("Москве", "<title> в Москве").  The visible
+    // location element is only a fallback because its case is not reliable.
+    if (title) {
       const img = card.querySelector('img[alt]');
       const alt = clean(img?.getAttribute('alt'));
       const prefix = title + ', ';
       if (alt.startsWith(prefix)) {
         location = alt.slice(prefix.length).trim();
       }
+    }
+    if (!location) {
+      location = clean(locationEl?.textContent);
     }
     if (!location && titleEl && title) {
       const titleAttr = clean(titleEl.getAttribute('title'));

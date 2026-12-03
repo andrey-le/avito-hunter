@@ -75,7 +75,7 @@ def prepare_db() -> None:
             "title": "Красный статус",
             "price": 100,
             "link": "https://www.avito.ru/item/ui-red",
-            "location": "Москва",
+            "location": "Новокузнецке",
             "reserved": True,
             "shipping_available": True,
             "ready_to_ship": None,
@@ -197,6 +197,13 @@ def main() -> int:
                 MOSCOW_STAMP in page.inner_text("#events-new"),
                 page.inner_text("#events-new")[:200],
             )
+            dashboard_text = page.inner_text("#events-new")
+            check(
+                "dashboard: city in nominative",
+                "Новокузнецк" in dashboard_text
+                and "Новокузнецке" not in dashboard_text,
+                dashboard_text[:300],
+            )
             page.screenshot(path=str(SHOTS / "stage8_dashboard.png"), full_page=True)
 
             # Listings.
@@ -217,6 +224,13 @@ def main() -> int:
                 "listings: Moscow time",
                 MOSCOW_STAMP in page.inner_text("#listings-table"),
                 page.inner_text("#listings-table")[:300],
+            )
+            listings_text = page.inner_text("#listings-table")
+            check(
+                "listings: city in nominative",
+                "Новокузнецк" in listings_text
+                and "Новокузнецке" not in listings_text,
+                listings_text[:300],
             )
             page.screenshot(path=str(SHOTS / "stage8_listings.png"), full_page=True)
 
@@ -247,6 +261,13 @@ def main() -> int:
                 "detail: Moscow time",
                 MOSCOW_STAMP in page.inner_text("#listing-detail"),
                 page.inner_text("#listing-detail")[:300],
+            )
+            detail_text = page.inner_text("#listing-detail")
+            check(
+                "detail: city in nominative",
+                "Новокузнецк" in detail_text
+                and "Новокузнецке" not in detail_text,
+                detail_text[:300],
             )
             page.screenshot(path=str(SHOTS / "stage8_detail.png"), full_page=True)
 
