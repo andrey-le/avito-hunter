@@ -258,14 +258,14 @@ def test_d_dashboard_js() -> None:
     end = js.index("let searchesCache", start)
     dashboard = js[start:end]
     check(
-        "D: new listings use aiBadge",
-        "aiBadge(x)" in dashboard,
-        "aiBadge missing",
+        "D: new listings use aiScoreBadge",
+        "aiScoreBadge(x)" in dashboard,
+        "aiScoreBadge missing",
     )
     check(
-        "D: three event lists use aiBadge",
-        dashboard.count("aiBadge(x)") >= 3,
-        str(dashboard.count("aiBadge(x)")),
+        "D: three event lists use aiScoreBadge",
+        dashboard.count("aiScoreBadge(x)") >= 3,
+        str(dashboard.count("aiScoreBadge(x)")),
     )
     check(
         "D: aiBadge helper exists",
@@ -338,11 +338,22 @@ def test_f_browser() -> None:
 
             texts = page.locator("#events-new .event").all_inner_texts()
             joined = "\n".join(texts)
-            for avito_id, score, verdict, _ in VERDICTS:
+            badges = page.locator("#events-new .badge[title]")
+            check("F: four AI badges", badges.count() == 4, str(badges.count()))
+            badge_texts = [
+                badges.nth(index).inner_text().strip()
+                for index in range(badges.count())
+            ]
+            for _, score, verdict, _ in VERDICTS:
                 check(
-                    f"F: {avito_id} score in dashboard",
-                    f"{score} · {verdict}" in joined,
-                    joined[:400],
+                    f"F: {verdict} score badge",
+                    any(
+                        badge_texts[i] == str(score)
+                        and (badges.nth(i).get_attribute("title") or "")
+                        == verdict
+                        for i in range(badges.count())
+                    ),
+                    str(badge_texts),
                 )
             check(
                 "F: unanalyzed shows dash",
@@ -350,8 +361,6 @@ def test_f_browser() -> None:
                 joined[:400],
             )
 
-            badges = page.locator("#events-new .badge[title]")
-            check("F: four AI badges", badges.count() == 4, str(badges.count()))
             classes = [
                 badges.nth(index).get_attribute("class") or ""
                 for index in range(badges.count())

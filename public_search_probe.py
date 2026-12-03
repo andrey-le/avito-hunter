@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import sys
+import time as _time
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,20 @@ AUTH_PHRASES = (
     "авторизуйтесь",
     "требуется авторизация",
     "войдите, чтобы продолжить",
+)
+# Used only to classify a block for the manual-interaction status.  They do
+# not change the collection algorithm and are not a bypass mechanism.
+IP_BLOCK_PHRASES = (
+    "запросы, поступающие с вашего ip",
+    "доступ ограничен",
+    "доступ заблокирован",
+    "ваш ip",
+)
+CAPTCHA_PHRASES = (
+    "подтвердите, что вы не робот",
+    "captcha",
+    "проверка браузера",
+    "firewall",
 )
 
 EXTRACT_JS = r"""
@@ -694,6 +709,99 @@ def detect_block(page: Any, http_status: int | None) -> str | None:
     return None
 
 
+def classify_block(reason: str | None) -> str:
+    """Classify a block reason for the manual-interaction status.
+
+    ``ip_block`` is reported separately from ``captcha`` and a generic
+    ``interactive_check``.  This is diagnostics only: the collector never
+    tries to bypass a block, change the IP or solve a CAPTCHA.
+    """
+    if not reason:
+        return ""
+    lowered = reason.lower()
+    if "http 403" in lowered or "http 429" in lowered:
+        return "ip_block"
+    if any(phrase in lowered for phrase in IP_BLOCK_PHRASES):
+        return "ip_block"
+    if any(phrase in lowered for phrase in CAPTCHA_PHRASES):
+        return "captcha"
+    return "interactive_check"
+
+
+def visible_mode_supported() -> bool:
+    """Return True when a visible browser window can be opened.
+
+    On Linux a graphical session is required.  Windows and macOS are assumed
+    to have a display; if Playwright still fails, the launch error is reported
+    explicitly instead of silently falling back to headless.
+    """
+    if not sys.platform.startswith("linux"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def wait_for_manual_action(action_file: Path, timeout_seconds: int) -> str:
+    """Wait for ``continue`` or ``cancel`` from the Web UI.
+
+    The Web UI writes the action to ``<db>.manual``.  The file is removed
+    after it is read.  Returns ``continue``, ``cancel`` or ``timeout``.
+    """
+    deadline = _time.monotonic() + max(1, int(timeout_seconds))
+    while _time.monotonic() < deadline:
+        try:
+            if action_file.exists():
+                action = action_file.read_text(encoding="utf-8").strip().lower()
+                action_file.unlink(missing_ok=True)
+                if action in ("continue", "cancel"):
+                    return action
+        except OSError:
+            pass
+        _time.sleep(0.5)
+    return "timeout"
+
+
+def handle_manual_pause(
+    page_result: dict[str, Any],
+    context: Any,
+    db_conn: Any,
+    scan_id: int | None,
+    action_file: Path,
+    state_path: Path,
+    timeout_seconds: int,
+) -> str:
+    """Pause a visible collection for manual interaction.
+
+    The browser window stays open, the storage state is saved and the Web UI
+    shows the waiting status.  Returns ``continue``, ``cancel`` or ``timeout``.
+    """
+    reason = page_result.get("block_kind") or "interactive_check"
+    try:
+        context.storage_state(path=str(state_path))
+    except PlaywrightError:
+        pass
+    if db_conn is not None:
+        try:
+            avito_db.set_browser_manual_state(
+                db_conn, "waiting", reason, scan_id
+            )
+        except Exception:
+            pass
+    print(
+        "ОЖИДАНИЕ РУЧНОГО ВМЕШАТЕЛЬСТВА: "
+        f"причина={reason}. Решите проверку в окне браузера и нажмите "
+        "«Продолжить» или «Отменить сбор» в Web UI.",
+        flush=True,
+    )
+    action = wait_for_manual_action(action_file, timeout_seconds)
+    if db_conn is not None:
+        try:
+            avito_db.clear_browser_manual_state(db_conn)
+        except Exception:
+            pass
+    print(f"Ручное вмешательство: {action}", flush=True)
+    return action
+
+
 def selector_counts(page: Any) -> dict[str, int]:
     selectors = [
         CARD_SELECTOR,
@@ -983,6 +1091,7 @@ def collect_page(
         "http_439_interpretation": None,
         "blocked": False,
         "block_reason": None,
+        "block_kind": None,
         "fatal": False,
         "sort_param": f"{SORT_PARAM}={SORT_DATE_VALUE}",
         "sort_verified": False,
@@ -1074,6 +1183,7 @@ def collect_page(
         block_reason = detect_block(page, final_status)
         result["blocked"] = bool(block_reason)
         result["block_reason"] = block_reason
+        result["block_kind"] = classify_block(block_reason)
 
         visibility = page.evaluate(
             """() => {
@@ -1500,6 +1610,22 @@ def main() -> int:
         action="store_true",
         help="Диагностический режим: показать окно Chromium (по умолчанию headless)",
     )
+    parser.add_argument(
+        "--user-agent",
+        default="",
+        help="Переопределить User-Agent браузера (пусто — стандартный)",
+    )
+    parser.add_argument(
+        "--manual-timeout-seconds",
+        type=int,
+        default=600,
+        help="Сколько ждать ручного вмешательства в видимом режиме",
+    )
+    parser.add_argument(
+        "--manual-action-file",
+        default="",
+        help="Файл сигнала «Продолжить»/«Отменить» (по умолчанию <db>.manual)",
+    )
     parser.add_argument("--debug-dom", action="store_true", help="Печать инвентаря DOM")
     parser.add_argument(
         "--print-limit",
@@ -1524,7 +1650,22 @@ def main() -> int:
     browser_path = args.browser_path or find_browser()
     headless = not args.show_browser
 
+    if not headless and not visible_mode_supported():
+        print(
+            "Ошибка: видимый режим требует графический дисплей "
+            "(DISPLAY или WAYLAND_DISPLAY). Запустите с графической "
+            "сессией или отключите видимый режим.",
+            file=sys.stderr,
+        )
+        return 7
+
     db_path = Path(args.db_path).resolve()
+    manual_action_file = (
+        Path(args.manual_action_file).resolve()
+        if args.manual_action_file
+        else db_path.with_suffix(".manual")
+    )
+    manual_state_path = results_dir / "manual_state.json"
     db_conn = None
     scan_id = None
     search_id = args.search_id
@@ -1593,10 +1734,33 @@ def main() -> int:
             context = None
             page = None
             try:
-                browser = pw.chromium.launch(**launch_kwargs)
-                context = browser.new_context(viewport={"width": 1440, "height": 900})
+                try:
+                    browser = pw.chromium.launch(**launch_kwargs)
+                except PlaywrightError as exc:
+                    if not headless:
+                        print(
+                            "Ошибка: не удалось открыть видимое окно браузера. "
+                            "Проверьте графический дисплей. "
+                            f"{exc}",
+                            file=sys.stderr,
+                        )
+                        return 7
+                    raise
+                context_kwargs: dict[str, Any] = {
+                    "viewport": {"width": 1440, "height": 900}
+                }
+                if args.user_agent:
+                    context_kwargs["user_agent"] = args.user_agent
+                context = browser.new_context(**context_kwargs)
                 page = context.new_page()
                 page.set_default_timeout(args.timeout_ms)
+                try:
+                    actual_user_agent = page.evaluate(
+                        "() => navigator.userAgent"
+                    )
+                except PlaywrightError:
+                    actual_user_agent = args.user_agent or ""
+                print(f"User-Agent: {actual_user_agent}", flush=True)
 
                 visited_urls: set[str] = set()
                 seen_ids: set[str] = set()
@@ -1626,12 +1790,42 @@ def main() -> int:
                         wait_ms=args.wait_ms,
                         debug_dom=args.debug_dom,
                     )
+                    page_result["user_agent"] = actual_user_agent
+                    page_result["browser_mode"] = (
+                        "visible" if not headless else "headless"
+                    )
                     if (
                         page_result.get("blocked")
                         or page_result.get("fatal")
                         or page_result.get("errors")
                     ):
                         copy_diagnostics(page_result, diagnostics_dir)
+
+                    if page_result.get("blocked") and not headless:
+                        action = handle_manual_pause(
+                            page_result,
+                            context,
+                            db_conn,
+                            scan_id,
+                            manual_action_file,
+                            manual_state_path,
+                            args.manual_timeout_seconds,
+                        )
+                        if action == "continue":
+                            page_result = collect_page(
+                                page=page,
+                                page_number=page_number,
+                                url=next_url,
+                                results_dir=results_dir,
+                                timeout_ms=args.timeout_ms,
+                                wait_ms=args.wait_ms,
+                                debug_dom=args.debug_dom,
+                            )
+                            page_result["user_agent"] = actual_user_agent
+                            page_result["browser_mode"] = "visible"
+                        else:
+                            stop_reason = "manual_cancel"
+                            break
 
                     page_seen: set[str] = set()
                     duplicate_ids: list[str] = []

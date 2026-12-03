@@ -7,6 +7,7 @@ the existing scheduler process, which keeps a single sequential collector.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -176,6 +177,17 @@ class StorageSettingsUpdate(BaseModel):
     results_max_bytes: int | None = Field(default=None, ge=0, le=1024 ** 4)
     backups_retention_days: int | None = Field(default=None, ge=0, le=3650)
     backups_keep_last: int | None = Field(default=None, ge=1, le=100)
+
+
+class BrowserSettingsUpdate(BaseModel):
+    ua_override: bool | None = None
+    user_agent: str | None = Field(default=None, max_length=1024)
+    visible: bool | None = None
+    manual_timeout_seconds: int | None = Field(default=None, ge=30, le=3600)
+
+
+class BrowserManualAction(BaseModel):
+    action: str = Field(pattern="^(continue|cancel)$")
 
 
 class AIProfileCreate(BaseModel):
@@ -803,6 +815,7 @@ def create_app(
                 "current_search": dict(current_search) if current_search else None,
                 "last_errors": last_errors,
                 "queue": queue,
+                "manual": avito_db.get_browser_manual_state(conn),
             },
             conn,
         )
@@ -1310,6 +1323,68 @@ def create_app(
                 settings["log_backup_count"],
             )
         return settings
+
+    @app.get("/api/settings/browser")
+    def api_get_browser(conn=Depends(get_conn)):
+        return avito_db.get_browser_settings(conn)
+
+    @app.put("/api/settings/browser")
+    def api_set_browser(
+        payload: BrowserSettingsUpdate, conn=Depends(get_conn)
+    ):
+        try:
+            return avito_db.set_browser_settings(
+                conn,
+                ua_override=payload.ua_override,
+                user_agent=payload.user_agent,
+                visible=payload.visible,
+                manual_timeout_seconds=payload.manual_timeout_seconds,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/browser/manual")
+    def api_get_browser_manual(conn=Depends(get_conn)):
+        return avito_db.get_browser_manual_state(conn)
+
+    @app.post("/api/browser/manual")
+    def api_set_browser_manual(
+        payload: BrowserManualAction, conn=Depends(get_conn)
+    ):
+        state = avito_db.get_browser_manual_state(conn)
+        if state["state"] != "waiting":
+            raise HTTPException(
+                status_code=409,
+                detail="Ручное вмешательство сейчас не ожидается",
+            )
+        action_file = resolved_db.with_suffix(".manual")
+        try:
+            action_file.write_text(payload.action, encoding="utf-8")
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Не удалось передать действие сборщику: {exc}",
+            ) from exc
+        return {"status": "sent", "action": payload.action}
+
+    @app.get("/api/browser/diagnostics")
+    def api_browser_diagnostics():
+        page_json = resolved_db.parent / "results" / "page_1.json"
+        if not page_json.exists():
+            return {"available": False}
+        try:
+            data = json.loads(page_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"available": False}
+        return {
+            "available": True,
+            "user_agent": data.get("user_agent"),
+            "browser_mode": data.get("browser_mode"),
+            "blocked": data.get("blocked"),
+            "block_reason": data.get("block_reason"),
+            "block_kind": data.get("block_kind"),
+            "fetched_at": data.get("fetched_at"),
+        }
 
     @app.get("/api/maintenance/status")
     def api_maintenance_status(conn=Depends(get_conn)):

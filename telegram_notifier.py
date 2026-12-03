@@ -22,6 +22,10 @@ import avito_db
 
 MAX_ATTEMPTS = 5
 TELEGRAM_API = "https://api.telegram.org"
+# A new-listing event is held until the automatic AI analysis appears, but no
+# longer than this.  After the deadline it is sent as a fallback so a broken or
+# disabled AI provider never loses notifications.
+AI_HOLD_SECONDS = 300
 
 
 def utcnow() -> str:
@@ -103,6 +107,8 @@ def enqueue_event(
     event_key: str,
     payload: dict[str, Any],
     created_at: str | None = None,
+    status: str = "pending",
+    next_attempt_at: str | None = None,
 ) -> bool:
     """Insert an outbox row without committing; caller owns the transaction."""
     now = created_at or utcnow()
@@ -113,14 +119,15 @@ def enqueue_event(
         INSERT OR IGNORE INTO telegram_outbox(
             event_type, event_key, payload_json, status, attempts,
             created_at, next_attempt_at
-        ) VALUES(?, ?, ?, 'pending', 0, ?, ?)
+        ) VALUES(?, ?, ?, ?, 0, ?, ?)
         """,
         (
             event_type,
             event_key,
             json.dumps(payload, ensure_ascii=False),
+            status,
             now,
-            now,
+            next_attempt_at or now,
         ),
     )
     return cursor.rowcount > 0
@@ -232,6 +239,165 @@ def evaluate_new_listing_filters(
     }
 
 
+def should_hold_for_ai(conn: sqlite3.Connection, avito_id: str) -> bool:
+    """Return True when a new-listing event must wait for the AI analysis.
+
+    The event is held only when the automatic analysis is enabled and the
+    provider is configured, the listing has no analysis yet, and at least one
+    linked search uses the AI filter with the "send unanalyzed" policy.  In
+    every other case the existing immediate behaviour is kept.
+    """
+    if not avito_db.get_ai_auto_settings(conn)["enabled"]:
+        return False
+    ai = avito_db.get_ai_settings(conn)
+    if not ai["base_url"] or not ai["model"]:
+        return False
+    if (
+        conn.execute(
+            "SELECT 1 FROM ai_analyses WHERE listing_id = ?", (avito_id,)
+        ).fetchone()
+        is not None
+    ):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM listing_searches ls "
+            "JOIN search_queries sq ON sq.id = ls.search_id "
+            "WHERE ls.avito_id = ? AND sq.ai_filter_enabled = 1 "
+            "AND sq.ai_unanalyzed_policy = 'send' LIMIT 1",
+            (avito_id,),
+        ).fetchone()
+        is not None
+    )
+
+
+def evaluate_ai_filter(
+    conn: sqlite3.Connection, avito_id: str
+) -> dict[str, Any]:
+    """Evaluate only the per-search AI filter against the stored analysis."""
+    analysis = conn.execute(
+        "SELECT score, verdict FROM ai_analyses WHERE listing_id = ?",
+        (avito_id,),
+    ).fetchone()
+    if analysis is None:
+        return {"allowed": True, "reason": "no_analysis", "search_names": []}
+    rows = conn.execute(
+        """
+        SELECT sq.name, sq.ai_filter_enabled, sq.ai_min_score,
+               sq.ai_allowed_verdicts
+        FROM listing_searches ls
+        JOIN search_queries sq ON sq.id = ls.search_id
+        WHERE ls.avito_id = ?
+        ORDER BY sq.id
+        """,
+        (avito_id,),
+    ).fetchall()
+    allowed_names: list[str] = []
+    reasons: list[str] = []
+    for row in rows:
+        if not row["ai_filter_enabled"]:
+            allowed_names.append(row["name"])
+            continue
+        if (
+            row["ai_min_score"] is not None
+            and analysis["score"] < row["ai_min_score"]
+        ):
+            reasons.append("ai_score_low")
+            continue
+        allowed_verdicts = _parse_allowed_verdicts(row["ai_allowed_verdicts"])
+        if allowed_verdicts and analysis["verdict"] not in allowed_verdicts:
+            reasons.append("ai_verdict_not_allowed")
+            continue
+        allowed_names.append(row["name"])
+    if allowed_names:
+        return {"allowed": True, "reason": None, "search_names": allowed_names}
+    return {
+        "allowed": False,
+        "reason": ",".join(dict.fromkeys(reasons)) or "no_allowed_search",
+        "search_names": [],
+    }
+
+
+def _payload_avito_id(row: Any) -> str:
+    try:
+        payload = json.loads(row["payload_json"] or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    return str(payload.get("avito_id") or "")
+
+
+def _hold_deadline(created_at: str) -> str:
+    try:
+        base = datetime.fromisoformat(created_at)
+    except ValueError:
+        base = datetime.now(timezone.utc)
+    return (base + timedelta(seconds=AI_HOLD_SECONDS)).isoformat(
+        timespec="seconds"
+    )
+
+
+def release_held_events(
+    conn: sqlite3.Connection, now: str | None = None
+) -> dict[str, int]:
+    """Release or suppress events held until the AI analysis appears.
+
+    * analysis exists and passes the filter -> ``pending`` (send now);
+    * analysis exists and fails the filter -> ``failed`` + suppressed event;
+    * no analysis and the hold deadline passed -> ``pending`` (fallback send).
+    """
+    now = now or utcnow()
+    rows = conn.execute(
+        "SELECT * FROM telegram_outbox WHERE status = 'held' ORDER BY id"
+    ).fetchall()
+    released = 0
+    suppressed = 0
+    for row in rows:
+        avito_id = _payload_avito_id(row)
+        analysis = conn.execute(
+            "SELECT 1 FROM ai_analyses WHERE listing_id = ?", (avito_id,)
+        ).fetchone()
+        if analysis is not None:
+            decision = evaluate_ai_filter(conn, avito_id)
+            if decision["allowed"]:
+                with conn:
+                    conn.execute(
+                        "UPDATE telegram_outbox SET status = 'pending', "
+                        "next_attempt_at = ?, last_error = NULL WHERE id = ?",
+                        (now, row["id"]),
+                    )
+                released += 1
+            else:
+                with conn:
+                    conn.execute(
+                        "UPDATE telegram_outbox SET status = 'failed', "
+                        "last_error = ? WHERE id = ?",
+                        (f"ai_filtered:{decision['reason']}", row["id"]),
+                    )
+                    avito_db.record_suppressed_event(
+                        conn,
+                        row["event_key"],
+                        row["event_type"],
+                        avito_id,
+                        decision["reason"],
+                        now,
+                    )
+                suppressed += 1
+        elif row["next_attempt_at"] and row["next_attempt_at"] <= now:
+            with conn:
+                conn.execute(
+                    "UPDATE telegram_outbox SET status = 'pending', "
+                    "next_attempt_at = ?, last_error = 'ai_hold_timeout' "
+                    "WHERE id = ?",
+                    (now, row["id"]),
+                )
+            released += 1
+    return {
+        "released": released,
+        "suppressed": suppressed,
+        "held": len(rows) - released - suppressed,
+    }
+
+
 def enqueue_import_events(
     conn: sqlite3.Connection,
     announcement: dict[str, Any],
@@ -293,12 +459,19 @@ def enqueue_import_events(
                     )
                     payload = dict(base)
                     payload["search_names"] = decision["search_names"]
+                    hold = should_hold_for_ai(conn, avito_id)
                     enqueue_event(
                         conn,
                         "new_listing",
                         event_key,
                         payload,
                         created_at=observed_at,
+                        status="held" if hold else "pending",
+                        next_attempt_at=(
+                            _hold_deadline(observed_at)
+                            if hold
+                            else observed_at
+                        ),
                     )
                 else:
                     avito_db.record_suppressed_event(
@@ -464,6 +637,7 @@ def get_outbox_stats(conn: sqlite3.Connection) -> dict[str, Any]:
     ).fetchone()
     return {
         "pending": counts.get("pending", 0),
+        "held": counts.get("held", 0),
         "sending": counts.get("sending", 0),
         "sent": counts.get("sent", 0),
         "failed": counts.get("failed", 0),
@@ -654,6 +828,7 @@ def process_outbox(
 
     recover_stuck_sending(conn)
     now = now or utcnow()
+    release_held_events(conn, now)
     rows = conn.execute(
         """
         SELECT * FROM telegram_outbox

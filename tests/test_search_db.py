@@ -15,7 +15,7 @@ import avito_db  # noqa: E402
 
 DB_PATH = Path(__file__).parent / "_test_search.db"
 MIGRATION_DB = Path(__file__).parent / "_test_search_migration.db"
-UFA_JSON = ROOT / "results" / "announcements.json"
+UFA_JSON = Path(__file__).parent / "fixtures" / "ufa_40.json"
 SEARCH2_JSON = Path(__file__).parent / "fixtures" / "search2_20.json"
 PRODUCTION_DB = ROOT / "avito_hunter.db"
 

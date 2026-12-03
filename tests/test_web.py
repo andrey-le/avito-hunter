@@ -17,7 +17,7 @@ import avito_db  # noqa: E402
 import web_app  # noqa: E402
 
 DB_PATH = Path(__file__).parent / "_test_web.db"
-UFA_JSON = ROOT / "results" / "announcements.json"
+UFA_JSON = Path(__file__).parent / "fixtures" / "ufa_40.json"
 SEARCH2_JSON = Path(__file__).parent / "fixtures" / "search2_20.json"
 
 UFA_URL = "https://www.avito.ru/ufa/bytovaya_elektronika?q=ax+router"

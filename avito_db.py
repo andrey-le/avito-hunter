@@ -2163,6 +2163,12 @@ STORAGE_BACKUPS_KEEP_LAST = 3
 STORAGE_LOG_MAX_BYTES = 5 * 1024 * 1024
 STORAGE_LOG_BACKUP_COUNT = 5
 
+# Experimental browser settings (stage CP-3.1).
+BROWSER_UA_OVERRIDE_DEFAULT = False
+BROWSER_USER_AGENT_DEFAULT = ""
+BROWSER_VISIBLE_DEFAULT = False
+BROWSER_MANUAL_TIMEOUT_DEFAULT = 600
+
 
 def _setting_float(
     conn: sqlite3.Connection, key: str, default: float
@@ -2436,6 +2442,109 @@ def set_storage_settings(
         for key, value in merged.items():
             _upsert_app_setting(conn, f"storage_{key}", str(value), now)
     return get_storage_settings(conn)
+
+
+# ----------------------------------------------------------------------
+# Experimental browser settings (stage CP-3.1)
+# ----------------------------------------------------------------------
+def get_browser_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return the experimental browser settings with safe defaults."""
+    return {
+        "ua_override": _setting_bool(conn, "browser_ua_override"),
+        "user_agent": get_app_setting(conn, "browser_user_agent") or "",
+        "visible": _setting_bool(conn, "browser_visible"),
+        "manual_timeout_seconds": _setting_int(
+            conn,
+            "browser_manual_timeout_seconds",
+            BROWSER_MANUAL_TIMEOUT_DEFAULT,
+        ),
+    }
+
+
+def set_browser_settings(
+    conn: sqlite3.Connection,
+    ua_override: bool | None = None,
+    user_agent: str | None = None,
+    visible: bool | None = None,
+    manual_timeout_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Validate and persist the experimental browser settings."""
+    current = get_browser_settings(conn)
+    if ua_override is not None:
+        current["ua_override"] = bool(ua_override)
+    if user_agent is not None:
+        value = str(user_agent).strip()
+        if len(value) > 1024:
+            raise ValueError("user_agent is too long")
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("user_agent contains control characters")
+        current["user_agent"] = value
+    if visible is not None:
+        current["visible"] = bool(visible)
+    if manual_timeout_seconds is not None:
+        number = int(manual_timeout_seconds)
+        if not 30 <= number <= 3600:
+            raise ValueError(
+                "manual_timeout_seconds must be between 30 and 3600"
+            )
+        current["manual_timeout_seconds"] = number
+    now = utcnow()
+    with conn:
+        _upsert_app_setting(
+            conn,
+            "browser_ua_override",
+            "1" if current["ua_override"] else "0",
+            now,
+        )
+        _upsert_app_setting(
+            conn, "browser_user_agent", current["user_agent"], now
+        )
+        _upsert_app_setting(
+            conn, "browser_visible", "1" if current["visible"] else "0", now
+        )
+        _upsert_app_setting(
+            conn,
+            "browser_manual_timeout_seconds",
+            str(current["manual_timeout_seconds"]),
+            now,
+        )
+    return get_browser_settings(conn)
+
+
+def get_browser_manual_state(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return the manual-interaction state shown in the Web UI."""
+    scan_id = _setting_int(conn, "browser_manual_scan_id", 0)
+    return {
+        "state": get_app_setting(conn, "browser_manual_state") or "",
+        "reason": get_app_setting(conn, "browser_manual_reason") or "",
+        "started_at": get_app_setting(conn, "browser_manual_started_at") or "",
+        "scan_id": scan_id or None,
+    }
+
+
+def set_browser_manual_state(
+    conn: sqlite3.Connection,
+    state: str,
+    reason: str = "",
+    scan_id: int | None = None,
+) -> None:
+    now = utcnow()
+    with conn:
+        _upsert_app_setting(conn, "browser_manual_state", state, now)
+        _upsert_app_setting(conn, "browser_manual_reason", reason, now)
+        _upsert_app_setting(
+            conn, "browser_manual_started_at", now if state else "", now
+        )
+        _upsert_app_setting(
+            conn,
+            "browser_manual_scan_id",
+            str(scan_id) if scan_id is not None else "",
+            now,
+        )
+
+
+def clear_browser_manual_state(conn: sqlite3.Connection) -> None:
+    set_browser_manual_state(conn, "", "", None)
 
 
 _AI_AUTO_CANDIDATE_WHERE = """

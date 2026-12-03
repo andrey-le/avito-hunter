@@ -275,12 +275,18 @@ def terminate_process_tree(process: subprocess.Popen) -> None:
 
 
 def collector_command(
-    search_id: int, db_path: Path, headless: bool = True
+    search_id: int,
+    db_path: Path,
+    headless: bool = True,
+    user_agent: str | None = None,
+    manual_timeout_seconds: int | None = None,
+    manual_action_file: Path | None = None,
 ) -> list[str]:
     """Build the collector subprocess command.
 
     The collector is headless by default.  ``headless=False`` is the explicit
-    diagnostic mode and is forwarded as ``--show-browser``.
+    diagnostic mode and is forwarded as ``--show-browser``.  The experimental
+    User-Agent and manual-interaction settings are forwarded only when set.
     """
     command = [
         sys.executable,
@@ -292,6 +298,14 @@ def collector_command(
     ]
     if not headless:
         command.append("--show-browser")
+    if user_agent:
+        command.extend(["--user-agent", user_agent])
+    if manual_timeout_seconds is not None:
+        command.extend(
+            ["--manual-timeout-seconds", str(int(manual_timeout_seconds))]
+        )
+    if manual_action_file is not None:
+        command.extend(["--manual-action-file", str(manual_action_file)])
     return command
 
 
@@ -313,10 +327,29 @@ def _run_collector_impl(
             conn.execute("SELECT COALESCE(MAX(id), 0) FROM scan_history").fetchone()[0]
         )
         storage = avito_db.get_storage_settings(conn)
+        browser = avito_db.get_browser_settings(conn)
     finally:
         conn.close()
 
-    command = collector_command(search_id, db_path, headless=headless)
+    db_path = Path(db_path).resolve()
+    effective_headless = headless and not browser["visible"]
+    effective_user_agent = (
+        browser["user_agent"] if browser["ua_override"] else None
+    )
+    manual_timeout = int(browser["manual_timeout_seconds"])
+    effective_timeout = timeout_seconds + (
+        manual_timeout if not effective_headless else 0
+    )
+    manual_action_file = db_path.with_suffix(".manual")
+
+    command = collector_command(
+        search_id,
+        db_path,
+        headless=effective_headless,
+        user_agent=effective_user_agent,
+        manual_timeout_seconds=manual_timeout,
+        manual_action_file=manual_action_file,
+    )
     COLLECTOR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     rotate_log_file(
         COLLECTOR_LOG_PATH,
@@ -335,14 +368,14 @@ def _run_collector_impl(
             on_process(process)
         try:
             try:
-                returncode = process.wait(timeout=timeout_seconds)
+                returncode = process.wait(timeout=effective_timeout)
             except subprocess.TimeoutExpired:
                 terminate_process_tree(process)
                 process.wait()
                 return CollectorResult(
                     returncode=-1,
                     scan_row=None,
-                    error=f"collector timeout after {timeout_seconds}s",
+                    error=f"collector timeout after {effective_timeout}s",
                 )
             except KeyboardInterrupt:
                 # Let the current collection finish before the scheduler exits.

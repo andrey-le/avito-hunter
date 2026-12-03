@@ -110,6 +110,37 @@ function aiBadge(item) {
   return `<span class="badge ${cls}" title="${escapeHtml(item.ai_verdict)}">${escapeHtml(score)} · ${escapeHtml(item.ai_verdict)}</span>`;
 }
 
+function listingStatusDot(status) {
+  const value = status || {
+    color: "gray",
+    label: "Неизвестно",
+    description: "Недостаточно данных для определения статуса",
+  };
+  const color = ["red", "yellow", "green", "gray"].includes(value.color)
+    ? value.color
+    : "gray";
+  const description =
+    value.description || "Недостаточно данных для определения статуса";
+  return `<span class="listing-status ${color} compact" title="${escapeHtml(description)}" aria-label="${escapeHtml(description)}"><span class="dot"></span></span>`;
+}
+
+function aiScoreBadge(item) {
+  if (!item.ai_verdict) return `<span class="muted">—</span>`;
+  const classes = {
+    priority: "ok",
+    interesting: "ok",
+    questionable: "warn",
+    uninteresting: "danger",
+    insufficient_data: "unknown",
+  };
+  const cls = classes[item.ai_verdict] || "unknown";
+  const score =
+    item.ai_score === null || item.ai_score === undefined
+      ? "—"
+      : item.ai_score;
+  return `<span class="badge ${cls}" title="${escapeHtml(item.ai_verdict)}">${escapeHtml(score)}</span>`;
+}
+
 function secretStatusText(status, configured, okText, missingText) {
   if (status === "unreadable") {
     return "Сохранённый секрет повреждён или имеет неподдерживаемый формат. Введите значение заново.";
@@ -178,19 +209,19 @@ async function loadDashboard() {
   const e = data.events;
   $("#events-new").innerHTML = e.new_listings.length
     ? e.new_listings.map((x) => eventItem(
-        `${listingStatus(x.status)} ${aiBadge(x)} <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
+        `${listingStatusDot(x.status)} ${aiScoreBadge(x)} <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
         eventMeta([fmt(x.location), fmtDate(x.first_seen_at), avitoLink(x.url)])
       )).join("")
     : `<p class="muted">Нет данных</p>`;
   $("#events-prices").innerHTML = e.price_changes.length
     ? e.price_changes.map((x) => eventItem(
-        `${listingStatus(x.status)} ${aiBadge(x)} ${fmt(x.title)} — ${fmt(x.price)} ₽`,
+        `${listingStatusDot(x.status)} ${aiScoreBadge(x)} ${fmt(x.title)} — ${fmt(x.price)} ₽`,
         eventMeta([fmtDate(x.observed_at), avitoLink(x.url)])
       )).join("")
     : `<p class="muted">Нет данных</p>`;
   $("#events-reservations").innerHTML = e.reservation_changes.length
     ? e.reservation_changes.map((x) => eventItem(
-        `${listingStatus(x.status)} ${aiBadge(x)} ${fmt(x.title)}: ${fmt(x.old_value)} → ${fmt(x.new_value)}`,
+        `${listingStatusDot(x.status)} ${aiScoreBadge(x)} ${fmt(x.title)}: ${fmt(x.old_value)} → ${fmt(x.new_value)}`,
         `${fmtDate(x.observed_at)} · ${fmt(x.source_text)}`
       )).join("")
     : `<p class="muted">Нет данных</p>`;
@@ -565,6 +596,7 @@ async function loadScheduler() {
     : `<p class="muted">Ошибок нет</p>`;
   const log = await api("/api/scheduler/log");
   $("#scheduler-log").textContent = log.lines.join("\n") || "Лог пуст";
+  renderManualState(data.manual);
 }
 
 let scanPage = 1;
@@ -624,6 +656,7 @@ async function loadTelegramStatus() {
   const q = data.queue;
   $("#telegram-queue").innerHTML = [
     statCard("Ожидают", q.pending),
+    statCard("Ожидают AI", q.held ?? 0),
     statCard("Отправлено", q.sent),
     statCard("Ошибок", q.failed),
     statCard("Подавлено фильтрами", q.suppressed ?? 0),
@@ -1356,6 +1389,126 @@ async function runStorageMaintenance() {
   }
 }
 
+function updateBrowserUaFields() {
+  const override = $("#browser-ua-override")?.checked;
+  const fields = $("#browser-ua-fields");
+  if (fields) fields.classList.toggle("hidden", !override);
+  const preset = $("#browser-ua-preset")?.value || "standard";
+  const customRow = $("#browser-ua-custom-row");
+  if (customRow) customRow.classList.toggle("hidden", preset !== "custom");
+}
+
+async function loadBrowserSettings() {
+  const status = $("#browser-status");
+  try {
+    const data = await api("/api/settings/browser");
+    $("#browser-ua-override").checked = Boolean(data.ua_override);
+    $("#browser-visible").checked = Boolean(data.visible);
+    const ua = data.user_agent || "";
+    $("#browser-ua-preset").value = ua ? "custom" : "standard";
+    $("#browser-ua-value").value = ua;
+    updateBrowserUaFields();
+    if (status) status.textContent = "Настройки загружены.";
+    await loadBrowserDiagnostics();
+  } catch (error) {
+    if (status) status.textContent = `Не удалось загрузить настройки: ${error.message}`;
+  }
+}
+
+async function saveBrowserSettings(event) {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const status = $("#browser-status");
+  if (button) button.disabled = true;
+  try {
+    const preset = $("#browser-ua-preset").value;
+    const userAgent = preset === "custom" ? $("#browser-ua-value").value.trim() : "";
+    const data = await api("/api/settings/browser", {
+      method: "PUT",
+      body: JSON.stringify({
+        ua_override: $("#browser-ua-override").checked,
+        user_agent: userAgent,
+        visible: $("#browser-visible").checked,
+      }),
+    });
+    if (status) status.textContent = "Настройки сохранены.";
+    toast("Экспериментальные настройки сохранены");
+    await loadBrowserDiagnostics();
+    return data;
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function loadBrowserDiagnostics() {
+  const el = $("#browser-diagnostics");
+  if (!el) return;
+  try {
+    const data = await api("/api/browser/diagnostics");
+    if (!data.available) {
+      el.textContent = "Диагностика: данных последнего сбора пока нет.";
+      return;
+    }
+    const mode = data.browser_mode === "visible" ? "видимый" : "headless";
+    const parts = [
+      `Режим последнего сбора: ${mode}`,
+      `User-Agent: ${data.user_agent || "—"}`,
+    ];
+    if (data.blocked) {
+      parts.push(
+        `Блокировка: ${data.block_kind || "unknown"} (${data.block_reason || "—"})`
+      );
+    }
+    el.textContent = parts.join(" · ");
+  } catch (error) {
+    el.textContent = `Диагностика недоступна: ${error.message}`;
+  }
+}
+
+function renderManualState(manual) {
+  const banner = $("#manual-banner");
+  if (!banner) return;
+  const waiting = Boolean(manual && manual.state === "waiting");
+  banner.classList.toggle("hidden", !waiting);
+  if (!waiting) return;
+  const reason = $("#manual-reason");
+  if (reason) {
+    const labels = {
+      captcha: "CAPTCHA или интерактивная проверка",
+      ip_block: "Ограничение доступа (возможно, по IP)",
+      interactive_check: "Интерактивная проверка",
+    };
+    reason.textContent = `Причина: ${labels[manual.reason] || manual.reason || "неизвестна"}.`;
+  }
+}
+
+async function loadManualState() {
+  try {
+    const data = await api("/api/browser/manual");
+    renderManualState(data);
+  } catch (error) {
+    // The scheduler page already reports connection errors elsewhere.
+  }
+}
+
+async function sendManualAction(action) {
+  try {
+    await api("/api/browser/manual", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    toast(action === "continue" ? "Сбор продолжается" : "Сбор отменяется");
+    // Hide the banner optimistically; the 5s poll re-shows it if the
+    // collector has not picked the action up yet.
+    renderManualState({ state: "" });
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 function bindCommon() {
   $("#refresh-dashboard")?.addEventListener("click", () => loadDashboard().catch((e) => toast(e.message, true)));
   $("#refresh-listings")?.addEventListener("click", () => loadListings(listingPage).catch((e) => toast(e.message, true)));
@@ -1402,6 +1555,11 @@ function bindCommon() {
   $("#storage-prune")?.addEventListener("click", openStoragePruneModal);
   $("#storage-prune-cancel")?.addEventListener("click", closeStoragePruneModal);
   $("#storage-prune-confirm")?.addEventListener("click", runStorageMaintenance);
+  $("#browser-form")?.addEventListener("submit", saveBrowserSettings);
+  $("#browser-ua-override")?.addEventListener("change", updateBrowserUaFields);
+  $("#browser-ua-preset")?.addEventListener("change", updateBrowserUaFields);
+  $("#manual-continue")?.addEventListener("click", () => sendManualAction("continue"));
+  $("#manual-cancel")?.addEventListener("click", () => sendManualAction("cancel"));
   $("#toggle-token")?.addEventListener("click", () => {
     const input = $("#telegram-token");
     input.type = input.type === "password" ? "text" : "password";
@@ -1415,9 +1573,9 @@ async function init() {
     if (page === "dashboard") await loadDashboard();
     if (page === "searches") { await loadAIProfiles(); await loadSearches(); }
     if (page === "listings") { await loadSearches(); await loadListings(1); }
-    if (page === "scheduler") await loadScheduler();
+    if (page === "scheduler") { await loadScheduler(); await loadManualState(); }
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadMaintenance(); }
+    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadMaintenance(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {
@@ -1431,6 +1589,11 @@ async function init() {
       if (page === "listings") loadListings(listingPage).catch(() => {});
       if (page === "history") loadScans(scanPage).catch(() => {});
     }, 20000);
+  }
+  if (page === "scheduler") {
+    setInterval(() => {
+      if (!document.hidden) loadManualState();
+    }, 5000);
   }
 }
 

@@ -248,10 +248,15 @@ def main() -> int:
         yellow_unknown["description"],
     )
 
-    # G — the dashboard also renders the status helper.
+    # G — the dashboard renders the compact dot, the listings page the text.
     check(
-        "G: dashboard uses status",
-        js.count("listingStatus(x.status)") >= 4,
+        "G: dashboard uses status dot",
+        js.count("listingStatusDot(x.status)") >= 3,
+        str(js.count("listingStatusDot(x.status)")),
+    )
+    check(
+        "G: listings keep status text",
+        js.count("listingStatus(x.status)") >= 1,
         str(js.count("listingStatus(x.status)")),
     )
     check("G: dashboard new section", 'id="events-new"' in html)

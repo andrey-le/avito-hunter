@@ -184,6 +184,18 @@
       <button class="btn secondary" id="scheduler-refresh">Обновить</button>
     </div>
   </div>
+  <div id="manual-banner" class="panel manual-banner hidden">
+    <h2>Ожидание ручного вмешательства</h2>
+    <p id="manual-reason"></p>
+    <p class="muted">
+      Браузер открыт. Решите проверку вручную, затем нажмите «Продолжить»
+      или «Отменить сбор». Автоматического решения CAPTCHA нет.
+    </p>
+    <div class="actions">
+      <button type="button" class="btn" id="manual-continue">Продолжить</button>
+      <button type="button" class="btn danger" id="manual-cancel">Отменить сбор</button>
+    </div>
+  </div>
   <div id="scheduler-status" class="stats-grid scheduler-stats"></div>
   <div class="grid-2">
     <div class="panel">
@@ -426,12 +438,52 @@
         <button type="button" class="btn secondary" id="storage-refresh">Обновить</button>
       </div>
     </form>
-    <div id="storage-state" class="stats-grid"></div>
+    <div id="storage-state" class="stats-grid storage-stats"></div>
     <p class="muted" id="storage-last-maintenance"></p>
     <div class="actions">
       <button type="button" class="btn secondary" id="storage-prune">Выполнить обслуживание</button>
     </div>
     <div id="storage-result" class="cleanup-result hidden"></div>
+  </div>
+
+  <div class="panel narrow" id="browser-experimental">
+    <h2>Экспериментальные настройки</h2>
+    <p class="muted">
+      Эти параметры изменяют поведение браузера и могут повлиять на
+      совместимость и стабильность сбора. Используйте их для диагностики и
+      тестирования.
+    </p>
+    <form id="browser-form">
+      <label class="checkbox">
+        <input id="browser-ua-override" type="checkbox">
+        Переопределять User-Agent браузера
+      </label>
+      <div id="browser-ua-fields" class="hidden">
+        <label>Вариант
+          <select id="browser-ua-preset">
+            <option value="standard">Стандартный Chromium (по умолчанию браузера)</option>
+            <option value="custom">Своя строка</option>
+          </select>
+        </label>
+        <label id="browser-ua-custom-row" class="hidden">User-Agent
+          <input id="browser-ua-value" maxlength="1024" placeholder="Mozilla/5.0 ...">
+        </label>
+      </div>
+      <label class="checkbox">
+        <input id="browser-visible" type="checkbox">
+        Показывать окно браузера при автоматическом сборе
+      </label>
+      <p class="muted">
+        Видимый режим требует графический дисплей. При CAPTCHA сбор
+        приостанавливается и ждёт кнопок «Продолжить»/«Отменить сбор» на
+        странице «Планировщик».
+      </p>
+      <p class="muted" id="browser-status">Загрузка…</p>
+      <div class="actions">
+        <button type="submit" class="btn">Сохранить</button>
+      </div>
+    </form>
+    <p class="muted" id="browser-diagnostics"></p>
   </div>
 </section>
 
