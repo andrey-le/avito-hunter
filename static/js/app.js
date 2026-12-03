@@ -40,6 +40,16 @@ function fmtDate(value) {
   return escapeHtml(text);
 }
 
+function publishedDate(item) {
+  // The dashboard shows when the listing was published, not when it was
+  // first discovered.  Fall back to Avito's visible relative text, then to a
+  // dash; never silently substitute first_seen_at.
+  if (!item) return "—";
+  if (item.published_at) return fmtDate(item.published_at);
+  if (item.published_at_text) return fmt(item.published_at_text);
+  return "—";
+}
+
 function avitoUrl(url) {
   if (!url) return "";
   return String(url).startsWith("/") ? `https://www.avito.ru${url}` : String(url);
@@ -210,7 +220,7 @@ async function loadDashboard() {
   $("#events-new").innerHTML = e.new_listings.length
     ? e.new_listings.map((x) => eventItem(
         `${listingStatusDot(x.status)} ${aiScoreBadge(x)} <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
-        eventMeta([fmt(x.location), fmtDate(x.first_seen_at), avitoLink(x.url)])
+        eventMeta([fmt(x.location), publishedDate(x), avitoLink(x.url)])
       )).join("")
     : `<p class="muted">Нет данных</p>`;
   $("#events-prices").innerHTML = e.price_changes.length

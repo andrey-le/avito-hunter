@@ -47,6 +47,14 @@ _START_LOCK = threading.Lock()
 AI_LOGGER = logging.getLogger("avito_ai")
 
 
+def _static_version() -> str:
+    """Return a cache-busting version for the static assets."""
+    try:
+        return str(int((STATIC_DIR / "js" / "app.js").stat().st_mtime))
+    except OSError:
+        return "0"
+
+
 class SearchCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     url: str = Field(min_length=1, max_length=2000)
@@ -421,7 +429,10 @@ def create_app(
         return templates.TemplateResponse(
             request=request,
             name="index.html",
-            context={"active_page": active_page},
+            context={
+                "active_page": active_page,
+                "static_version": _static_version(),
+            },
         )
 
     @app.get("/", response_class=HTMLResponse)
@@ -441,7 +452,11 @@ def create_app(
         return templates.TemplateResponse(
             request=request,
             name="listing_detail.html",
-            context={"avito_id": avito_id, "active_page": "listing_detail"},
+            context={
+                "avito_id": avito_id,
+                "active_page": "listing_detail",
+                "static_version": _static_version(),
+            },
         )
 
     @app.get("/scheduler", response_class=HTMLResponse)

@@ -2781,6 +2781,7 @@ def get_recent_events(
         "new_listings": with_status(
             rows(
                 "SELECT l.avito_id, l.title, l.price, l.location, "
+                "l.published_at, l.published_at_text, "
                 "l.first_seen_at, l.url, l.is_reserved, l.shipping_available, "
                 "a.score AS ai_score, a.verdict AS ai_verdict "
                 "FROM listings l "

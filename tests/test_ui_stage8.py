@@ -33,6 +33,8 @@ SHOTS = ROOT / "results"
 PORT = 8765
 UTC_STAMP = "2026-12-02T19:19:59+00:00"
 MOSCOW_STAMP = "2026-12-02 22:19:59"
+PUBLISHED_ISO = "2026-11-30T00:00:00+05:00"
+PUBLISHED_STAMP = "2026-11-29 22:00:00"
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -76,6 +78,8 @@ def prepare_db() -> None:
             "price": 100,
             "link": "https://www.avito.ru/item/ui-red",
             "location": "Новокузнецке",
+            "published_at": PUBLISHED_ISO,
+            "published_at_text": "3 дня назад",
             "reserved": True,
             "shipping_available": True,
             "ready_to_ship": None,
@@ -192,12 +196,17 @@ def main() -> int:
                 "dashboard: tooltip present",
                 bool(page.locator("#events-new .listing-status").first.get_attribute("title")),
             )
-            check(
-                "dashboard: Moscow time",
-                MOSCOW_STAMP in page.inner_text("#events-new"),
-                page.inner_text("#events-new")[:200],
-            )
             dashboard_text = page.inner_text("#events-new")
+            check(
+                "dashboard: publication time",
+                PUBLISHED_STAMP in dashboard_text,
+                dashboard_text[:300],
+            )
+            check(
+                "dashboard: discovery time not shown",
+                MOSCOW_STAMP not in dashboard_text,
+                dashboard_text[:300],
+            )
             check(
                 "dashboard: city in nominative",
                 "Новокузнецк" in dashboard_text

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Avito Hunter</title>
-  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ static_version }}">
 </head>
 <body data-page="{{ active_page }}">
   <header class="topbar">
@@ -24,6 +24,6 @@
   </main>
   <div id="toast" class="toast hidden"></div>
   <script>window.ACTIVE_PAGE = "{{ active_page }}";</script>
-  <script src="/static/js/app.js"></script>
+  <script src="/static/js/app.js?v={{ static_version }}"></script>
 </body>
 </html>
