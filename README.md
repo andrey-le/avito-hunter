@@ -553,16 +553,19 @@ score не ниже порога и verdict входит в разрешённы
 | Цвет | Условие | Подпись |
 |---|---|---|
 | Красный | `is_reserved = true` | Зарезервировано |
-| Жёлтый | `is_reserved = false`, `shipping_available = false` | Без доставки |
-| Зелёный | `is_reserved = false`, `shipping_available = true` | Доставка есть |
-| Серый | недостаточно достоверных данных | Неизвестно |
+| Зелёный | `is_reserved = false` или `NULL`, `shipping_available = true` | Доставка есть |
+| Жёлтый | `is_reserved = false` или `NULL`, `shipping_available = false` или `NULL` | Без доставки |
 
 Приоритеты:
 
 - `is_reserved = true` — всегда красный, даже если доставка неизвестна;
-- `is_reserved = false` и `shipping_available = NULL` — серый;
-- `is_reserved = NULL` — серый независимо от доставки;
-- `NULL` никогда не трактуется как `false`.
+- `is_reserved = false` или `NULL` + `shipping_available = true` — зелёный;
+- `is_reserved = false` или `NULL` + `shipping_available = false` или `NULL` — жёлтый;
+- `is_reserved = NULL` и `shipping_available = NULL` для отображения считаются `false`;
+- исходные значения `NULL` в SQLite не меняются;
+- глобальные Telegram-фильтры продолжают работать по исходным значениям
+  (`reservation = true` и `delivery = false`), а не по визуальной
+  интерпретации.
 
 Индикатор отображается на главной странице (последние новые объявления,
 изменения цен и резервирования), в общем списке объявлений и в карточке
@@ -952,7 +955,10 @@ python tests\test_integration.py
 python tests\test_telegram.py
 python tests\test_maintenance.py
 python tests\test_dashboard_ui.py
+python tests\test_dashboard_events.py
+python tests\test_dashboard_events_ui.py
 python tests\test_searches_ui.py
+python tests\test_searches_actions_ui.py
 python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
@@ -978,7 +984,7 @@ python tests\test_search_telegram_web.py
 python tests\test_search_telegram_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Страница поисков A–D: 44/44 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 41/41 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 24/24 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 25/25 passed. Headless A–L: 28/28 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1339,7 +1345,7 @@ Avito отдаёт дату как относительный текст в `[da
 - `published_at` для относительных дат — приблизительная оценка; исходный текст всегда сохраняется.
 - Видимая дата есть не у всех карточек: в текущем запуске 6/40. Для остальных `published_at=null`; JSON-LD `validFrom` хранится только как low-confidence candidate.
 - `reserved` и `delivery_avito` — найденные DOM-признаки, а не гарантия фактического состояния товара.
-- `is_reserved = NULL` означает неизвестность; в текущей базе таких 40 из 50. Отсутствие бейджа не превращается в `false`.
+- `is_reserved = NULL` и `shipping_available = NULL` остаются `NULL` в SQLite; для отображения считаются `false`. Отсутствие бейджа/иконки не записывается как `false`.
 - `ready_to_ship` в текущей разметке не обнаружен: у всех 50 объявлений `NULL`, а не `false`.
 - `shipping_text` может быть `NULL`, если доставка подтверждена только иконкой без текстовой надписи.
 - Фильтры Telegram применяются только к `new_listing`; `price_drop`, `reservation`, `search_error` и `http_429` не фильтруются.
@@ -1376,7 +1382,10 @@ python tests\test_integration.py
 python tests\test_telegram.py
 python tests\test_maintenance.py
 python tests\test_dashboard_ui.py
+python tests\test_dashboard_events.py
+python tests\test_dashboard_events_ui.py
 python tests\test_searches_ui.py
+python tests\test_searches_actions_ui.py
 python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
@@ -1415,7 +1424,7 @@ python app.py --show-browser
 
 Ожидаемый результат на текущем уфимском URL: 1 страница, 40 карточек, 40 уникальных объявлений, 6 primary-дат, 7 кандидатов даты, `title_count=40` из `<title>`, `page-title/count=1` отдельно, `scope=regional`, остановка `no_next_page`. Точные числа зависят от момента запуска и сохраняются в `results/report.json`.
 
-Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 69/69 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 35/35 passed; обслуживание базы A–I: 82/82 passed; ссылки на главной A–C: 19/19 passed; страница поисков A–D: 44/44 passed; SchedulerManager A–K: 38/38 passed; integrated lifecycle A–M: 45/45 passed; планировщик UI A–C: 12/12 passed; статусы A–H: 41/41 passed; фильтрация Telegram A–O: 61/61 passed; часовой пояс A–P: 84/84 passed; UI smoke Stage 8: 24/24 passed; headless A–L: 28/28 passed; компактная история Telegram A–H: 22/22 passed; AI adapter A–T: 45/45 passed; AI Web API A–L: 70/70 passed; AI UI A–H: 22/22 passed; AI profiles A–O: 47/47 passed; AI analysis schema A–R: 52/52 passed; AI profiles Web API A–N: 72/72 passed; AI profiles UI A–H: 14/14 passed; AI analyses A–M: 41/41 passed; AI analysis service A–N: 27/27 passed; AI analyses Web API A–P: 46/46 passed; AI analyses UI A–H: 21/21 passed; per-search Telegram A–R: 37/37 passed; per-search Telegram Web API A–H: 38/38 passed; per-search Telegram UI A–D: 15/15 passed.
+Исторический отчёт production-базы после первых двух поисков: 50 listings, 9 зарезервированных, 41 актуальных (включая неизвестные), 1 явно незарезервированное, 40 с неизвестным резервированием, 37 с доставкой, 0 готовых к отправке, 2 поиска, 60 связей, 10 объявлений в двух поисках, 0 без связи, `telegram_outbox=0`, `telegram_delivery_history=0`. Текущая production-база выросла после последующих запусков планировщика; её фактические счётчики смотрите через `python avito_db.py --db avito_hunter.db report`. Тесты A–H: 42/42 passed; I–Q: 78/78 passed; планировщик A–L: 38/38 passed; Web API A–Q: 69/69 passed; интеграционный аудит: 34/34 passed; Telegram outbox A–T: 35/35 passed; обслуживание базы A–I: 82/82 passed; ссылки на главной A–C: 19/19 passed; dashboard events A–F: 21/21 passed; dashboard events UI A–C: 8/8 passed; страница поисков A–D: 63/63 passed; icon actions A–F: 27/27 passed; SchedulerManager A–K: 38/38 passed; integrated lifecycle A–M: 45/45 passed; планировщик UI A–C: 12/12 passed; статусы A–H: 44/44 passed; фильтрация Telegram A–O: 61/61 passed; часовой пояс A–P: 84/84 passed; UI smoke Stage 8: 25/25 passed; headless A–L: 28/28 passed; компактная история Telegram A–H: 22/22 passed; AI adapter A–T: 45/45 passed; AI Web API A–L: 70/70 passed; AI UI A–H: 22/22 passed; AI profiles A–O: 47/47 passed; AI analysis schema A–R: 52/52 passed; AI profiles Web API A–N: 72/72 passed; AI profiles UI A–H: 14/14 passed; AI analyses A–M: 41/41 passed; AI analysis service A–N: 27/27 passed; AI analyses Web API A–P: 46/46 passed; AI analyses UI A–H: 21/21 passed; per-search Telegram A–R: 37/37 passed; per-search Telegram Web API A–H: 38/38 passed; per-search Telegram UI A–D: 15/15 passed.
 
 Миграция Stage 8 проверена на копии production-базы, созданной через SQLite Backup API: `init_db()` дважды подряд не изменил счётчики `listings`, `price_history`, `listing_status_history`, `scan_history`, `search_queries`, `listing_searches`, `app_settings`, `telegram_secrets`, `telegram_outbox`, `telegram_delivery_history`; создана таблица `telegram_suppressed_events`; `PRAGMA integrity_check = ok`; настройки Telegram и выбранный часовой пояс сохранены. Резервная копия перед этапом: `backups/avito_hunter_20261202_192315_stage8_before.db`.
 

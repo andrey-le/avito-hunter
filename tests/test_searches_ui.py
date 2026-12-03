@@ -64,14 +64,13 @@ def main() -> int:
     check("A: searches table class", 'class="searches-table"' in html)
     check("A: searches table body", 'id="searches-table"' in html)
     for header in (
-        "ID",
-        "Название",
+        "Поиск",
         "URL",
         "Интервал",
-        "Последний запуск",
-        "Следующий запуск",
+        "Вкл.",
+        "Запуски",
         "Статус",
-        "Ошибка",
+        "AI-профиль",
         "Действия",
     ):
         check(f"A: header {header}", f"<th>{header}</th>" in html)
@@ -87,7 +86,9 @@ def main() -> int:
     css = (ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")
     check("B: searches table rule", ".searches-table" in css)
     check("B: fixed table layout", "table-layout: fixed" in css)
-    check("B: bounded table width", "min-width: 1080px" in css)
+    check("B: bounded table width", "min-width: 900px" in css)
+    check("B: mobile card layout", "@media (max-width: 900px)" in css)
+    check("B: mobile labels", "attr(data-label)" in css)
     check("B: url cell rule", ".url-cell" in css)
     check("B: overflow-wrap", "overflow-wrap: anywhere" in css)
     check("B: word-break", "word-break: break-word" in css)
@@ -101,9 +102,9 @@ def main() -> int:
             css,
         )
     ]
-    check("B: ten column widths", len(widths) == 10, str(widths))
+    check("B: eight column widths", len(widths) == 8, str(widths))
     check("B: column widths sum to 100", sum(widths) == 100, str(widths))
-    check("B: URL column bounded", widths[2] <= 30, str(widths[2]))
+    check("B: URL column bounded", widths[1] <= 30, str(widths[1]))
     check("B: container max width", "max-width: 1500px" in css)
 
     # C — the rendered link exposes the full URL and safe external attributes.
@@ -112,6 +113,26 @@ def main() -> int:
     check("C: title attribute", 'title="${escapeHtml(s.url)}"' in js)
     check("C: new tab", 'target="_blank"' in js)
     check("C: noopener noreferrer", 'rel="noopener noreferrer"' in js)
+
+    # C2 — compact icon actions with tooltips and aria labels.
+    check("C2: icon helper", "function icon(name)" in js)
+    check("C2: pencil icon", 'icon("pencil")' in js)
+    check("C2: play icon", 'icon("play")' in js)
+    check("C2: power icon", 'icon("power")' in js)
+    check("C2: trash icon", 'icon("trash")' in js)
+    check("C2: icon button class", "icon-btn" in js)
+    check("C2: icon actions class", "icon-actions" in js)
+    check("C2: edit aria label", 'aria-label="Изменить"' in js)
+    check("C2: run aria label", 'aria-label="Запустить"' in js)
+    check("C2: delete aria label", 'aria-label="Удалить"' in js)
+    check("C2: edit tooltip", 'title="Изменить"' in js)
+    check("C2: run tooltip", 'title="Запустить"' in js)
+    check("C2: delete tooltip", 'title="Удалить"' in js)
+    check("C2: toggle tooltip", 'title="${s.enabled ? "Отключить" : "Включить"}"' in js)
+    check("C2: button type", 'type="button"' in js)
+    check("C2: icon button size", ".icon-btn" in css and "width: 30px" in css)
+    check("C2: icon size", ".icon-btn svg" in css and "width: 16px" in css)
+    check("C2: keyboard focus", ".icon-btn:focus-visible" in css)
 
     # D — existing search functionality is not broken.
     response = client.post(

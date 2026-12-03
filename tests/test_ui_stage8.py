@@ -102,7 +102,7 @@ def prepare_db() -> None:
         },
         {
             "id": "ui-gray",
-            "title": "Серый статус",
+            "title": "Неизвестная доставка",
             "price": 400,
             "link": "https://www.avito.ru/item/ui-gray",
             "location": "Москва",
@@ -181,8 +181,12 @@ def main() -> int:
                 page.locator("#events-new .listing-status.green").count() >= 1,
             )
             check(
-                "dashboard: gray indicator",
-                page.locator("#events-new .listing-status.gray").count() >= 1,
+                "dashboard: no gray indicator",
+                page.locator("#events-new .listing-status.gray").count() == 0,
+            )
+            check(
+                "dashboard: unknown delivery is yellow",
+                page.locator("#events-new .listing-status.yellow").count() >= 2,
             )
             check(
                 "dashboard: tooltip present",

@@ -11,6 +11,20 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
+const ICONS = {
+  pencil:
+    '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
+  power:
+    '<path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>',
+  trash:
+    '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>',
+};
+
+function icon(name) {
+  return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name] || ""}</svg>`;
+}
+
 function fmt(value) {
   if (value === null || value === undefined || value === "") return "—";
   return escapeHtml(value);
@@ -164,22 +178,26 @@ async function loadDashboard() {
         `${fmtDate(x.observed_at)} · ${fmt(x.source_text)}`
       )).join("")
     : `<p class="muted">Нет данных</p>`;
-  $("#events-errors").innerHTML = e.errors.length
-    ? e.errors.map((x) => eventItem(
-        `Запуск #${x.id}: ${fmt(x.status)}`,
-        `${fmtDate(x.started_at)} · ${fmt(x.errors)}`
-      )).join("")
-    : `<p class="muted">Ошибок нет</p>`;
-  $("#events-scans").innerHTML = e.completed_scans.length
-    ? e.completed_scans.map((x) => eventItem(
-        `Запуск #${x.id}: ${fmt(x.status)}`,
-        `${fmtDate(x.started_at)} · карточек ${fmt(x.cards_found)} · новых ${fmt(x.new_listings)}`
-      )).join("")
+  const scanEvents = e.scan_events || [];
+  $("#events-scan-events").innerHTML = scanEvents.length
+    ? scanEvents.map((x) => {
+        const isError = x.event_kind === "error";
+        const detail = isError
+          ? `${fmtDate(x.event_at)} · ${fmt(x.errors || x.status)}`
+          : `${fmtDate(x.event_at)} · карточек ${fmt(x.cards_found)} · новых ${fmt(x.new_listings)}`;
+        return eventItem(`Запуск #${x.id}: ${fmt(x.status)}`, detail);
+      }).join("")
     : `<p class="muted">Нет данных</p>`;
 }
 
 let searchesCache = [];
 let aiProfilesCache = [];
+
+function searchStatusBadge(status) {
+  if (!status) return `<span class="badge unknown">—</span>`;
+  const cls = status === "success" ? "ok" : status === "error" ? "danger" : "warn";
+  return `<span class="badge ${cls}">${escapeHtml(status)}</span>`;
+}
 
 async function loadSearches() {
   searchesCache = await api("/api/searches");
@@ -187,24 +205,21 @@ async function loadSearches() {
   if (tbody) {
     tbody.innerHTML = searchesCache.map((s) => `
       <tr>
-        <td>${s.id}</td>
-        <td>${fmt(s.name)}</td>
-        <td class="url-cell">${s.url ? `<a href="${escapeHtml(avitoUrl(s.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.url)}">${fmt(s.url)}</a>` : "—"}</td>
-        <td>${s.interval_minutes}</td>
-        <td>${s.enabled ? '<span class="badge ok">вкл</span>' : '<span class="badge unknown">выкл</span>'}</td>
-        <td>${fmtDate(s.last_run_at)}</td>
-        <td>${fmtDate(s.next_run_at)}</td>
-        <td>${fmt(s.last_status)}</td>
-        <td>${fmt(s.last_error)}</td>
-        <td>${fmt(s.ai_profile_name || "—")}</td>
-        <td class="actions">
-          <button class="btn small secondary" data-action="edit" data-id="${s.id}">Изменить</button>
-          <button class="btn small secondary" data-action="toggle" data-id="${s.id}">${s.enabled ? "Отключить" : "Включить"}</button>
-          <button class="btn small" data-action="run" data-id="${s.id}">Запустить</button>
-          <button class="btn small danger" data-action="delete" data-id="${s.id}">Удалить</button>
+        <td data-label="Поиск"><a href="#" data-action="edit" data-id="${s.id}">${fmt(s.name)}</a><div class="muted">#${s.id}</div></td>
+        <td class="url-cell" data-label="URL">${s.url ? `<a href="${escapeHtml(avitoUrl(s.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.url)}">${fmt(s.url)}</a>` : "—"}</td>
+        <td data-label="Интервал">${s.interval_minutes} мин</td>
+        <td data-label="Вкл.">${s.enabled ? '<span class="badge ok">вкл</span>' : '<span class="badge unknown">выкл</span>'}</td>
+        <td data-label="Запуски"><div class="muted">Последний: ${fmtDate(s.last_run_at)}</div><div class="muted">Следующий: ${fmtDate(s.next_run_at)}</div></td>
+        <td data-label="Статус">${searchStatusBadge(s.last_status)}${s.last_error ? `<div class="search-error">${fmt(s.last_error)}</div>` : ""}</td>
+        <td data-label="AI-профиль">${fmt(s.ai_profile_name || "—")}</td>
+        <td class="actions icon-actions" data-label="Действия">
+          <button type="button" class="btn small secondary icon-btn" data-action="edit" data-id="${s.id}" title="Изменить" aria-label="Изменить">${icon("pencil")}</button>
+          <button type="button" class="btn small secondary icon-btn" data-action="toggle" data-id="${s.id}" title="${s.enabled ? "Отключить" : "Включить"}" aria-label="${s.enabled ? "Отключить" : "Включить"}">${icon("power")}</button>
+          <button type="button" class="btn small icon-btn" data-action="run" data-id="${s.id}" title="Запустить" aria-label="Запустить">${icon("play")}</button>
+          <button type="button" class="btn small danger icon-btn" data-action="delete" data-id="${s.id}" title="Удалить" aria-label="Удалить">${icon("trash")}</button>
         </td>
       </tr>
-    `).join("") || `<tr><td colspan="11" class="muted">Поисков нет</td></tr>`;
+    `).join("") || `<tr><td colspan="8" class="muted">Поисков нет</td></tr>`;
   }
   populateSearchSelects();
   populateSearchAIProfiles();
@@ -296,8 +311,9 @@ async function submitSearchForm(event) {
 }
 
 async function handleSearchAction(event) {
-  const button = event.target.closest("button[data-action]");
+  const button = event.target.closest("[data-action]");
   if (!button) return;
+  event.preventDefault();
   const id = Number(button.dataset.id);
   const action = button.dataset.action;
   const search = searchesCache.find((s) => s.id === id);

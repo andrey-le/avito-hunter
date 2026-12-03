@@ -475,9 +475,11 @@ def listing_status(is_reserved: Any, shipping_available: Any) -> dict[str, str]:
 
     Priority:
     * reservation=true -> red, regardless of delivery;
-    * reservation=false + delivery=true -> green;
-    * reservation=false + delivery=false -> yellow;
-    * everything else (including unknown values) -> gray.
+    * reservation=false or NULL + delivery=true -> green;
+    * reservation=false or NULL + delivery=false or NULL -> yellow.
+
+    NULL reservation and NULL delivery are treated as false for display only.
+    The stored values in SQLite are never changed.
     """
     reserved = normalize_bool(is_reserved)
     delivery = normalize_bool(shipping_available)
@@ -485,29 +487,26 @@ def listing_status(is_reserved: Any, shipping_available: Any) -> dict[str, str]:
     if reserved is True:
         color = "red"
         label = "Зарезервировано"
-    elif reserved is False and delivery is True:
+    elif delivery is True:
         color = "green"
         label = "Доставка есть"
-    elif reserved is False and delivery is False:
+    else:
         color = "yellow"
         label = "Без доставки"
-    else:
-        color = "gray"
-        label = "Неизвестно"
 
     if reserved is True:
         base = "Зарезервировано"
     elif reserved is False:
         base = "Не зарезервировано"
     else:
-        base = "Резервирование неизвестно"
+        base = "Резервирование не указано (считается незарезервированным)"
 
     if delivery is True:
         delivery_text = "Avito Доставка доступна"
     elif delivery is False:
         delivery_text = "Avito Доставка недоступна"
     else:
-        delivery_text = "Avito Доставка неизвестна"
+        delivery_text = "Avito Доставка не указана (считается недоступной)"
 
     return {
         "color": color,
@@ -2317,6 +2316,23 @@ def get_recent_events(
             "SELECT id, started_at, finished_at, status, cards_found, "
             "new_listings, search_id FROM scan_history "
             "WHERE status = 'success' ORDER BY id DESC LIMIT ?"
+        ),
+        "scan_events": rows(
+            """
+            SELECT id, started_at, finished_at, status, errors, cards_found,
+                   new_listings, search_id,
+                   COALESCE(finished_at, started_at) AS event_at,
+                   CASE
+                     WHEN status IN ('failed', 'error')
+                       OR (errors IS NOT NULL AND errors NOT IN ('[]', ''))
+                     THEN 'error'
+                     ELSE 'success'
+                   END AS event_kind
+            FROM scan_history
+            WHERE status IN ('success', 'failed', 'error')
+            ORDER BY COALESCE(finished_at, started_at) DESC, id DESC
+            LIMIT ?
+            """
         ),
     }
 

@@ -68,11 +68,11 @@ def main() -> int:
         (True, False, "red"),
         (True, None, "red"),
         (False, True, "green"),
+        (None, True, "green"),
         (False, False, "yellow"),
-        (False, None, "gray"),
-        (None, True, "gray"),
-        (None, False, "gray"),
-        (None, None, "gray"),
+        (None, False, "yellow"),
+        (False, None, "yellow"),
+        (None, None, "yellow"),
     ]
     for reserved, delivery, expected in matrix:
         status = avito_db.listing_status(reserved, delivery)
@@ -88,9 +88,17 @@ def main() -> int:
         and avito_db.listing_status(1, 0)["color"] == "red",
     )
     check(
-        "A: unknown is not false",
-        avito_db.listing_status(None, True)["color"] == "gray"
-        and avito_db.listing_status(False, None)["color"] == "gray",
+        "A: NULL reservation treated as not reserved",
+        avito_db.listing_status(None, True)["color"] == "green"
+        and avito_db.listing_status(None, False)["color"] == "yellow"
+        and avito_db.listing_status(None, None)["color"] == "yellow",
+    )
+    check(
+        "A: no gray status for known combinations",
+        all(
+            avito_db.listing_status(reserved, delivery)["color"] != "gray"
+            for reserved, delivery, _ in matrix
+        ),
     )
 
     # B — status is exposed by recent events, listings and detail.
@@ -183,6 +191,36 @@ def main() -> int:
         == "red",
     )
 
+    # E2 — NULL reservation stays NULL in SQLite but is displayed as
+    # not reserved.
+    unknown_announcement = {
+        "id": "status-unknown",
+        "title": "Unknown reservation",
+        "price": 100,
+        "link": "https://www.avito.ru/item/status-unknown",
+        "location": "Test",
+        "reserved": None,
+        "shipping_available": True,
+        "ready_to_ship": None,
+    }
+    import_one(conn, search_id, unknown_announcement)
+    unknown_row = conn.execute(
+        "SELECT is_reserved, shipping_available FROM listings "
+        "WHERE avito_id = 'status-unknown'"
+    ).fetchone()
+    check(
+        "E2: NULL reservation stored as NULL",
+        unknown_row["is_reserved"] is None,
+        str(dict(unknown_row)),
+    )
+    check(
+        "E2: NULL reservation displayed green",
+        avito_db.get_listing_detail(conn, "status-unknown")["listing"]["status"][
+            "color"
+        ]
+        == "green",
+    )
+
     # F — tooltips describe the real state.
     red = avito_db.listing_status(True, None)
     check(
@@ -202,11 +240,12 @@ def main() -> int:
         "недоступна" in yellow["description"],
         yellow["description"],
     )
-    gray = avito_db.listing_status(None, None)
+    yellow_unknown = avito_db.listing_status(None, None)
     check(
-        "F: gray tooltip mentions unknown",
-        "неизвестно" in gray["description"].lower(),
-        gray["description"],
+        "F: yellow tooltip mentions unknown delivery",
+        yellow_unknown["color"] == "yellow"
+        and "не указана" in yellow_unknown["description"].lower(),
+        yellow_unknown["description"],
     )
 
     # G — the dashboard also renders the status helper.
