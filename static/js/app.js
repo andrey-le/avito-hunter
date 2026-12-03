@@ -207,6 +207,10 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  eye:
+    '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  "external-link":
+    '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
 };
 
 function icon(name) {
@@ -879,50 +883,169 @@ async function handleSearchAction(event) {
 
 let listingPage = 1;
 
+function listingFilterValues() {
+  return {
+    search_id: $("#filter-search")?.value || "",
+    price_min: $("#filter-price-min")?.value || "",
+    price_max: $("#filter-price-max")?.value || "",
+    location: $("#filter-location")?.value.trim() || "",
+    reserved: $("#filter-reserved")?.value || "",
+    shipping: $("#filter-shipping")?.value || "",
+    ready: $("#filter-ready")?.value || "",
+    ai_verdict: $("#filter-ai-verdict")?.value || "",
+    ai_score_min: $("#filter-ai-score-min")?.value || "",
+    ai_score_max: $("#filter-ai-score-max")?.value || "",
+    ai_analyzed: $("#filter-ai-analyzed")?.value || "",
+    new_only: Boolean($("#filter-new")?.checked),
+    price_changed: Boolean($("#filter-price-changed")?.checked),
+    sort: $("#filter-sort")?.value || "first_seen_desc",
+  };
+}
+
+function activeFilterCount() {
+  const values = listingFilterValues();
+  let count = 0;
+  for (const key of [
+    "search_id",
+    "price_min",
+    "price_max",
+    "location",
+    "reserved",
+    "shipping",
+    "ready",
+    "ai_verdict",
+    "ai_score_min",
+    "ai_score_max",
+    "ai_analyzed",
+  ]) {
+    if (values[key]) count += 1;
+  }
+  if (values.new_only) count += 1;
+  if (values.price_changed) count += 1;
+  return count;
+}
+
+function updateFilterCount() {
+  const count = activeFilterCount();
+  const badge = $("#filter-count");
+  if (badge) {
+    badge.textContent = String(count);
+    badge.classList.toggle("hidden", count === 0);
+  }
+  const toggle = $("#toggle-advanced-filters");
+  const panel = $("#advanced-filters");
+  if (toggle && panel) {
+    toggle.setAttribute(
+      "aria-expanded",
+      panel.classList.contains("hidden") ? "false" : "true"
+    );
+  }
+}
+
+function resetListingFilters() {
+  const form = $("#listing-filters");
+  if (!form) return;
+  form.querySelectorAll("input, select").forEach((input) => {
+    if (input.type === "checkbox") {
+      input.checked = false;
+    } else if (input.tagName === "SELECT") {
+      input.selectedIndex = 0;
+    } else {
+      input.value = "";
+    }
+  });
+  const sort = $("#filter-sort");
+  if (sort) sort.value = "first_seen_desc";
+  updateFilterCount();
+  loadListings(1).catch((error) => toast(error.message, true));
+}
+
+function toggleAdvancedFilters() {
+  const panel = $("#advanced-filters");
+  const toggle = $("#toggle-advanced-filters");
+  if (!panel || !toggle) return;
+  const hidden = panel.classList.toggle("hidden");
+  toggle.setAttribute("aria-expanded", hidden ? "false" : "true");
+}
+
 async function loadListings(pageNumber = 1) {
   listingPage = pageNumber;
+  const values = listingFilterValues();
   const params = new URLSearchParams();
-  const searchId = $("#filter-search")?.value;
-  if (searchId) params.set("search_id", searchId);
-  const priceMin = $("#filter-price-min")?.value;
-  if (priceMin) params.set("price_min", priceMin);
-  const priceMax = $("#filter-price-max")?.value;
-  if (priceMax) params.set("price_max", priceMax);
-  const location = $("#filter-location")?.value.trim();
-  if (location) params.set("location", location);
-  for (const [id, key] of [["filter-reserved", "reserved"], ["filter-shipping", "shipping"], ["filter-ready", "ready"]]) {
-    const value = document.getElementById(id)?.value;
-    if (value) params.set(key, value);
+  for (const key of [
+    "search_id",
+    "price_min",
+    "price_max",
+    "location",
+    "reserved",
+    "shipping",
+    "ready",
+    "ai_verdict",
+    "ai_score_min",
+    "ai_score_max",
+    "ai_analyzed",
+  ]) {
+    if (values[key]) params.set(key, values[key]);
   }
-  const aiVerdict = $("#filter-ai-verdict")?.value;
-  if (aiVerdict) params.set("ai_verdict", aiVerdict);
-  const aiScoreMin = $("#filter-ai-score-min")?.value;
-  if (aiScoreMin) params.set("ai_score_min", aiScoreMin);
-  const aiScoreMax = $("#filter-ai-score-max")?.value;
-  if (aiScoreMax) params.set("ai_score_max", aiScoreMax);
-  const aiAnalyzed = $("#filter-ai-analyzed")?.value;
-  if (aiAnalyzed) params.set("ai_analyzed", aiAnalyzed);
-  if ($("#filter-new")?.checked) params.set("new_only", "true");
-  if ($("#filter-price-changed")?.checked) params.set("price_changed", "true");
-  params.set("sort", $("#filter-sort")?.value || "first_seen_desc");
+  if (values.new_only) params.set("new_only", "true");
+  if (values.price_changed) params.set("price_changed", "true");
+  params.set("sort", values.sort);
   params.set("page", pageNumber);
   params.set("page_size", "25");
 
   const data = await api(`/api/listings?${params.toString()}`);
-  $("#listings-table").innerHTML = data.items.map((x) => `
-    <tr>
-      <td><a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a></td>
-      <td>${fmt(x.price)}</td>
-      <td>${fmt(x.location)}</td>
-      <td>${fmtDate(x.published_at)}</td>
-      <td>${fmtDate(x.first_seen_at)}</td>
-      <td>${fmtDate(x.last_seen_at)}</td>
-      <td>${listingStatusDot(x.status)}</td>
-      <td>${aiScoreBadge(x)}</td>
-      <td>${fmt(x.search_names)}</td>
-      <td><a href="${escapeHtml(avitoUrl(x.url))}" target="_blank" rel="noopener">Avito</a></td>
+  const summary = data.summary || {};
+  const setText = (selector, value) => {
+    const el = $(selector);
+    if (el) el.textContent = String(value ?? "—");
+  };
+  setText("#summary-total", summary.total);
+  setText("#summary-new", summary.new_24h);
+  setText("#summary-reserved", summary.reserved);
+  setText("#summary-analyzed", summary.analyzed);
+
+  const rows = data.items.map((x) => {
+    const detailUrl = `/listings/${encodeURIComponent(x.avito_id)}`;
+    const avito = x.url ? avitoUrl(x.url) : "";
+    const published = x.published_at
+      ? ` · опубл. ${fmtDate(x.published_at)}`
+      : "";
+    return `
+      <tr>
+        <td data-label="Статус" class="listing-status-cell">${listingStatusDot(x.status)}</td>
+        <td data-label="Объявление" class="listing-title-cell">
+          <a class="listing-title-link" href="${detailUrl}">${fmt(x.title)}</a>
+          <div class="listing-sub">${fmt(x.price)} ₽${published}</div>
+        </td>
+        <td data-label="Город" class="listing-city-cell">${fmt(x.location)}</td>
+        <td data-label="Поиск" class="listing-search-cell">${fmt(x.search_names)}</td>
+        <td data-label="Обнаружено" class="listing-date-cell">${fmtDate(x.first_seen_at)}</td>
+        <td data-label="AI" class="listing-ai-cell">${aiScoreBadge(x)}</td>
+        <td data-label="Действия" class="listing-actions-cell">
+          <div class="icon-actions">
+            <a class="btn small secondary icon-btn" href="${detailUrl}"
+               title="Открыть карточку" aria-label="Открыть карточку">${icon("eye")}</a>
+            ${avito ? `<a class="btn small secondary icon-btn" href="${escapeHtml(avito)}"
+               target="_blank" rel="noopener noreferrer"
+               title="Открыть на Avito" aria-label="Открыть на Avito">${icon("external-link")}</a>` : ""}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+
+  $("#listings-table").innerHTML = rows || `
+    <tr class="listings-empty-row">
+      <td colspan="7">
+        <div class="listings-empty">
+          <p>Ничего не найдено</p>
+          <button type="button" class="btn secondary small" id="empty-reset-filters">Сбросить фильтры</button>
+        </div>
+      </td>
     </tr>
-  `).join("") || `<tr><td colspan="10" class="muted">Нет объявлений</td></tr>`;
+  `;
+  $("#empty-reset-filters")?.addEventListener("click", resetListingFilters);
+  updateFilterCount();
   renderPagination("#listings-pagination", data, loadListings);
 }
 
@@ -2024,6 +2147,10 @@ function bindCommon() {
   $("#search-form")?.addEventListener("submit", submitSearchForm);
   $("#searches-table")?.addEventListener("click", handleSearchAction);
   $("#listing-filters")?.addEventListener("submit", (event) => { event.preventDefault(); loadListings(1).catch((e) => toast(e.message, true)); });
+  $("#listing-filters")?.addEventListener("input", updateFilterCount);
+  $("#listing-filters")?.addEventListener("change", updateFilterCount);
+  $("#reset-listing-filters")?.addEventListener("click", resetListingFilters);
+  $("#toggle-advanced-filters")?.addEventListener("click", toggleAdvancedFilters);
   $("#scan-filters")?.addEventListener("submit", (event) => { event.preventDefault(); loadScans(1).catch((e) => toast(e.message, true)); });
   $("#telegram-form")?.addEventListener("submit", saveTelegram);
   $("#telegram-clear")?.addEventListener("click", clearTelegram);

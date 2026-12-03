@@ -381,7 +381,7 @@ def main() -> int:
     check("O: escapeHtml used", "escapeHtml(result.summary" in js)
 
     # P — UI wiring for filters and stats.
-    check("P: AI column", "<th>AI</th>" in html)
+    check("P: AI column", ">AI</th>" in html)
     check("P: AI verdict filter", 'id="filter-ai-verdict"' in html)
     check("P: AI score filter", 'id="filter-ai-score-min"' in html)
     check("P: AI analyzed filter", 'id="filter-ai-analyzed"' in html)

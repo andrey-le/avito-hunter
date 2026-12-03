@@ -757,6 +757,51 @@ Telegram — не отдельный маршрут, а блок внутри `/
 не запускается. При ошибке запроса уже отрисованные блоки не очищаются.
 График переключается 7/30 дней на клиенте, без дополнительного запроса.
 
+### Страница объявлений (UI-4)
+
+`/listings` — компактная таблица с серверной фильтрацией и пагинацией.
+Новых API и операций нет: используются существующие `/api/listings` и
+`/api/listings/{id}`.
+
+Аудит фильтров и действий:
+
+| Фильтр | Поддержка |
+|---|---|
+| Источник / поиск (`search_id`) | сервер |
+| Цена от/до | сервер |
+| Город (`location`, LIKE) | сервер |
+| Резерв (`reserved`: true/false/unknown) | сервер |
+| Доставка (`shipping`) | сервер |
+| Готов к отправке (`ready`) | сервер |
+| AI verdict | сервер |
+| AI score от/до | сервер |
+| AI-анализ (`ai_analyzed`) | сервер |
+| Только новые 24ч (`new_only`) | сервер |
+| С изменением цены (`price_changed`) | сервер |
+| Сортировка (5 полей) | сервер |
+| Пагинация (25 на страницу) | сервер |
+
+Текстового поиска по названию в API нет, поэтому поисковая строка не
+добавлялась: в панели используется существующий фильтр по источнику/поиску.
+Статус/резервирование и удаление объявлений в приложении не реализованы,
+поэтому соответствующие действия не добавлялись.
+
+Компоновка:
+
+- строка статистики: всего, новые за 24ч, зарезервировано, с AI-анализом
+  (глобальные значения из `summary` ответа `/api/listings`);
+- панель фильтров: источник, статус, AI-анализ, город, сортировка, кнопки
+  «Применить»/«Сбросить»; остальные фильтры — в раскрываемой области
+  «Дополнительные фильтры» с счётчиком активных;
+- таблица: статус, объявление (заголовок + цена/публикация), город, поиск,
+  обнаружено, AI, действия;
+- действия: открыть карточку и открыть оригинал на Avito (иконки с
+  `title`/`aria-label`); опасных действий нет;
+- пагинация: страница/всего, фильтры сохраняются при переходе;
+- пустой результат: спокойное состояние с кнопкой сброса;
+- на ≤ 900px таблица превращается в карточки через CSS (без дублирования JS),
+  на ≤ 700px фильтры складываются в одну колонку.
+
 ### Статусы объявлений
 
 В Web UI используется одна компактная колонка «Статус» с цветовой точкой и
@@ -1380,6 +1425,8 @@ python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
 python tests\test_listing_status.py
+python tests\test_listings_compact.py
+python tests\test_listings_page.py
 python tests\test_location.py
 python tests\test_telegram_filters.py
 python tests\test_telegram_ai_score.py
@@ -1410,7 +1457,7 @@ python tests\test_storage_maintenance.py
 python tests\test_storage_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI-2 каркас A–L: 143/143 passed. Dashboard UI-3 A–P: 92/92 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI-2 каркас A–L: 143/143 passed. Dashboard UI-3 A–P: 92/92 passed. Объявления UI-4 A–P: 122/122 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1881,6 +1928,8 @@ python tests\test_scheduler_ui.py
 python tests\test_scheduler_manager.py
 python tests\test_app_lifecycle.py
 python tests\test_listing_status.py
+python tests\test_listings_compact.py
+python tests\test_listings_page.py
 python tests\test_location.py
 python tests\test_telegram_filters.py
 python tests\test_telegram_ai_score.py

@@ -2941,6 +2941,9 @@ def list_listings(
 ) -> dict[str, Any]:
     page = max(1, int(page))
     page_size = max(1, min(int(page_size), 100))
+    day_ago = (
+        datetime.now(timezone.utc) - timedelta(hours=24)
+    ).isoformat(timespec="seconds")
     where = ["1 = 1"]
     params: list[Any] = []
 
@@ -2971,9 +2974,6 @@ def list_listings(
         elif value == "unknown":
             where.append(f"l.{column} IS NULL")
     if new_only:
-        day_ago = (
-            datetime.now(timezone.utc) - timedelta(hours=24)
-        ).isoformat(timespec="seconds")
         where.append("l.first_seen_at >= ?")
         params.append(day_ago)
     if price_changed:
@@ -3036,12 +3036,34 @@ def list_listings(
         item["status"] = listing_status(
             item.get("is_reserved"), item.get("shipping_available")
         )
+    # Global counters for the compact summary line.  They are independent of
+    # the current filters and are fixed aggregates, not per-row queries.
+    summary = {
+        "total": int(
+            conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
+        ),
+        "new_24h": int(
+            conn.execute(
+                "SELECT COUNT(*) FROM listings WHERE first_seen_at >= ?",
+                (day_ago,),
+            ).fetchone()[0]
+        ),
+        "reserved": int(
+            conn.execute(
+                "SELECT COUNT(*) FROM listings WHERE is_reserved = 1"
+            ).fetchone()[0]
+        ),
+        "analyzed": int(
+            conn.execute("SELECT COUNT(*) FROM ai_analyses").fetchone()[0]
+        ),
+    }
     return {
         "items": items,
         "total": total,
         "page": page,
         "page_size": page_size,
         "pages": pages,
+        "summary": summary,
     }
 
 

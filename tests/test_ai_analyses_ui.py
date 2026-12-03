@@ -230,6 +230,7 @@ def main() -> int:
                         "el => el.getAttribute('title') === 'interesting')"
                     ),
                 )
+                page.click("#toggle-advanced-filters")
                 page.select_option("#filter-ai-verdict", "interesting")
                 page.click("#listing-filters button[type=submit]")
                 page.wait_for_function(
@@ -241,7 +242,7 @@ def main() -> int:
                 page.select_option("#filter-ai-verdict", "priority")
                 page.click("#listing-filters button[type=submit]")
                 page.wait_for_function(
-                    "document.querySelector('#listings-table').textContent.includes('Нет объявлений')"
+                    "document.querySelector('#listings-table').textContent.includes('Ничего не найдено')"
                 )
                 check("F: empty filter", True)
 

@@ -267,8 +267,9 @@ def main() -> int:
     )[0]
     check(
         "H: one status column in listings",
-        listings_block.count("<th>Статус</th>") == 1,
-        str(listings_block.count("<th>Статус</th>")),
+        listings_block.count(">Статус</th>") == 1
+        and 'class="col-status"' in listings_block,
+        str(listings_block.count(">Статус</th>")),
     )
     check(
         "H: no reserve/delivery columns",
