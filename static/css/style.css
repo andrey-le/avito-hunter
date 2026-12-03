@@ -97,6 +97,25 @@ h2 { font-size: 17px; margin: 0 0 12px; }
 @media (max-width: 700px) {
   #stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+#telegram-queue,
+#ai-stats {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+#telegram-queue .stat,
+#ai-stats .stat {
+  padding: 10px 8px;
+}
+#telegram-queue .stat .value,
+#ai-stats .stat .value {
+  font-size: 18px;
+  margin-top: 2px;
+}
+#telegram-queue .stat .label,
+#ai-stats .stat .label {
+  font-size: 11px;
+  line-height: 1.25;
+}
 .storage-stats {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 10px;
