@@ -300,6 +300,7 @@ def create_app(
         conn = avito_db.connect(resolved_db)
         try:
             avito_db.init_db(conn)
+            avito_db.recover_stale_scans(conn)
             storage = avito_db.get_storage_settings(conn)
         finally:
             conn.close()

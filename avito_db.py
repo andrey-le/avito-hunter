@@ -1477,6 +1477,37 @@ def finish_scan(
         )
 
 
+def recover_stale_scans(
+    conn: sqlite3.Connection, older_than_minutes: int = 10
+) -> int:
+    """Mark abandoned ``running`` scans as failed.
+
+    A collector killed without a clean shutdown (SIGKILL, ``taskkill``, an
+    application shutdown timeout) leaves a ``running`` row that blocks search
+    deletion and database cleanup.  Only rows older than the cutoff are
+    touched, so an active scan is never affected.
+    """
+    cutoff = (
+        datetime.now(timezone.utc)
+        - timedelta(minutes=max(1, int(older_than_minutes)))
+    ).isoformat(timespec="seconds")
+    now = utcnow()
+    with conn:
+        cursor = conn.execute(
+            "UPDATE scan_history SET status = 'failed', finished_at = ?, "
+            "errors = ? WHERE status = 'running' AND finished_at IS NULL "
+            "AND started_at < ?",
+            (
+                now,
+                json.dumps(
+                    ["interrupted: stale running scan"], ensure_ascii=False
+                ),
+                cutoff,
+            ),
+        )
+    return cursor.rowcount
+
+
 def record_failed_scan(
     conn: sqlite3.Connection,
     started_at: str | None = None,
