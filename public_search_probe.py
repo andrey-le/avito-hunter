@@ -110,19 +110,22 @@ EXTRACT_JS = r"""
 
     const locationEl = card.querySelector('[data-marker="item-location"]');
     let location = clean(locationEl?.textContent);
-    if (!location && titleEl && title) {
-      const titleAttr = clean(titleEl.getAttribute('title'));
-      const prefix = title + ' в ';
-      if (titleAttr.startsWith(prefix)) {
-        location = titleAttr.slice(prefix.length).trim();
-      }
-    }
+    // Prefer the image alt: Avito writes it in the nominative case
+    // ("<title>, Москва"), while the link title uses the prepositional one
+    // ("<title> в Москве").
     if (!location && title) {
       const img = card.querySelector('img[alt]');
       const alt = clean(img?.getAttribute('alt'));
       const prefix = title + ', ';
       if (alt.startsWith(prefix)) {
         location = alt.slice(prefix.length).trim();
+      }
+    }
+    if (!location && titleEl && title) {
+      const titleAttr = clean(titleEl.getAttribute('title'));
+      const prefix = title + ' в ';
+      if (titleAttr.startsWith(prefix)) {
+        location = titleAttr.slice(prefix.length).trim();
       }
     }
 
@@ -823,7 +826,7 @@ def normalize_announcements(
             "price": item.get("price"),
             "price_text": item.get("price_text"),
             "currency": item.get("currency"),
-            "location": item.get("location"),
+            "location": avito_db.normalize_location(item.get("location")),
             "link": link,
             "description": item.get("description"),
             "published_at": published_at,

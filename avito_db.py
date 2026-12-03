@@ -472,6 +472,97 @@ def normalize_bool(value: Any) -> bool | None:
     return None
 
 
+# Avito's link title uses the prepositional case ("в Москве"), while the image
+# alt uses the nominative one ("Москва").  The collector prefers the nominative
+# source; this map is the safety net for the title fallback and for the
+# one-time normalization of already stored rows.  Keys are lowercase with
+# "ё" replaced by "е".
+_LOCATION_NOMINATIVE: dict[str, str] = {
+    "москве": "Москва",
+    "санкт-петербурге": "Санкт-Петербург",
+    "петербурге": "Санкт-Петербург",
+    "ленинграде": "Ленинград",
+    "екатеринбурге": "Екатеринбург",
+    "челябинске": "Челябинск",
+    "новосибирске": "Новосибирск",
+    "красноярске": "Красноярск",
+    "владимире": "Владимир",
+    "подольске": "Подольск",
+    "нижнем новгороде": "Нижний Новгород",
+    "нижнем тагиле": "Нижний Тагил",
+    "иркутске": "Иркутск",
+    "анапе": "Анапа",
+    "хабаровске": "Хабаровск",
+    "томске": "Томск",
+    "ставрополе": "Ставрополь",
+    "мурманске": "Мурманск",
+    "махачкале": "Махачкала",
+    "петрозаводске": "Петрозаводск",
+    "талинке": "Талинка",
+    "новом уренгое": "Новый Уренгой",
+    "краснодаре": "Краснодар",
+    "казани": "Казань",
+    "самаре": "Самара",
+    "омске": "Омск",
+    "ростове-на-дону": "Ростов-на-Дону",
+    "уфе": "Уфа",
+    "перми": "Пермь",
+    "воронеже": "Воронеж",
+    "волгограде": "Волгоград",
+    "саратове": "Саратов",
+    "тюмени": "Тюмень",
+    "барнауле": "Барнаул",
+    "кемерове": "Кемерово",
+    "твери": "Тверь",
+    "туле": "Тула",
+    "ярославле": "Ярославль",
+    "рязани": "Рязань",
+    "липецке": "Липецк",
+    "пензе": "Пенза",
+    "кирове": "Киров",
+    "чебоксарах": "Чебоксары",
+    "брянске": "Брянск",
+    "курске": "Курск",
+    "орле": "Орёл",
+    "симферополе": "Симферополь",
+    "севастополе": "Севастополь",
+    "луганске": "Луганск",
+    "донецке": "Донецк",
+    "минске": "Минск",
+    "киеве": "Киев",
+    "ереване": "Ереван",
+    "ташкенте": "Ташкент",
+    "бишкеке": "Бишкек",
+    "королеве": "Королёв",
+    "мытищах": "Мытищи",
+    "химках": "Химки",
+    "балашихе": "Балашиха",
+    "люберцах": "Люберцы",
+    "красногорске": "Красногорск",
+    "жуковском": "Жуковский",
+    "раменском": "Раменское",
+    "сергиевом посаде": "Сергиев Посад",
+}
+
+
+def normalize_location(value: Any) -> str | None:
+    """Return the city in the nominative case when it is known.
+
+    Avito's link title uses the prepositional case ("в Москве"), while the
+    image alt uses the nominative one ("Москва").  The collector prefers the
+    nominative source; this function is the safety net for the title fallback
+    and for the one-time normalization of already stored rows.  Unknown
+    values are returned unchanged.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return text
+    key = text.lower().replace("ё", "е")
+    return _LOCATION_NOMINATIVE.get(key, text)
+
+
 def bool_text(value: Any) -> str:
     normalized = normalize_bool(value)
     if normalized is None:
@@ -1530,7 +1621,7 @@ def import_announcements(
             common = {
                 "title": announcement.get("title"),
                 "url": url,
-                "location": announcement.get("location"),
+                "location": normalize_location(announcement.get("location")),
                 "published_at": announcement.get("published_at"),
                 "published_at_text": announcement.get("published_at_text"),
                 "published_at_precision": announcement.get(
@@ -2785,6 +2876,15 @@ def main() -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("init", help="Создать/мигрировать схему")
+    normalize_parser = subparsers.add_parser(
+        "normalize-locations",
+        help="Привести города в listings.location к именительному падежу",
+    )
+    normalize_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Показать изменения без записи",
+    )
     import_parser = subparsers.add_parser("import", help="Импортировать JSON")
     import_parser.add_argument("--json", required=True, help="Путь к JSON")
     import_parser.add_argument(
@@ -2825,6 +2925,29 @@ def main() -> int:
         init_db(conn)
         if args.command == "init":
             print(f"База готова: {Path(args.db).resolve()}")
+            return 0
+        if args.command == "normalize-locations":
+            rows = conn.execute(
+                "SELECT avito_id, location FROM listings "
+                "WHERE location IS NOT NULL AND location != ''"
+            ).fetchall()
+            changes = [
+                (row["avito_id"], row["location"], normalize_location(row["location"]))
+                for row in rows
+                if normalize_location(row["location"]) != row["location"]
+            ]
+            if args.dry_run:
+                for avito_id, old, new in changes[:50]:
+                    print(f"{avito_id}: {old!r} -> {new!r}")
+                print(f"Будет обновлено: {len(changes)}")
+                return 0
+            with conn:
+                for avito_id, _, new in changes:
+                    conn.execute(
+                        "UPDATE listings SET location = ? WHERE avito_id = ?",
+                        (new, avito_id),
+                    )
+            print(f"Обновлено: {len(changes)}")
             return 0
         if args.command == "import":
             announcements = _load_announcements(Path(args.json))
