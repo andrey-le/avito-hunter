@@ -3,7 +3,6 @@
 {% if active_page == 'dashboard' %}
 <section>
   <div class="page-head">
-    <h1>Главная</h1>
     <button class="btn secondary" id="refresh-dashboard">Обновить</button>
   </div>
   <div id="stats-grid" class="stats-grid"></div>
@@ -31,7 +30,6 @@
 {% if active_page == 'searches' %}
 <section>
   <div class="page-head">
-    <h1>Поисковые запросы</h1>
     <button class="btn" id="add-search">Добавить поиск</button>
   </div>
   <div class="panel table-wrap">
@@ -96,7 +94,6 @@
 {% if active_page == 'listings' %}
 <section>
   <div class="page-head">
-    <h1>Объявления</h1>
     <button class="btn secondary" id="refresh-listings">Обновить</button>
   </div>
   <form class="panel filters" id="listing-filters">
@@ -180,7 +177,6 @@
 {% if active_page == 'scheduler' %}
 <section>
   <div class="page-head">
-    <h1>Планировщик</h1>
     <div class="actions">
       <button class="btn" id="scheduler-start">Запустить</button>
       <button class="btn danger" id="scheduler-stop">Остановить</button>
@@ -220,7 +216,6 @@
 {% if active_page == 'history' %}
 <section>
   <div class="page-head">
-    <h1>История запусков</h1>
     <button class="btn secondary" id="refresh-scans">Обновить</button>
   </div>
   <form class="panel filters" id="scan-filters">
@@ -253,7 +248,6 @@
 
 {% if active_page == 'settings' %}
 <section>
-  <div class="page-head"><h1>Настройки</h1></div>
   <div class="panel narrow">
     <h2>Telegram</h2>
     <p class="muted">Уведомления пока не отправляются. Сохраняются только настройки.</p>
@@ -540,7 +534,6 @@
 {% if active_page == 'ai_profiles' %}
 <section>
   <div class="page-head">
-    <h1>AI-профили</h1>
     <div class="actions">
       <button class="btn" id="add-ai-profile">Добавить профиль</button>
       <button class="btn secondary" id="refresh-ai-profiles">Обновить</button>

@@ -61,6 +61,120 @@ function initTheme() {
   }
 }
 
+const SIDEBAR_KEY = "avito-sidebar-collapsed";
+const MOBILE_BREAKPOINT = 900;
+
+function isMobileViewport() {
+  return window.innerWidth <= MOBILE_BREAKPOINT;
+}
+
+function storedSidebarCollapsed() {
+  try {
+    const value = localStorage.getItem(SIDEBAR_KEY);
+    return value === "1" ? true : value === "0" ? false : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function applySidebarCollapsed(collapsed, persist) {
+  const shell = $("#app-shell");
+  if (!shell) return;
+  shell.classList.toggle("sidebar-collapsed", collapsed);
+  const button = $("#sidebar-collapse");
+  if (button) {
+    const label = collapsed ? "Развернуть меню" : "Свернуть меню";
+    button.setAttribute("title", label);
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
+    } catch (error) {
+      // Private mode / disabled storage: the state still applies for this page.
+    }
+  }
+}
+
+function openMobileSidebar() {
+  const shell = $("#app-shell");
+  if (!shell) return;
+  shell.classList.add("sidebar-open");
+  document.body.classList.add("sidebar-locked");
+  const overlay = $("#sidebar-overlay");
+  if (overlay) overlay.hidden = false;
+  const toggle = $("#sidebar-toggle");
+  if (toggle) toggle.setAttribute("aria-expanded", "true");
+  const first = $("#sidebar .sidebar-link");
+  if (first) first.focus();
+}
+
+function closeMobileSidebar() {
+  const shell = $("#app-shell");
+  if (!shell) return;
+  shell.classList.remove("sidebar-open");
+  document.body.classList.remove("sidebar-locked");
+  const overlay = $("#sidebar-overlay");
+  if (overlay) overlay.hidden = true;
+  const toggle = $("#sidebar-toggle");
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", "false");
+    if (isMobileViewport()) toggle.focus();
+  }
+}
+
+function initSidebar() {
+  const shell = $("#app-shell");
+  if (!shell) return;
+  const stored = storedSidebarCollapsed();
+  const collapsed = stored !== null ? stored : window.innerWidth <= 1200;
+  applySidebarCollapsed(collapsed, false);
+
+  $("#sidebar-collapse")?.addEventListener("click", () => {
+    if (isMobileViewport()) {
+      closeMobileSidebar();
+      return;
+    }
+    applySidebarCollapsed(!shell.classList.contains("sidebar-collapsed"), true);
+  });
+  $("#sidebar-toggle")?.addEventListener("click", openMobileSidebar);
+  $("#sidebar-overlay")?.addEventListener("click", closeMobileSidebar);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && shell.classList.contains("sidebar-open")) {
+      closeMobileSidebar();
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (!isMobileViewport()) closeMobileSidebar();
+  });
+}
+
+async function loadSidebarStatus() {
+  const dot = $("#sidebar-status-dot");
+  const text = $("#sidebar-status-text");
+  const block = $("#sidebar-status");
+  if (!dot || !text || !block) return;
+  try {
+    const data = await api("/api/scheduler/status");
+    const running = Boolean(data.running);
+    const collecting = Boolean(data.collecting);
+    const label = running ? "Планировщик работает" : "Планировщик остановлен";
+    const collection = collecting ? "Идёт сбор" : "Сбор не идёт";
+    dot.className = `sidebar-status-dot ${
+      collecting ? "collecting" : running ? "running" : "stopped"
+    }`;
+    text.textContent = `${label} · ${collection}`;
+    block.title = `${label}; ${collection}`;
+    block.setAttribute("aria-label", `${label}; ${collection}`);
+  } catch (error) {
+    dot.className = "sidebar-status-dot unknown";
+    text.textContent = "Статус недоступен";
+    block.title = "Статус планировщика недоступен";
+    block.setAttribute("aria-label", "Статус планировщика недоступен");
+  }
+}
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -1644,7 +1758,12 @@ function bindCommon() {
 
 async function init() {
   initTheme();
+  initSidebar();
   bindCommon();
+  loadSidebarStatus().catch(() => {});
+  setInterval(() => {
+    if (!document.hidden) loadSidebarStatus().catch(() => {});
+  }, 30000);
   try {
     if (page === "dashboard") await loadDashboard();
     if (page === "searches") { await loadAIProfiles(); await loadSearches(); }

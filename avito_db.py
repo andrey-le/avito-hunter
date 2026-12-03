@@ -103,7 +103,11 @@ def utcnow() -> str:
 
 
 def connect(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path), timeout=30)
+    # FastAPI may create a sync dependency and run the endpoint in different
+    # thread-pool threads; each request still owns its own connection, so
+    # allowing the close from another thread is safe and avoids spurious
+    # "SQLite objects created in a thread..." errors.
+    conn = sqlite3.connect(str(db_path), timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 30000")

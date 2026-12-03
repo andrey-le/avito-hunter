@@ -682,6 +682,47 @@ Frontend остаётся без фреймворка: Jinja2-шаблоны, о
   шаблонах, поэтому `python app.py` и любой внешний контейнерный запуск
   работают одинаково.
 
+### Каркас приложения и навигация (UI-2)
+
+Общий каркас — `templates/base.html`: постоянная левая боковая панель,
+верхняя панель рабочей области и контент текущей страницы. `index.html` и
+`listing_detail.html` используют один и тот же каркас.
+
+Реальные пункты меню (без фиктивных маршрутов):
+
+| Группа | Пункт | Маршрут | `active_page` |
+|---|---|---|---|
+| Мониторинг | Главная | `/` | `dashboard` |
+| Мониторинг | Поиски | `/searches` | `searches` |
+| Мониторинг | Объявления | `/listings` | `listings` (и `listing_detail`) |
+| Аналитика | AI-профили | `/ai-profiles` | `ai_profiles` |
+| Аналитика | История | `/history` | `history` |
+| Система | Планировщик | `/scheduler` | `scheduler` |
+| Система | Настройки | `/settings` | `settings` |
+
+Telegram — не отдельный маршрут, а блок внутри `/settings`; отдельный пункт
+меню для него не создавался. «AI-анализ» представлен страницей
+`/ai-profiles`, «Журнал событий» — страницей `/history`.
+
+Поведение:
+
+- **Desktop (> 1200px):** Sidebar раскрыт (240px), сворачивается кнопкой до
+  68px; состояние хранится в `localStorage` (`avito-sidebar-collapsed`).
+- **Tablet (≤ 1200px):** при отсутствии сохранённого выбора Sidebar стартует
+  свёрнутым; пользователь может развернуть его.
+- **Mobile (≤ 900px):** Sidebar выдвижной (off-canvas), открывается кнопкой в
+  верхней панели, закрывается кнопкой, кликом по затемнению и `Escape`;
+  прокрутка фона блокируется, фокус возвращается на кнопку открытия.
+- Верхняя панель: кнопка меню (mobile), название и короткое описание раздела,
+  переключатель темы.
+- Внизу Sidebar — компактный статус планировщика из существующего
+  `/api/scheduler/status`: работает/остановлен и идёт ли сбор. В свёрнутом
+  режиме остаётся цветной индикатор с `title`/`aria-label`.
+- Активный пункт определяется по `active_page`; для карточки объявления
+  подсвечивается «Объявления».
+- Иконки — единый Lucide-подобный набор в `base.html`; внешних зависимостей
+  нет.
+
 ### Статусы объявлений
 
 В Web UI используется одна компактная колонка «Статус» с цветовой точкой и
@@ -1311,6 +1352,7 @@ python tests\test_timezone.py
 python tests\test_ui_stage8.py
 python tests\test_ui_ai_score.py
 python tests\test_ui_theme.py
+python tests\test_ui_shell.py
 python tests\test_headless.py
 python tests\test_telegram_history_ui.py
 python tests\test_ai_provider.py
@@ -1333,7 +1375,7 @@ python tests\test_storage_maintenance.py
 python tests\test_storage_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI-2 каркас A–L: 143/143 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1810,6 +1852,7 @@ python tests\test_timezone.py
 python tests\test_ui_stage8.py
 python tests\test_ui_ai_score.py
 python tests\test_ui_theme.py
+python tests\test_ui_shell.py
 python tests\test_headless.py
 python tests\test_telegram_history_ui.py
 python tests\test_ai_provider.py
