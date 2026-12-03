@@ -380,6 +380,67 @@ def create_app(
             value, avito_db.get_display_timezone(conn)
         )
 
+    def scheduler_status_payload(conn) -> dict[str, Any]:
+        """Shared scheduler status used by /api/scheduler/status and /api/stats."""
+        running = scheduler_running()
+        state = avito_db.get_scheduler_state(conn)
+        started_at = state.get("started_at")
+        stopped_at = state.get("stopped_at")
+        if running:
+            state_status = "running"
+        elif started_at and stopped_at and stopped_at >= started_at:
+            state_status = "stopped"
+        else:
+            state_status = "unknown"
+        now = avito_db.utcnow()
+        next_search = conn.execute(
+            "SELECT * FROM search_queries WHERE enabled = 1 "
+            "ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC LIMIT 1"
+        ).fetchone()
+        overdue_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM search_queries WHERE enabled = 1 "
+                "AND (next_run_at IS NULL OR next_run_at <= ?)",
+                (now,),
+            ).fetchone()[0]
+        )
+        current_search = None
+        current_id = state.get("current_search_id")
+        if manager is not None and manager.current_search_id is not None:
+            current_id = str(manager.current_search_id)
+        if running and current_id:
+            current_search = avito_db.get_search(conn, int(current_id))
+        last_errors = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT id, started_at, finished_at, status, errors, search_id "
+                "FROM scan_history WHERE errors IS NOT NULL "
+                "AND errors NOT IN ('[]', '') ORDER BY id DESC LIMIT 5"
+            ).fetchall()
+        ]
+        queue = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM search_queries WHERE enabled = 1 "
+                "AND (next_run_at IS NULL OR next_run_at <= ?) "
+                "ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC",
+                (now,),
+            ).fetchall()
+        ]
+        return {
+            "running": running,
+            "collecting": manager.is_collecting if manager is not None else False,
+            "state_status": state_status,
+            "stop_requested": STOP_FILE.exists(),
+            "state": state,
+            "next_search": dict(next_search) if next_search else None,
+            "overdue_count": overdue_count,
+            "current_search": dict(current_search) if current_search else None,
+            "last_errors": last_errors,
+            "queue": queue,
+            "manual": avito_db.get_browser_manual_state(conn),
+        }
+
     def secret_error(exc: Exception) -> HTTPException:
         """Map an unreadable stored secret to a clear 409 response."""
         return HTTPException(
@@ -477,10 +538,49 @@ def create_app(
 
     @app.get("/api/stats")
     def api_stats(conn=Depends(get_conn)):
+        ai_stats = avito_db.get_ai_analysis_stats(conn)
+        ai_settings = avito_db.get_ai_settings(conn)
+        telegram_settings = avito_db.get_telegram_settings(conn)
+        telegram_queue = telegram_notifier.get_outbox_stats(conn)
         return localize(
             {
                 "stats": avito_db.get_dashboard_stats(conn),
                 "events": avito_db.get_recent_events(conn),
+                "system": {
+                    "scheduler": scheduler_status_payload(conn),
+                },
+                "chart": avito_db.get_dashboard_chart(conn, 30),
+                "ai": {
+                    "configured": bool(
+                        ai_settings["base_url"]
+                        and ai_settings["model"]
+                        and ai_settings["api_key_configured"]
+                    ),
+                    "provider_name": ai_settings["provider_name"],
+                    "model": ai_settings["model"],
+                    "auto_enabled": ai_stats["auto"]["enabled"],
+                    "total_analyzed": ai_stats["total_analyzed"],
+                    "unanalyzed": ai_stats["unanalyzed"],
+                    "pending": ai_stats["auto"]["pending"],
+                    "analyzed_today": ai_stats["analyzed_today"],
+                    "average_score": ai_stats["average_score"],
+                    "last_error": ai_stats["auto"]["last_error"],
+                    "last_run_at": ai_stats["auto"]["last_run_at"],
+                },
+                "telegram": {
+                    "configured": bool(
+                        telegram_settings["token_configured"]
+                        and telegram_settings["chat_id"]
+                    ),
+                    "enabled": telegram_settings["enabled"],
+                    "pending": telegram_queue["pending"],
+                    "held": telegram_queue["held"],
+                    "sending": telegram_queue["sending"],
+                    "sent": telegram_queue["sent"],
+                    "failed": telegram_queue["failed"],
+                    "suppressed": telegram_queue["suppressed"],
+                    "last_error": telegram_queue["last_error"],
+                },
             },
             conn,
         )
@@ -774,67 +874,7 @@ def create_app(
 
     @app.get("/api/scheduler/status")
     def api_scheduler_status(conn=Depends(get_conn)):
-        running = scheduler_running()
-        state = avito_db.get_scheduler_state(conn)
-        started_at = state.get("started_at")
-        stopped_at = state.get("stopped_at")
-        if running:
-            state_status = "running"
-        elif started_at and stopped_at and stopped_at >= started_at:
-            state_status = "stopped"
-        else:
-            state_status = "unknown"
-        now = avito_db.utcnow()
-        next_search = conn.execute(
-            "SELECT * FROM search_queries WHERE enabled = 1 "
-            "ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC LIMIT 1"
-        ).fetchone()
-        overdue_count = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM search_queries WHERE enabled = 1 "
-                "AND (next_run_at IS NULL OR next_run_at <= ?)",
-                (now,),
-            ).fetchone()[0]
-        )
-        current_search = None
-        current_id = state.get("current_search_id")
-        if manager is not None and manager.current_search_id is not None:
-            current_id = str(manager.current_search_id)
-        if running and current_id:
-            current_search = avito_db.get_search(conn, int(current_id))
-        last_errors = [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id, started_at, finished_at, status, errors, search_id "
-                "FROM scan_history WHERE errors IS NOT NULL "
-                "AND errors NOT IN ('[]', '') ORDER BY id DESC LIMIT 5"
-            ).fetchall()
-        ]
-        queue = [
-            dict(row)
-            for row in conn.execute(
-                "SELECT * FROM search_queries WHERE enabled = 1 "
-                "AND (next_run_at IS NULL OR next_run_at <= ?) "
-                "ORDER BY COALESCE(next_run_at, created_at) ASC, id ASC",
-                (now,),
-            ).fetchall()
-        ]
-        return localize(
-            {
-                "running": running,
-                "collecting": manager.is_collecting if manager is not None else False,
-                "state_status": state_status,
-                "stop_requested": STOP_FILE.exists(),
-                "state": state,
-                "next_search": dict(next_search) if next_search else None,
-                "overdue_count": overdue_count,
-                "current_search": dict(current_search) if current_search else None,
-                "last_errors": last_errors,
-                "queue": queue,
-                "manual": avito_db.get_browser_manual_state(conn),
-            },
-            conn,
-        )
+        return localize(scheduler_status_payload(conn), conn)
 
     @app.post("/api/scheduler/start", status_code=202)
     def api_scheduler_start(conn=Depends(get_conn)):

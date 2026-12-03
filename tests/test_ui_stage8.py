@@ -203,8 +203,8 @@ def main() -> int:
                 dashboard_text[:300],
             )
             check(
-                "dashboard: discovery time not shown",
-                MOSCOW_STAMP not in dashboard_text,
+                "dashboard: discovery time shown",
+                MOSCOW_STAMP in dashboard_text,
                 dashboard_text[:300],
             )
             check(

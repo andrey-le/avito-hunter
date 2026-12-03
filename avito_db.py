@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -409,6 +409,10 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_listings_last_seen ON listings(last_seen_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_first_seen "
+            "ON listings(first_seen_at)"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_price_history_avito "
@@ -1131,11 +1135,18 @@ def get_ai_analysis_stats(conn: sqlite3.Connection) -> dict[str, Any]:
             "WHERE a.id IS NULL"
         ).fetchone()[0]
     )
+    analyzed_today = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM ai_analyses WHERE analyzed_at >= ?",
+            (_start_of_today_utc(conn),),
+        ).fetchone()[0]
+    )
     return {
         "total_analyzed": total_analyzed,
         "by_verdict": by_verdict,
         "average_score": round(float(average), 1) if average is not None else None,
         "unanalyzed": unanalyzed,
+        "analyzed_today": analyzed_today,
         "auto": _ai_auto_stats(conn),
     }
 
@@ -2731,10 +2742,20 @@ def schedule_search_now(conn: sqlite3.Connection, search_id: int) -> bool:
         return cursor.rowcount > 0
 
 
+def _start_of_today_utc(conn: sqlite3.Connection) -> str:
+    """Return the start of today in the display timezone, as a UTC string."""
+    tz = get_display_timezone(conn)
+    start = datetime.now(tz).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return start.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
 def get_dashboard_stats(conn: sqlite3.Connection) -> dict[str, int]:
     day_ago = (
         datetime.now(timezone.utc) - timedelta(hours=24)
     ).isoformat(timespec="seconds")
+    today_start = _start_of_today_utc(conn)
 
     def scalar(query: str, params: tuple[Any, ...] = ()) -> int:
         row = conn.execute(query, params).fetchone()
@@ -2754,6 +2775,10 @@ def get_dashboard_stats(conn: sqlite3.Connection) -> dict[str, int]:
             "SELECT COUNT(*) FROM listings WHERE first_seen_at >= ?",
             (day_ago,),
         ),
+        "new_today": scalar(
+            "SELECT COUNT(*) FROM listings WHERE first_seen_at >= ?",
+            (today_start,),
+        ),
         "search_queries": scalar("SELECT COUNT(*) FROM search_queries"),
         "enabled_searches": scalar(
             "SELECT COUNT(*) FROM search_queries WHERE enabled = 1"
@@ -2763,6 +2788,53 @@ def get_dashboard_stats(conn: sqlite3.Connection) -> dict[str, int]:
             "SELECT avito_id FROM listing_searches "
             "GROUP BY avito_id HAVING COUNT(DISTINCT search_id) > 1)"
         ),
+    }
+
+
+def get_dashboard_chart(
+    conn: sqlite3.Connection, days: int = 30
+) -> dict[str, Any]:
+    """Return new-listing counts per day in the display timezone.
+
+    ``first_seen_at`` is the discovery timestamp, which is the correct field
+    for a "findings" chart.  Days without findings are returned with count 0.
+    """
+    days = max(1, min(int(days), 90))
+    tz = get_display_timezone(conn)
+    today = datetime.now(tz).date()
+    start_date = today - timedelta(days=days - 1)
+    start_utc = (
+        datetime.combine(start_date, time.min, tzinfo=tz)
+        .astimezone(timezone.utc)
+        .isoformat(timespec="seconds")
+    )
+    rows = conn.execute(
+        "SELECT first_seen_at FROM listings WHERE first_seen_at >= ?",
+        (start_utc,),
+    ).fetchall()
+    counts = {
+        start_date + timedelta(days=index): 0 for index in range(days)
+    }
+    for row in rows:
+        value = row["first_seen_at"]
+        if not value:
+            continue
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        day = parsed.astimezone(tz).date()
+        if day in counts:
+            counts[day] += 1
+    return {
+        "days": days,
+        "timezone": str(tz),
+        "points": [
+            {"date": day.isoformat(), "count": counts[day]}
+            for day in sorted(counts)
+        ],
     }
 
 

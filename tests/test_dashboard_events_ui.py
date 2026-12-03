@@ -142,18 +142,21 @@ def main() -> int:
             page.goto(f"http://127.0.0.1:{PORT}/", wait_until="networkidle")
             page.wait_for_selector("#events-scan-events .event")
 
-            # A — combined order, newest first, id desc on equal time.
+            # A — errors first, then completions; newest first inside a group.
             texts = page.locator("#events-scan-events .event").all_inner_texts()
-            order = [text.split(":")[0] for text in texts]
+            order = [
+                f"Запуск #{text.split('Запуск #')[1].split(':')[0]}"
+                for text in texts
+            ]
             check(
                 "A: combined order",
                 order == [
                     "Запуск #4",
-                    "Запуск #3",
                     "Запуск #2",
+                    "Запуск #6",
+                    "Запуск #3",
                     "Запуск #1",
                     "Запуск #5",
-                    "Запуск #6",
                 ],
                 str(order),
             )
@@ -164,25 +167,30 @@ def main() -> int:
             )
 
             # B — timezone and event details.
+            by_id = {
+                f"Запуск #{text.split('Запуск #')[1].split(':')[0]}": text
+                for text in texts
+            }
             check(
                 "B: Moscow time",
-                "2026-12-02 15:01:00" in texts[0],
-                texts[0],
+                "2026-12-02 15:01:00" in by_id["Запуск #4"],
+                by_id["Запуск #4"],
             )
             check(
                 "B: error text",
-                "same time" in texts[0],
-                texts[0],
+                "same time" in by_id["Запуск #4"],
+                by_id["Запуск #4"],
             )
             check(
                 "B: success details",
-                "карточек 20" in texts[1] and "новых 3" in texts[1],
-                texts[1],
+                "карточек 20" in by_id["Запуск #3"]
+                and "новых 3" in by_id["Запуск #3"],
+                by_id["Запуск #3"],
             )
             check(
                 "B: fallback time",
-                "2026-12-02 11:00:00" in texts[-1],
-                texts[-1],
+                "2026-12-02 11:00:00" in by_id["Запуск #6"],
+                by_id["Запуск #6"],
             )
 
             # C — old separate containers are gone.

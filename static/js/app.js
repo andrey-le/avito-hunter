@@ -150,23 +150,30 @@ function initSidebar() {
   });
 }
 
+function renderSidebarStatus(data) {
+  const dot = $("#sidebar-status-dot");
+  const text = $("#sidebar-status-text");
+  const block = $("#sidebar-status");
+  if (!dot || !text || !block) return;
+  const running = Boolean(data.running);
+  const collecting = Boolean(data.collecting);
+  const label = running ? "Планировщик работает" : "Планировщик остановлен";
+  const collection = collecting ? "Идёт сбор" : "Сбор не идёт";
+  dot.className = `sidebar-status-dot ${
+    collecting ? "collecting" : running ? "running" : "stopped"
+  }`;
+  text.textContent = `${label} · ${collection}`;
+  block.title = `${label}; ${collection}`;
+  block.setAttribute("aria-label", `${label}; ${collection}`);
+}
+
 async function loadSidebarStatus() {
   const dot = $("#sidebar-status-dot");
   const text = $("#sidebar-status-text");
   const block = $("#sidebar-status");
   if (!dot || !text || !block) return;
   try {
-    const data = await api("/api/scheduler/status");
-    const running = Boolean(data.running);
-    const collecting = Boolean(data.collecting);
-    const label = running ? "Планировщик работает" : "Планировщик остановлен";
-    const collection = collecting ? "Идёт сбор" : "Сбор не идёт";
-    dot.className = `sidebar-status-dot ${
-      collecting ? "collecting" : running ? "running" : "stopped"
-    }`;
-    text.textContent = `${label} · ${collection}`;
-    block.title = `${label}; ${collection}`;
-    block.setAttribute("aria-label", `${label}; ${collection}`);
+    renderSidebarStatus(await api("/api/scheduler/status"));
   } catch (error) {
     dot.className = "sidebar-status-dot unknown";
     text.textContent = "Статус недоступен";
@@ -192,6 +199,14 @@ const ICONS = {
     '<path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>',
   trash:
     '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  tag:
+    '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+  sparkles:
+    '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
 };
 
 function icon(name) {
@@ -375,49 +390,337 @@ function eventItem(title, meta) {
   return `<div class="event"><div>${title}</div><div class="meta">${meta}</div></div>`;
 }
 
-async function loadDashboard() {
-  const data = await api("/api/stats");
-  const s = data.stats;
-  $("#stats-grid").innerHTML = [
-    statCard("Всего объявлений", s.total_listings),
-    statCard("Активных", s.active_listings),
-    statCard("Зарезервировано", s.reserved),
-    statCard("Неизвестный резерв", s.unknown_reservation),
-    statCard("Новых за 24ч", s.new_24h),
-    statCard("Поисков", s.search_queries),
-    statCard("Включённых поисков", s.enabled_searches),
-    statCard("В нескольких поисках", s.multi_search),
-  ].join("");
+let dashboardChartData = null;
+let dashboardChartDays = 7;
 
-  const e = data.events;
-  $("#events-new").innerHTML = e.new_listings.length
-    ? e.new_listings.map((x) => eventItem(
-        `${listingStatusDot(x.status)} ${aiScoreBadge(x)} <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a> — ${fmt(x.price)} ₽`,
-        eventMeta([fmt(x.location), publishedDate(x), avitoLink(x.url)])
-      )).join("")
-    : `<p class="muted">Нет данных</p>`;
-  $("#events-prices").innerHTML = e.price_changes.length
-    ? e.price_changes.map((x) => eventItem(
-        `${listingStatusDot(x.status)} ${aiScoreBadge(x)} ${fmt(x.title)} — ${fmt(x.price)} ₽`,
-        eventMeta([fmtDate(x.observed_at), avitoLink(x.url)])
-      )).join("")
-    : `<p class="muted">Нет данных</p>`;
-  $("#events-reservations").innerHTML = e.reservation_changes.length
-    ? e.reservation_changes.map((x) => eventItem(
-        `${listingStatusDot(x.status)} ${aiScoreBadge(x)} ${fmt(x.title)}: ${fmt(x.old_value)} → ${fmt(x.new_value)}`,
-        `${fmtDate(x.observed_at)} · ${fmt(x.source_text)}`
-      )).join("")
-    : `<p class="muted">Нет данных</p>`;
-  const scanEvents = e.scan_events || [];
-  $("#events-scan-events").innerHTML = scanEvents.length
-    ? scanEvents.map((x) => {
-        const isError = x.event_kind === "error";
-        const detail = isError
-          ? `${fmtDate(x.event_at)} · ${fmt(x.errors || x.status)}`
-          : `${fmtDate(x.event_at)} · карточек ${fmt(x.cards_found)} · новых ${fmt(x.new_listings)}`;
-        return eventItem(`Запуск #${x.id}: ${fmt(x.status)}`, detail);
-      }).join("")
-    : `<p class="muted">Нет данных</p>`;
+async function loadDashboard() {
+  try {
+    const data = await api("/api/stats");
+    renderDashboardSystem(data);
+    renderDashboardStats(data);
+    renderDashboardChart(data);
+    renderDashboardActivity(data);
+    renderDashboardListings(data);
+    renderDashboardSubsystems(data);
+    renderSidebarStatus(data.system?.scheduler || {});
+    $("#dashboard-system")?.classList.remove("dashboard-stale");
+  } catch (error) {
+    // Keep the already rendered blocks; only mark the system block as stale.
+    $("#dashboard-system")?.classList.add("dashboard-stale");
+    const text = $("#system-app-text");
+    if (text) text.textContent = "Не удалось обновить данные";
+  }
+}
+
+function dashboardStatCard({ label, value, hint, href, iconName }) {
+  const content = `
+    <div class="dashboard-stat-top">
+      <span class="dashboard-stat-icon">${icon(iconName)}</span>
+      <span class="dashboard-stat-label">${escapeHtml(label)}</span>
+    </div>
+    <div class="dashboard-stat-value">${escapeHtml(value)}</div>
+    ${hint ? `<div class="dashboard-stat-hint">${escapeHtml(hint)}</div>` : ""}
+  `;
+  return href
+    ? `<a class="stat dashboard-stat" href="${escapeHtml(href)}">${content}</a>`
+    : `<div class="stat dashboard-stat">${content}</div>`;
+}
+
+function renderDashboardStats(data) {
+  const s = data.stats || {};
+  const ai = data.ai || {};
+  const aiPending = ai.auto_enabled ? ai.pending : ai.unanalyzed;
+  const cards = [
+    {
+      label: "Активные поиски",
+      value: s.enabled_searches ?? 0,
+      hint: `из ${s.search_queries ?? 0}`,
+      href: "/searches",
+      iconName: "search",
+    },
+    {
+      label: "Всего объявлений",
+      value: s.total_listings ?? 0,
+      hint: `активных ${s.active_listings ?? 0}`,
+      href: "/listings",
+      iconName: "tag",
+    },
+    {
+      label: "Новые за сегодня",
+      value: s.new_today ?? 0,
+      hint: "по дате обнаружения",
+      href: "/listings",
+      iconName: "clock",
+    },
+    {
+      label: "Ожидают AI-анализа",
+      value: aiPending ?? 0,
+      hint: ai.auto_enabled ? "в очереди авто-анализа" : "без анализа",
+      href: "/ai-profiles",
+      iconName: "sparkles",
+    },
+    {
+      label: "AI-анализы за сегодня",
+      value: ai.analyzed_today ?? 0,
+      hint: `всего ${ai.total_analyzed ?? 0}`,
+      href: "/ai-profiles",
+      iconName: "activity",
+    },
+  ];
+  const root = $("#stats-grid");
+  if (root) root.innerHTML = cards.map(dashboardStatCard).join("");
+}
+
+function renderDashboardSystem(data) {
+  const scheduler = data.system?.scheduler || {};
+  const scanEvents = data.events?.scan_events || [];
+  const lastScan = scanEvents[0] || null;
+  const appDot = $("#system-app-dot");
+  const appText = $("#system-app-text");
+  if (appDot) appDot.className = "dashboard-status-dot ok";
+  if (appText) appText.textContent = "Приложение работает";
+
+  const schedulerEl = $("#system-scheduler");
+  if (schedulerEl) {
+    const running = Boolean(scheduler.running);
+    schedulerEl.textContent = running ? "Работает" : "Остановлен";
+    schedulerEl.className = `value ${running ? "ok" : "muted"}`;
+  }
+  const collectingEl = $("#system-collecting");
+  if (collectingEl) {
+    const collecting = Boolean(scheduler.collecting);
+    collectingEl.textContent = collecting ? "Идёт сбор" : "Сбор не идёт";
+    collectingEl.className = `value ${collecting ? "info" : "muted"}`;
+  }
+  const lastScanEl = $("#system-last-scan");
+  if (lastScanEl) {
+    lastScanEl.textContent = lastScan ? fmtDate(lastScan.event_at) : "—";
+  }
+  const resultEl = $("#system-last-result");
+  if (resultEl) {
+    if (!lastScan) {
+      resultEl.textContent = "—";
+      resultEl.className = "value muted";
+    } else if (lastScan.event_kind === "error") {
+      resultEl.textContent = "Ошибка";
+      resultEl.className = "value danger";
+    } else {
+      resultEl.textContent = `Карточек ${lastScan.cards_found ?? 0} · новых ${lastScan.new_listings ?? 0}`;
+      resultEl.className = "value ok";
+    }
+  }
+  const errorEl = $("#system-last-error");
+  if (errorEl) {
+    const errorText = lastScan && lastScan.event_kind === "error"
+      ? String(lastScan.errors || lastScan.status || "Ошибка сбора")
+      : "";
+    errorEl.textContent = errorText ? `Последний сбор: ${errorText}` : "";
+    errorEl.classList.toggle("hidden", !errorText);
+  }
+}
+
+function renderDashboardChart(data) {
+  dashboardChartData = data.chart || null;
+  const root = $("#dashboard-chart");
+  if (!root) return;
+  const points = dashboardChartData?.points || [];
+  const visible = points.slice(-dashboardChartDays);
+  if (!visible.length) {
+    root.innerHTML = `<p class="muted">Нет данных для графика</p>`;
+    return;
+  }
+  const max = Math.max(1, ...visible.map((point) => Number(point.count) || 0));
+  const width = 720;
+  const height = 220;
+  const padding = { top: 16, right: 12, bottom: 28, left: 32 };
+  const chartWidth = width - padding.left - padding.right;
+  const chartHeight = height - padding.top - padding.bottom;
+  const step = chartWidth / visible.length;
+  const barWidth = Math.max(4, Math.min(28, step * 0.6));
+  const bars = visible.map((point, index) => {
+    const count = Number(point.count) || 0;
+    const barHeight = count ? Math.max(2, (count / max) * chartHeight) : 0;
+    const x = padding.left + step * index + (step - barWidth) / 2;
+    const y = padding.top + chartHeight - barHeight;
+    const label = point.date.slice(5);
+    return `
+      <g class="dashboard-chart-bar">
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${barHeight.toFixed(1)}" rx="3">
+          <title>${escapeHtml(point.date)}: ${count}</title>
+        </rect>
+        <text x="${(x + barWidth / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle">${escapeHtml(label)}</text>
+        ${count ? `<text class="dashboard-chart-value" x="${(x + barWidth / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle">${count}</text>` : ""}
+      </g>
+    `;
+  }).join("");
+  const gridLines = [0, 0.5, 1].map((ratio) => {
+    const y = padding.top + chartHeight * ratio;
+    return `<line class="dashboard-chart-grid" x1="${padding.left}" y1="${y}" x2="${width - padding.right}" y2="${y}"/>`;
+  }).join("");
+  root.innerHTML = `
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Новые объявления по дням">
+      ${gridLines}
+      ${bars}
+    </svg>
+  `;
+}
+
+function dashboardActivity(data) {
+  const e = data.events || {};
+  const items = [];
+  (e.scan_events || []).forEach((x) => {
+    const isError = x.event_kind === "error";
+    items.push({
+      kind: isError ? "error" : "success",
+      priority: isError ? 0 : 2,
+      at: x.event_at,
+      title: `Запуск #${x.id}: ${x.status}`,
+      detail: isError
+        ? `${fmtDate(x.event_at)} · ${String(x.errors || x.status || "Ошибка")}`
+        : `${fmtDate(x.event_at)} · карточек ${x.cards_found ?? 0} · новых ${x.new_listings ?? 0}`,
+      hasDate: true,
+    });
+  });
+  (e.price_changes || []).forEach((x) => {
+    items.push({
+      kind: "price",
+      priority: 1,
+      at: x.observed_at,
+      title: `Цена: ${x.title || x.avito_id}`,
+      detail: `${x.price ?? "—"} ₽`,
+      status: listingStatusDot(x.status),
+      ai: aiScoreBadge(x),
+      link: x.url ? avitoLink(x.url) : "",
+    });
+  });
+  (e.reservation_changes || []).forEach((x) => {
+    items.push({
+      kind: "reservation",
+      priority: 1,
+      at: x.observed_at,
+      title: `Резерв: ${x.title || x.avito_id}`,
+      detail: `${x.old_value ?? "—"} → ${x.new_value ?? "—"}`,
+      status: listingStatusDot(x.status),
+      ai: aiScoreBadge(x),
+    });
+  });
+  (e.new_listings || []).forEach((x) => {
+    items.push({
+      kind: "new",
+      priority: 3,
+      at: x.first_seen_at,
+      title: `Новое: ${x.title || x.avito_id}`,
+      detail: x.location || "",
+      status: listingStatusDot(x.status),
+      ai: aiScoreBadge(x),
+      link: x.url ? avitoLink(x.url) : "",
+    });
+  });
+  items.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+  items.sort((a, b) => a.priority - b.priority);
+  return items.slice(0, 8);
+}
+
+function renderDashboardActivity(data) {
+  const root = $("#events-scan-events");
+  if (!root) return;
+  const items = dashboardActivity(data);
+  if (!items.length) {
+    root.innerHTML = `<p class="muted">Событий пока нет</p>`;
+    return;
+  }
+  const hasErrors = items.some((item) => item.kind === "error");
+  const errorLine = hasErrors
+    ? ""
+    : `<p class="dashboard-no-errors">Ошибок нет</p>`;
+  root.innerHTML = errorLine + items.map((item) => {
+    const badge = item.kind === "error"
+      ? `<span class="badge danger">ошибка</span>`
+      : item.kind === "success"
+        ? `<span class="badge ok">сбор</span>`
+        : item.kind === "price"
+          ? `<span class="badge info">цена</span>`
+          : item.kind === "reservation"
+            ? `<span class="badge warn">резерв</span>`
+            : `<span class="badge unknown">новое</span>`;
+    const meta = item.hasDate
+      ? item.detail
+      : `${fmtDate(item.at)} · ${escapeHtml(item.detail)}`;
+    return `<div class="event dashboard-event">
+      <div class="dashboard-event-title">${badge} ${item.status || ""} ${item.ai || ""} ${escapeHtml(item.title)}</div>
+      <div class="meta">${meta}${item.link ? ` · ${item.link}` : ""}</div>
+    </div>`;
+  }).join("");
+}
+
+function renderDashboardListings(data) {
+  const root = $("#events-new");
+  if (!root) return;
+  const listings = (data.events?.new_listings || []).slice(0, 6);
+  if (!listings.length) {
+    root.innerHTML = `<p class="muted">Объявлений пока нет</p>`;
+    return;
+  }
+  root.innerHTML = listings.map((x) => {
+    const search = x.search_names || x.search_name || "";
+    return `<div class="event dashboard-listing">
+      <div class="dashboard-listing-title">
+        ${listingStatusDot(x.status)} ${aiScoreBadge(x)}
+        <a href="/listings/${encodeURIComponent(x.avito_id)}">${fmt(x.title)}</a>
+        <span class="dashboard-listing-price">${fmt(x.price)} ₽</span>
+      </div>
+      <div class="meta">
+        ${fmt(x.location)} · обнаружено ${fmtDate(x.first_seen_at)}
+        · опубликовано ${publishedDate(x)}
+        ${search ? ` · ${fmt(search)}` : ""}
+        · ${avitoLink(x.url)}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderDashboardSubsystems(data) {
+  const root = $("#dashboard-subsystems");
+  if (!root) return;
+  const ai = data.ai || {};
+  const telegram = data.telegram || {};
+  const aiState = ai.configured ? "Настроен" : "Не настроен";
+  const telegramState = telegram.configured ? "Настроен" : "Не настроен";
+  const aiPending = ai.auto_enabled ? ai.pending : ai.unanalyzed;
+  const telegramPending =
+    (telegram.pending || 0) + (telegram.held || 0) + (telegram.sending || 0);
+  root.innerHTML = `
+    <div class="subsystem-card">
+      <div class="subsystem-head">
+        <span class="subsystem-icon">${icon("sparkles")}</span>
+        <h3>AI-анализ</h3>
+        <span class="badge ${ai.configured ? "ok" : "unknown"}">${aiState}</span>
+      </div>
+      <div class="subsystem-grid-inner">
+        <div><span class="label">Выполнено</span><span class="value">${fmt(ai.total_analyzed)}</span></div>
+        <div><span class="label">Ожидают</span><span class="value">${fmt(aiPending)}</span></div>
+        <div><span class="label">За сегодня</span><span class="value">${fmt(ai.analyzed_today)}</span></div>
+        <div><span class="label">Средний score</span><span class="value">${fmt(ai.average_score)}</span></div>
+      </div>
+      <p class="muted">${ai.auto_enabled ? "Авто-анализ включён" : "Авто-анализ выключен"}${ai.model ? ` · ${escapeHtml(ai.model)}` : ""}</p>
+      ${ai.last_error ? `<p class="subsystem-error">${escapeHtml(ai.last_error)}</p>` : ""}
+    </div>
+    <div class="subsystem-card">
+      <div class="subsystem-head">
+        <span class="subsystem-icon">${icon("send")}</span>
+        <h3>Telegram</h3>
+        <span class="badge ${telegram.configured ? "ok" : "unknown"}">${telegramState}</span>
+      </div>
+      <div class="subsystem-grid-inner">
+        <div><span class="label">Ожидают</span><span class="value">${fmt(telegramPending)}</span></div>
+        <div><span class="label">Отложено</span><span class="value">${fmt(telegram.held)}</span></div>
+        <div><span class="label">Ошибки</span><span class="value">${fmt(telegram.failed)}</span></div>
+        <div><span class="label">Отправлено</span><span class="value">${fmt(telegram.sent)}</span></div>
+      </div>
+      <p class="muted">${telegram.enabled ? "Уведомления включены" : "Уведомления выключены"}</p>
+      ${telegram.last_error ? `<p class="subsystem-error">${escapeHtml(telegram.last_error)}</p>` : ""}
+    </div>
+  `;
 }
 
 let searchesCache = [];
@@ -1693,6 +1996,17 @@ async function sendManualAction(action) {
 }
 
 function bindCommon() {
+  $$("#chart-range .segmented-btn").forEach((button) => {
+    button.addEventListener("click", () => {
+      dashboardChartDays = Number(button.dataset.days) === 30 ? 30 : 7;
+      $$("#chart-range .segmented-btn").forEach((item) => {
+        item.classList.toggle("active", item === button);
+      });
+      if (dashboardChartData) {
+        renderDashboardChart({ chart: dashboardChartData });
+      }
+    });
+  });
   $("#refresh-dashboard")?.addEventListener("click", () => loadDashboard().catch((e) => toast(e.message, true)));
   $("#refresh-listings")?.addEventListener("click", () => loadListings(listingPage).catch((e) => toast(e.message, true)));
   $("#refresh-scans")?.addEventListener("click", () => loadScans(scanPage).catch((e) => toast(e.message, true)));
@@ -1761,9 +2075,13 @@ async function init() {
   initSidebar();
   bindCommon();
   loadSidebarStatus().catch(() => {});
-  setInterval(() => {
-    if (!document.hidden) loadSidebarStatus().catch(() => {});
-  }, 30000);
+  if (page !== "dashboard") {
+    // On the dashboard the 20s refresh already updates the sidebar status
+    // from /api/stats, so a second timer would be redundant.
+    setInterval(() => {
+      if (!document.hidden) loadSidebarStatus().catch(() => {});
+    }, 30000);
+  }
   try {
     if (page === "dashboard") await loadDashboard();
     if (page === "searches") { await loadAIProfiles(); await loadSearches(); }

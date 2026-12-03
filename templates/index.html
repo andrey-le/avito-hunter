@@ -1,27 +1,77 @@
 {% extends "base.html" %}
 {% block content %}
 {% if active_page == 'dashboard' %}
-<section>
-  <div class="page-head">
-    <button class="btn secondary" id="refresh-dashboard">Обновить</button>
+<section class="dashboard">
+  <div class="dashboard-system panel" id="dashboard-system">
+    <div class="dashboard-system-main">
+      <div class="dashboard-system-head">
+        <span class="dashboard-status-dot" id="system-app-dot"></span>
+        <div>
+          <h2>Состояние системы</h2>
+          <p class="muted" id="system-app-text">Приложение работает</p>
+        </div>
+      </div>
+      <div class="dashboard-system-grid">
+        <div class="dashboard-system-item">
+          <span class="label">Планировщик</span>
+          <span class="value" id="system-scheduler">—</span>
+        </div>
+        <div class="dashboard-system-item">
+          <span class="label">Сбор</span>
+          <span class="value" id="system-collecting">—</span>
+        </div>
+        <div class="dashboard-system-item">
+          <span class="label">Последний сбор</span>
+          <span class="value" id="system-last-scan">—</span>
+        </div>
+        <div class="dashboard-system-item">
+          <span class="label">Результат</span>
+          <span class="value" id="system-last-result">—</span>
+        </div>
+      </div>
+      <p class="dashboard-system-error hidden" id="system-last-error"></p>
+    </div>
+    <div class="dashboard-actions">
+      <a class="btn secondary small" href="/searches">Создать поиск</a>
+      <a class="btn secondary small" href="/listings">К объявлениям</a>
+      <a class="btn secondary small" href="/history">История</a>
+      <a class="btn secondary small" href="/settings">Настройки</a>
+    </div>
   </div>
-  <div id="stats-grid" class="stats-grid"></div>
-  <div class="grid-2">
-    <div class="panel">
-      <h2>Последние новые объявления</h2>
+
+  <div id="stats-grid" class="stats-grid dashboard-stats"></div>
+
+  <div class="dashboard-main">
+    <div class="panel dashboard-chart-panel">
+      <div class="panel-head">
+        <h2>Динамика находок</h2>
+        <div class="segmented" id="chart-range" role="group" aria-label="Период графика">
+          <button type="button" class="segmented-btn active" data-days="7">7 дней</button>
+          <button type="button" class="segmented-btn" data-days="30">30 дней</button>
+        </div>
+      </div>
+      <div id="dashboard-chart" class="dashboard-chart"></div>
+    </div>
+    <div class="panel dashboard-events-panel">
+      <div class="panel-head">
+        <h2>Последние события</h2>
+        <a class="muted" href="/history">Вся история</a>
+      </div>
+      <div id="events-scan-events" class="event-list"></div>
+    </div>
+  </div>
+
+  <div class="dashboard-bottom">
+    <div class="panel dashboard-listings-panel">
+      <div class="panel-head">
+        <h2>Последние объявления</h2>
+        <a class="muted" href="/listings">Все объявления</a>
+      </div>
       <div id="events-new" class="event-list"></div>
     </div>
-    <div class="panel">
-      <h2>Изменения цен</h2>
-      <div id="events-prices" class="event-list"></div>
-    </div>
-    <div class="panel">
-      <h2>Изменения резервирования</h2>
-      <div id="events-reservations" class="event-list"></div>
-    </div>
-    <div class="panel">
-      <h2>Ошибки и завершённые поиски</h2>
-      <div id="events-scan-events" class="event-list"></div>
+    <div class="panel dashboard-subsystems-panel">
+      <div class="panel-head"><h2>AI и Telegram</h2></div>
+      <div id="dashboard-subsystems" class="subsystem-grid"></div>
     </div>
   </div>
 </section>
