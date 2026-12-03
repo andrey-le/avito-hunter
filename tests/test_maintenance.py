@@ -236,7 +236,15 @@ def main() -> int:
         for table in maintenance.ACCUMULATED_TABLES:
             check(f"C: {table} empty", count(conn2, table) == 0)
         check("C: searches preserved", count(conn2, "search_queries") == 2)
-        check("C: settings preserved", count(conn2, "app_settings") == 10)
+        check(
+            "C: settings preserved",
+            count(conn2, "app_settings") >= 10,
+            str(count(conn2, "app_settings")),
+        )
+        check(
+            "C: maintenance time recorded",
+            bool(avito_db.get_app_setting(conn2, "storage_last_maintenance_at")),
+        )
         check("C: token preserved", count(conn2, "telegram_secrets") == 1)
         check("C: scheduler_state reset", count(conn2, "scheduler_state") == 0)
         check(
@@ -308,7 +316,11 @@ def main() -> int:
     conn3 = avito_db.connect(API_DB)
     try:
         check("D: searches still preserved", count(conn3, "search_queries") == 2)
-        check("D: settings still preserved", count(conn3, "app_settings") == 10)
+        check(
+            "D: settings still preserved",
+            count(conn3, "app_settings") >= 10,
+            str(count(conn3, "app_settings")),
+        )
     finally:
         conn3.close()
 

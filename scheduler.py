@@ -19,6 +19,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,6 +36,10 @@ DEFAULT_STOP_FILE = PROJECT_ROOT / "scheduler.stop"
 DEFAULT_DELAY_SECONDS = 15
 DEFAULT_POLL_SECONDS = 30
 DEFAULT_TIMEOUT_SECONDS = 180
+
+# Log rotation: 5 MB per file, 5 backups, UTF-8.
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUP_COUNT = 5
 
 
 def utcnow() -> str:
@@ -130,6 +135,61 @@ def is_locked(path: str | Path) -> bool:
     return True
 
 
+class SafeRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler that keeps logging if rotation fails.
+
+    On Windows another process may hold the log file open, so the rename in
+    ``doRollover`` can fail.  Instead of losing records the handler reopens
+    the current file and keeps appending; rotation is retried on the next
+    rollover.
+    """
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except OSError:
+            if self.stream is None:
+                try:
+                    self.stream = self._open()
+                except OSError:
+                    pass
+
+
+def rotate_log_file(
+    path: Path,
+    max_bytes: int = LOG_MAX_BYTES,
+    backup_count: int = LOG_BACKUP_COUNT,
+) -> bool:
+    """Rotate *path* if it exceeds *max_bytes*.
+
+    The collector log is written by a child process through stdout
+    redirection, so it cannot use ``RotatingFileHandler`` directly.  Only the
+    scheduler process calls this, before starting a new collector, so there is
+    a single writer.  A locked file or a read-only directory is reported by
+    returning ``False``; the caller keeps appending.
+    """
+    try:
+        if not path.exists() or path.stat().st_size < max_bytes:
+            return False
+    except OSError:
+        return False
+    try:
+        for index in range(backup_count - 1, 0, -1):
+            source = path.with_name(f"{path.name}.{index}")
+            target = path.with_name(f"{path.name}.{index + 1}")
+            if source.exists():
+                if target.exists():
+                    target.unlink()
+                source.rename(target)
+        first = path.with_name(f"{path.name}.1")
+        if first.exists():
+            first.unlink()
+        path.rename(first)
+        return True
+    except OSError:
+        return False
+
+
 def configure_logging(log_path: Path) -> logging.Logger:
     logger = logging.getLogger("avito_scheduler")
     logger.setLevel(logging.INFO)
@@ -137,13 +197,28 @@ def configure_logging(log_path: Path) -> logging.Logger:
     formatter = logging.Formatter(
         "%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
     )
-    file_handler = logging.FileHandler(log_path, encoding="utf-8")
+    file_handler = SafeRotatingFileHandler(
+        log_path,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
     file_handler.setFormatter(formatter)
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
     logger.addHandler(stream_handler)
     return logger
+
+
+def apply_log_settings(
+    logger: logging.Logger, max_bytes: int, backup_count: int
+) -> None:
+    """Apply new rotation limits to an existing logger without a restart."""
+    for handler in logger.handlers:
+        if isinstance(handler, RotatingFileHandler):
+            handler.maxBytes = max(1, int(max_bytes))
+            handler.backupCount = max(0, int(backup_count))
 
 
 def _popen_kwargs() -> dict[str, Any]:
@@ -237,11 +312,17 @@ def _run_collector_impl(
         before_id = int(
             conn.execute("SELECT COALESCE(MAX(id), 0) FROM scan_history").fetchone()[0]
         )
+        storage = avito_db.get_storage_settings(conn)
     finally:
         conn.close()
 
     command = collector_command(search_id, db_path, headless=headless)
     COLLECTOR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rotate_log_file(
+        COLLECTOR_LOG_PATH,
+        max_bytes=storage["log_max_bytes"],
+        backup_count=storage["log_backup_count"],
+    )
     with open(COLLECTOR_LOG_PATH, "a", encoding="utf-8") as collector_log:
         process = subprocess.Popen(
             command,
@@ -1005,10 +1086,14 @@ def main() -> int:
         state_conn = avito_db.connect(db_path)
         try:
             avito_db.init_db(state_conn)
+            storage = avito_db.get_storage_settings(state_conn)
             avito_db.set_scheduler_state(state_conn, "started_at", utcnow())
             avito_db.set_scheduler_state(state_conn, "current_search_id", "")
         finally:
             state_conn.close()
+        apply_log_settings(
+            logger, storage["log_max_bytes"], storage["log_backup_count"]
+        )
         logger.info("scheduler started db=%s", db_path)
         if args.dry_run:
             results = scheduler.run_due(dry_run=True)

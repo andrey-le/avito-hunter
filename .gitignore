@@ -17,4 +17,5 @@ scheduler_collector.log
 *.lock
 *.db
 *.log
+*.log.*
 *.lock

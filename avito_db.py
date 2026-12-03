@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import secret_store
 
-DEFAULT_DB_PATH = Path("avito_hunter.db")
+DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = "Europe/Moscow"
 TIMEZONE_SETTING_KEY = "display_timezone"
 
@@ -2064,6 +2064,14 @@ AI_AUTO_MAX_PER_CYCLE = 50
 AI_AUTO_MIN_TIMEOUT_SECONDS = 10
 AI_AUTO_MAX_TIMEOUT_SECONDS = 600
 
+# Storage limits (stage CP-2).  Defaults are used when the key is absent.
+STORAGE_RESULTS_RETENTION_DAYS = 7
+STORAGE_RESULTS_MAX_BYTES = 5 * 1024 ** 3
+STORAGE_BACKUPS_RETENTION_DAYS = 30
+STORAGE_BACKUPS_KEEP_LAST = 3
+STORAGE_LOG_MAX_BYTES = 5 * 1024 * 1024
+STORAGE_LOG_BACKUP_COUNT = 5
+
 
 def _setting_float(
     conn: sqlite3.Connection, key: str, default: float
@@ -2278,6 +2286,65 @@ def mark_ai_auto_run(conn: sqlite3.Connection) -> None:
     now = utcnow()
     with conn:
         _upsert_app_setting(conn, "ai_auto_last_run_at", now, now)
+
+
+# ----------------------------------------------------------------------
+# Storage limits (stage CP-2)
+# ----------------------------------------------------------------------
+_STORAGE_RANGES: dict[str, tuple[int, int]] = {
+    "results_retention_days": (0, 3650),
+    "results_max_bytes": (0, 1024 ** 4),
+    "backups_retention_days": (0, 3650),
+    "backups_keep_last": (1, 100),
+    "log_max_bytes": (1024 * 1024, 1024 ** 3),
+    "log_backup_count": (1, 50),
+}
+
+
+def get_storage_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return storage limits with the CP-2 defaults."""
+    return {
+        "results_retention_days": _setting_int(
+            conn, "storage_results_retention_days", STORAGE_RESULTS_RETENTION_DAYS
+        ),
+        "results_max_bytes": _setting_int(
+            conn, "storage_results_max_bytes", STORAGE_RESULTS_MAX_BYTES
+        ),
+        "backups_retention_days": _setting_int(
+            conn, "storage_backups_retention_days", STORAGE_BACKUPS_RETENTION_DAYS
+        ),
+        "backups_keep_last": _setting_int(
+            conn, "storage_backups_keep_last", STORAGE_BACKUPS_KEEP_LAST
+        ),
+        "log_max_bytes": _setting_int(
+            conn, "storage_log_max_bytes", STORAGE_LOG_MAX_BYTES
+        ),
+        "log_backup_count": _setting_int(
+            conn, "storage_log_backup_count", STORAGE_LOG_BACKUP_COUNT
+        ),
+    }
+
+
+def set_storage_settings(
+    conn: sqlite3.Connection, **values: Any
+) -> dict[str, Any]:
+    """Validate and persist storage limits.  Unknown keys are rejected."""
+    merged = get_storage_settings(conn)
+    for key, value in values.items():
+        if key not in _STORAGE_RANGES:
+            raise ValueError(f"unknown storage setting: {key}")
+        if value is None:
+            continue
+        number = int(value)
+        low, high = _STORAGE_RANGES[key]
+        if not low <= number <= high:
+            raise ValueError(f"{key} must be between {low} and {high}")
+        merged[key] = number
+    now = utcnow()
+    with conn:
+        for key, value in merged.items():
+            _upsert_app_setting(conn, f"storage_{key}", str(value), now)
+    return get_storage_settings(conn)
 
 
 _AI_AUTO_CANDIDATE_WHERE = """

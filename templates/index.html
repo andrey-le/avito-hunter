@@ -399,6 +399,40 @@
     </div>
     <div id="cleanup-result" class="cleanup-result hidden"></div>
   </div>
+
+  <div class="panel narrow" id="storage-settings">
+    <h2>Хранение и ротация</h2>
+    <p class="muted">
+      Ограничивает рост логов, каталога results/ и резервных копий.
+      Настройки логов применяются сразу, очистка results/ и backups/ —
+      при следующем обслуживании.
+    </p>
+    <form id="storage-form">
+      <div class="storage-params">
+        <label>Размер лог-файла, МБ<input id="storage-log-mb" type="number" min="1" max="1024" step="1" value="5"></label>
+        <label>Архивных лог-файлов<input id="storage-log-count" type="number" min="1" max="50" step="1" value="5"></label>
+      </div>
+      <div class="storage-params">
+        <label>Хранить results/, дней<input id="storage-results-days" type="number" min="0" max="3650" step="1" value="7"></label>
+        <label>Максимум results/, ГБ<input id="storage-results-gb" type="number" min="0" max="1024" step="0.1" value="5"></label>
+      </div>
+      <div class="storage-params">
+        <label>Хранить резервные копии, дней<input id="storage-backups-days" type="number" min="0" max="3650" step="1" value="30"></label>
+        <label>Минимум корректных копий<input id="storage-backups-keep" type="number" min="1" max="100" step="1" value="3"></label>
+      </div>
+      <p class="muted" id="storage-status">Загрузка настроек…</p>
+      <div class="actions">
+        <button type="submit" class="btn">Сохранить</button>
+        <button type="button" class="btn secondary" id="storage-refresh">Обновить</button>
+      </div>
+    </form>
+    <div id="storage-state" class="stats-grid"></div>
+    <p class="muted" id="storage-last-maintenance"></p>
+    <div class="actions">
+      <button type="button" class="btn secondary" id="storage-prune">Выполнить обслуживание</button>
+    </div>
+    <div id="storage-result" class="cleanup-result hidden"></div>
+  </div>
 </section>
 
 <div class="modal hidden" id="cleanup-modal">
@@ -420,6 +454,23 @@
     <div class="modal-actions">
       <button type="button" class="btn secondary" id="cleanup-cancel">Отмена</button>
       <button type="button" class="btn danger" id="cleanup-confirm">Очистить базу</button>
+    </div>
+  </div>
+</div>
+<div class="modal hidden" id="storage-prune-modal">
+  <div class="modal-card">
+    <h2>Выполнить обслуживание?</h2>
+    <p>
+      Будут удалены только устаревшие управляемые приложением артефакты
+      согласно текущим настройкам хранения.
+    </p>
+    <p class="muted">
+      Свежие файлы, файлы активного сбора, пользовательские файлы и последняя
+      корректная резервная копия сохраняются.
+    </p>
+    <div class="modal-actions">
+      <button type="button" class="btn secondary" id="storage-prune-cancel">Отмена</button>
+      <button type="button" class="btn" id="storage-prune-confirm">Выполнить</button>
     </div>
   </div>
 </div>

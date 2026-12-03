@@ -1084,6 +1084,112 @@ source.backup(destination)
 `PRAGMA integrity_check` и переводится в режим `journal_mode=DELETE`, чтобы
 оставаться одним самодостаточным файлом.
 
+### Хранение и ротация (CP-2)
+
+#### Логи
+
+| Лог | Механизм | Предел |
+|---|---|---|
+| `scheduler.log` | `SafeRotatingFileHandler` | 5 МБ × 5 файлов, UTF-8 |
+| `scheduler_collector.log` | ротация перед каждым сбором | 5 МБ × 5 файлов, UTF-8 |
+
+`scheduler.log` пишет один процесс (приложение или standalone-планировщик).
+`scheduler_collector.log` пишет только планировщик через stdout дочернего
+процесса, поэтому ротация выполняется до запуска нового сборщика. Если файл
+заблокирован (Windows) или каталог только для чтения, ротация пропускается,
+запись продолжается — логи не теряются.
+
+#### results/
+
+Очистка удаляет только артефакты сборщика:
+
+- `results/page_*.html`, `page_*.png`, `page_*.json`;
+- `results/page.html`, `page.png`;
+- `results/announcements.json`, `report.json`;
+- `results/diagnostics/page_*.html`, `page_*.png`.
+
+По умолчанию: хранить 7 дней, не более 5 ГБ. Сначала удаляются самые старые
+файлы. Файлы моложе 5 минут и файлы активного сбора не удаляются. Отсутствие
+каталога, заблокированные файлы и ошибки доступа не прерывают работу
+приложения. Тестовые скриншоты (`stage8_*.png`) и любые другие файлы не
+затрагиваются.
+
+#### backups/
+
+Автоматические копии (`<db>_YYYYmmdd_HHMMSS.db` и `..._<N>.db`) хранятся 30
+дней, но всегда остаются минимум 3 последние. Дополнительно всегда
+сохраняется самая свежая корректная копия. Копии с суффиксами
+(`..._stage8_before.db`) считаются ручными и не удаляются. Удаление не
+выполняется, если ни одна копия не проходит `PRAGMA quick_check`.
+
+#### Настройки
+
+Ключи `app_settings` (значения по умолчанию):
+
+| Ключ | По умолчанию |
+|---|---|
+| `storage_results_retention_days` | 7 |
+| `storage_results_max_bytes` | 5 ГБ |
+| `storage_backups_retention_days` | 30 |
+| `storage_backups_keep_last` | 3 |
+| `storage_log_max_bytes` | 5 МБ |
+| `storage_log_backup_count` | 5 |
+
+Текущие значения пишутся в `scheduler.log` при старте и возвращаются
+`GET /api/maintenance/status` в блоке `storage`.
+
+#### Запуск очистки
+
+- при старте приложения (lifespan);
+- после очистки базы (`POST /api/maintenance/cleanup`);
+- вручную: `POST /api/maintenance/prune`.
+
+Одновременно выполняется только одна очистка (модульная блокировка);
+повторный вызов возвращает `{"skipped": "in_progress"}`. Ошибки очистки
+логируются и не останавливают сбор.
+
+#### Управление из Web UI (CP-2.1)
+
+На странице `/settings` есть блок «Хранение и ротация»:
+
+- поля: размер лог-файла (МБ), число архивных логов, срок хранения `results/`
+  (дней), максимальный объём `results/` (ГБ), срок хранения резервных копий
+  (дней), минимум корректных копий;
+- карточки состояния: размеры `scheduler.log` и `scheduler_collector.log`,
+  число архивных логов, объём и число файлов `results/`, объём и число
+  резервных копий, число корректных копий, время последнего обслуживания;
+- кнопка «Выполнить обслуживание» с подтверждением и результатом
+  (удалено файлов, освобождено байт, удалено копий, ошибки).
+
+API:
+
+- `GET /api/settings/storage` — текущие значения;
+- `PUT /api/settings/storage` — сохранить (валидация на сервере, 422 при
+  ошибке);
+- `GET /api/maintenance/status` — прежние поля плюс `storage_state`;
+- `POST /api/maintenance/prune` — выполнить обслуживание.
+
+Применение:
+
+- лимиты логов применяются сразу: `apply_log_settings()` обновляет
+  `maxBytes`/`backupCount` существующего `RotatingFileHandler`, а
+  `scheduler_collector.log` читает настройки перед каждым сбором;
+- сроки и объёмы `results/`/`backups/` применяются при следующем
+  обслуживании (старт, очистка базы или кнопка «Выполнить обслуживание»);
+- время последнего обслуживания хранится в
+  `app_settings.storage_last_maintenance_at`.
+
+#### Пути по умолчанию
+
+- `avito_db.DEFAULT_DB_PATH` — `<каталог проекта>/avito_hunter.db`;
+- `--results-dir` — `<каталог проекта>/results`;
+- `--diagnostics-dir` — `<каталог проекта>/results/diagnostics`;
+- `--db-path` у сборщика — `<каталог проекта>/avito_hunter.db`.
+
+Запуск из другого каталога не создаёт новую базу. Явно переданный
+относительный путь (`--db data.db`) по-прежнему разрешается относительно
+текущего рабочего каталога — это стандартная семантика CLI.
+
 ### Резервирование
 
 - `is_reserved = true` — только при явном бейдже `Забронировано`/`Зарезервировано`.
@@ -1141,9 +1247,11 @@ python tests\test_search_telegram_web.py
 python tests\test_search_telegram_ui.py
 python tests\test_ai_auto.py
 python tests\test_secret_store.py
+python tests\test_storage_maintenance.py
+python tests\test_storage_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 82/82 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 26/26 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–C: 19/19 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 26/26 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 

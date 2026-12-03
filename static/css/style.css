@@ -229,6 +229,15 @@ form label { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12p
   gap: 10px;
 }
 .ai-params label { margin-bottom: 0; }
+.storage-params {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.storage-params label { margin-bottom: 0; }
+@media (max-width: 700px) {
+  .storage-params { grid-template-columns: 1fr; }
+}
 .ai-auto-block {
   margin-top: 18px;
   padding-top: 14px;

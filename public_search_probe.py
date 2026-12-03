@@ -34,6 +34,8 @@ from playwright.sync_api import sync_playwright
 import avito_db
 
 
+PROJECT_ROOT = Path(__file__).resolve().parent
+
 CARD_SELECTOR = '[data-marker="item"]'
 TITLE_SELECTOR = '[data-marker="item-title"]'
 PRICE_SELECTOR = '[data-marker="item-price"]'
@@ -1460,15 +1462,19 @@ def main() -> int:
         type=int,
         help="ID сохранённого поискового запроса из search_queries",
     )
-    parser.add_argument("--results-dir", default="results", help="Каталог результатов")
+    parser.add_argument(
+        "--results-dir",
+        default=str(PROJECT_ROOT / "results"),
+        help="Каталог результатов",
+    )
     parser.add_argument(
         "--diagnostics-dir",
-        default="results/diagnostics",
+        default=str(PROJECT_ROOT / "results" / "diagnostics"),
         help="Каталог диагностических HTML/PNG при ошибках и блокировках",
     )
     parser.add_argument(
         "--db-path",
-        default="avito_hunter.db",
+        default=str(PROJECT_ROOT / "avito_hunter.db"),
         help="Путь к SQLite-базе Avito Hunter",
     )
     parser.add_argument("--timeout-ms", type=int, default=45000, help="Таймаут навигации")

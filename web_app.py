@@ -167,6 +167,17 @@ class AIAutoSettingsUpdate(BaseModel):
     timeout_seconds: int | None = Field(default=None, ge=10, le=600)
 
 
+class StorageSettingsUpdate(BaseModel):
+    log_max_bytes: int | None = Field(
+        default=None, ge=1024 * 1024, le=1024 ** 3
+    )
+    log_backup_count: int | None = Field(default=None, ge=1, le=50)
+    results_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    results_max_bytes: int | None = Field(default=None, ge=0, le=1024 ** 4)
+    backups_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    backups_keep_last: int | None = Field(default=None, ge=1, le=100)
+
+
 class AIProfileCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
@@ -195,6 +206,31 @@ class CleanupRequest(BaseModel):
 
 def scheduler_is_running(db_path: Path) -> bool:
     return scheduler_module.is_locked(db_path.with_suffix(".lock"))
+
+
+def read_log_tail(
+    path: Path, max_lines: int = 200, max_bytes: int = 256 * 1024
+) -> list[str]:
+    """Return the last *max_lines* lines without reading the whole file."""
+    try:
+        if not path.exists():
+            return []
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if size == 0:
+                return []
+            block = min(size, max_bytes)
+            handle.seek(size - block)
+            data = handle.read()
+    except OSError:
+        return []
+    text = data.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if block < size and lines:
+        # The first line may be cut in the middle; drop it.
+        lines = lines[1:]
+    return lines[-max(1, int(max_lines)):]
 
 
 def start_scheduler_process(db_path: Path, once: bool = False) -> subprocess.Popen:
@@ -252,8 +288,33 @@ def create_app(
         conn = avito_db.connect(resolved_db)
         try:
             avito_db.init_db(conn)
+            storage = avito_db.get_storage_settings(conn)
         finally:
             conn.close()
+        if logger is not None:
+            scheduler_module.apply_log_settings(
+                logger,
+                storage["log_max_bytes"],
+                storage["log_backup_count"],
+            )
+            logger.info(
+                "storage limits: results %s days / %s bytes; "
+                "backups %s days / keep %s; logs %s bytes x %s",
+                storage["results_retention_days"],
+                storage["results_max_bytes"],
+                storage["backups_retention_days"],
+                storage["backups_keep_last"],
+                storage["log_max_bytes"],
+                storage["log_backup_count"],
+            )
+        maintenance.run_storage_maintenance(
+            resolved_db,
+            results_dir=resolved_db.parent / "results",
+            backups_dir=resolved_db.parent / "backups",
+            settings=storage,
+            active_scan=False,
+            logger=logger,
+        )
         app.state.db_initialized = True
         if manager is not None:
             manager.start()
@@ -841,13 +902,10 @@ def create_app(
         return localize({"queue": queue, "state": state}, conn)
 
     @app.get("/api/scheduler/log")
-    def api_scheduler_log():
-        if not SCHEDULER_LOG.exists():
-            return {"lines": []}
-        lines = SCHEDULER_LOG.read_text(
-            encoding="utf-8", errors="replace"
-        ).splitlines()
-        return {"lines": lines[-200:]}
+    def api_scheduler_log(
+        lines: int = Query(default=200, ge=1, le=2000)
+    ):
+        return {"lines": read_log_tail(SCHEDULER_LOG, lines)}
 
     @app.get("/api/settings/telegram")
     def api_get_telegram(conn=Depends(get_conn)):
@@ -1225,10 +1283,56 @@ def create_app(
             )
         return {"status": "pending"}
 
+    @app.get("/api/settings/storage")
+    def api_get_storage(conn=Depends(get_conn)):
+        return avito_db.get_storage_settings(conn)
+
+    @app.put("/api/settings/storage")
+    def api_set_storage(
+        payload: StorageSettingsUpdate, conn=Depends(get_conn)
+    ):
+        try:
+            settings = avito_db.set_storage_settings(
+                conn,
+                log_max_bytes=payload.log_max_bytes,
+                log_backup_count=payload.log_backup_count,
+                results_retention_days=payload.results_retention_days,
+                results_max_bytes=payload.results_max_bytes,
+                backups_retention_days=payload.backups_retention_days,
+                backups_keep_last=payload.backups_keep_last,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if logger is not None:
+            scheduler_module.apply_log_settings(
+                logger,
+                settings["log_max_bytes"],
+                settings["log_backup_count"],
+            )
+        return settings
+
     @app.get("/api/maintenance/status")
     def api_maintenance_status(conn=Depends(get_conn)):
         return maintenance.get_status(
-            conn, resolved_db, scheduler_status=manager
+            conn,
+            resolved_db,
+            scheduler_status=manager,
+            results_dir=resolved_db.parent / "results",
+            log_path=SCHEDULER_LOG,
+            collector_log_path=scheduler_module.COLLECTOR_LOG_PATH,
+        )
+
+    @app.post("/api/maintenance/prune")
+    def api_maintenance_prune(conn=Depends(get_conn)):
+        settings = avito_db.get_storage_settings(conn)
+        active = bool(manager.is_collecting) if manager is not None else False
+        return maintenance.run_storage_maintenance(
+            resolved_db,
+            results_dir=resolved_db.parent / "results",
+            backups_dir=resolved_db.parent / "backups",
+            settings=settings,
+            active_scan=active,
+            logger=logger,
         )
 
     @app.post("/api/maintenance/cleanup")
@@ -1244,6 +1348,7 @@ def create_app(
                 backups_dir=resolved_db.parent / "backups",
                 guard=manager.run_guard if manager is not None else None,
                 scheduler_status=manager,
+                logger=logger,
             )
         except maintenance.MaintenanceError as exc:
             status_code = (

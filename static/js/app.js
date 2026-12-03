@@ -45,6 +45,15 @@ function avitoUrl(url) {
   return String(url).startsWith("/") ? `https://www.avito.ru${url}` : String(url);
 }
 
+function formatBytes(value) {
+  const number = Number(value || 0);
+  if (!Number.isFinite(number) || number <= 0) return "0 Б";
+  if (number < 1024) return `${number} Б`;
+  if (number < 1024 ** 2) return `${(number / 1024).toFixed(1)} КБ`;
+  if (number < 1024 ** 3) return `${(number / 1024 ** 2).toFixed(1)} МБ`;
+  return `${(number / 1024 ** 3).toFixed(2)} ГБ`;
+}
+
 function avitoLink(url, label = "Открыть на Avito") {
   const value = String(url ?? "").trim();
   if (!/^https?:\/\//i.test(value)) return "";
@@ -1172,6 +1181,7 @@ async function loadMaintenance() {
         ? `Последняя резервная копия: ${data.last_backup}`
         : "Резервных копий пока нет.";
     }
+    renderStorageState(data.storage_state);
   } catch (error) {
     status.textContent = `Не удалось получить состояние базы: ${error.message}`;
   }
@@ -1240,6 +1250,112 @@ async function runCleanup() {
   }
 }
 
+function renderStorageState(state) {
+  const root = $("#storage-state");
+  if (!root) return;
+  const s = state || {};
+  root.innerHTML = [
+    statCard("scheduler.log", formatBytes(s.scheduler_log_bytes)),
+    statCard("scheduler_collector.log", formatBytes(s.collector_log_bytes)),
+    statCard("Архивных логов", s.log_archive_count ?? 0),
+    statCard("results/", `${formatBytes(s.results_bytes)} · ${s.results_files ?? 0} файлов`),
+    statCard("backups/", `${formatBytes(s.backups_bytes)} · ${s.backups_count ?? 0} копий`),
+    statCard("Корректных копий", s.backups_valid ?? 0),
+  ].join("");
+  const last = $("#storage-last-maintenance");
+  if (last) {
+    last.textContent = s.last_maintenance_at
+      ? `Последнее обслуживание: ${fmtDate(s.last_maintenance_at)}`
+      : "Обслуживание ещё не выполнялось.";
+  }
+}
+
+async function loadStorageSettings() {
+  const status = $("#storage-status");
+  try {
+    const data = await api("/api/settings/storage");
+    $("#storage-log-mb").value = Math.round((data.log_max_bytes ?? 5242880) / 1024 / 1024);
+    $("#storage-log-count").value = data.log_backup_count ?? 5;
+    $("#storage-results-days").value = data.results_retention_days ?? 7;
+    $("#storage-results-gb").value = ((data.results_max_bytes ?? 5368709120) / 1024 ** 3).toFixed(1);
+    $("#storage-backups-days").value = data.backups_retention_days ?? 30;
+    $("#storage-backups-keep").value = data.backups_keep_last ?? 3;
+    if (status) status.textContent = "Настройки загружены.";
+  } catch (error) {
+    if (status) status.textContent = `Не удалось загрузить настройки: ${error.message}`;
+  }
+}
+
+async function saveStorageSettings(event) {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const status = $("#storage-status");
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/settings/storage", {
+      method: "PUT",
+      body: JSON.stringify({
+        log_max_bytes: Math.round(Number($("#storage-log-mb").value || 5) * 1024 * 1024),
+        log_backup_count: Number($("#storage-log-count").value || 5),
+        results_retention_days: Number($("#storage-results-days").value || 0),
+        results_max_bytes: Math.round(Number($("#storage-results-gb").value || 0) * 1024 ** 3),
+        backups_retention_days: Number($("#storage-backups-days").value || 0),
+        backups_keep_last: Number($("#storage-backups-keep").value || 3),
+      }),
+    });
+    if (status) status.textContent = "Настройки сохранены.";
+    toast("Настройки хранения сохранены");
+    await loadMaintenance();
+    return data;
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function openStoragePruneModal() {
+  $("#storage-prune-modal")?.classList.remove("hidden");
+}
+
+function closeStoragePruneModal() {
+  $("#storage-prune-modal")?.classList.add("hidden");
+}
+
+function renderStorageResult(result) {
+  const root = $("#storage-result");
+  if (!root) return;
+  const results = result.results || {};
+  const backups = result.backups || {};
+  const errors = [...(results.errors || []), ...(backups.errors || [])];
+  root.innerHTML = `
+    <h3>Результат обслуживания</h3>
+    <p>Удалено файлов результатов: <strong>${escapeHtml(results.deleted ?? 0)}</strong>, освобождено ${escapeHtml(formatBytes(results.freed_bytes))}.</p>
+    <p>Удалено резервных копий: <strong>${escapeHtml(backups.deleted ?? 0)}</strong>, освобождено ${escapeHtml(formatBytes(backups.freed_bytes))}.</p>
+    ${errors.length
+      ? `<p class="muted">Ошибки: ${escapeHtml(errors.join("; "))}</p>`
+      : `<p class="muted">Ошибок нет.</p>`}
+  `;
+  root.classList.remove("hidden");
+}
+
+async function runStorageMaintenance() {
+  const button = $("#storage-prune-confirm");
+  if (button) button.disabled = true;
+  try {
+    const result = await api("/api/maintenance/prune", { method: "POST" });
+    closeStoragePruneModal();
+    renderStorageResult(result);
+    await loadMaintenance();
+    toast("Обслуживание выполнено");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function bindCommon() {
   $("#refresh-dashboard")?.addEventListener("click", () => loadDashboard().catch((e) => toast(e.message, true)));
   $("#refresh-listings")?.addEventListener("click", () => loadListings(listingPage).catch((e) => toast(e.message, true)));
@@ -1281,6 +1397,11 @@ function bindCommon() {
   $("#cleanup-cancel")?.addEventListener("click", closeCleanupModal);
   $("#cleanup-confirm")?.addEventListener("click", runCleanup);
   $("#db-maintenance-refresh")?.addEventListener("click", () => loadMaintenance().catch((e) => toast(e.message, true)));
+  $("#storage-form")?.addEventListener("submit", saveStorageSettings);
+  $("#storage-refresh")?.addEventListener("click", () => loadMaintenance().catch((e) => toast(e.message, true)));
+  $("#storage-prune")?.addEventListener("click", openStoragePruneModal);
+  $("#storage-prune-cancel")?.addEventListener("click", closeStoragePruneModal);
+  $("#storage-prune-confirm")?.addEventListener("click", runStorageMaintenance);
   $("#toggle-token")?.addEventListener("click", () => {
     const input = $("#telegram-token");
     input.type = input.type === "password" ? "text" : "password";
@@ -1296,7 +1417,7 @@ async function init() {
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") await loadScheduler();
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadMaintenance(); }
+    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadMaintenance(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {
