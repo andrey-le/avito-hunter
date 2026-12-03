@@ -219,7 +219,7 @@ def main() -> int:
                 page.on("dialog", on_dialog)
                 page.click('#searches-table button[data-action="delete"]')
                 page.wait_for_function(
-                    "document.querySelector('#searches-table').textContent.includes('Поисков нет')"
+                    "document.querySelector('#searches-table').textContent.includes('Поисков пока нет')"
                 )
                 check("F: delete confirmation", len(dialogs) == 1, str(dialogs))
                 check(

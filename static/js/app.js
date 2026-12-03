@@ -738,17 +738,45 @@ function searchStatusBadge(status) {
 
 async function loadSearches() {
   searchesCache = await api("/api/searches");
+  const total = searchesCache.length;
+  const active = searchesCache.filter((s) => s.enabled).length;
+  const listings = searchesCache.reduce(
+    (sum, s) => sum + Number(s.listing_count || 0),
+    0
+  );
+  const setText = (selector, value) => {
+    const el = $(selector);
+    if (el) el.textContent = String(value ?? "—");
+  };
+  setText("#searches-total", total);
+  setText("#searches-active", active);
+  setText("#searches-disabled", total - active);
+  setText("#searches-listings", listings);
+
   const tbody = $("#searches-table");
   if (tbody) {
-    tbody.innerHTML = searchesCache.map((s) => `
+    tbody.innerHTML = searchesCache.map((s) => {
+      const telegram = s.telegram_enabled
+        ? '<span class="badge ok">TG вкл</span>'
+        : '<span class="badge unknown">TG выкл</span>';
+      const aiFilter = s.ai_filter_enabled
+        ? '<span class="badge info">AI-фильтр</span>'
+        : "";
+      return `
       <tr>
-        <td data-label="Поиск"><a href="#" data-action="edit" data-id="${s.id}">${fmt(s.name)}</a><div class="muted">#${s.id}</div></td>
+        <td data-label="Поиск">
+          <a href="#" data-action="edit" data-id="${s.id}">${fmt(s.name)}</a>
+          <div class="muted">#${s.id} · ${fmt(s.listing_count ?? 0)} объявлений</div>
+        </td>
         <td class="url-cell" data-label="URL">${s.url ? `<a href="${escapeHtml(avitoUrl(s.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.url)}">${fmt(s.url)}</a>` : "—"}</td>
         <td data-label="Интервал">${s.interval_minutes} мин</td>
         <td data-label="Вкл.">${s.enabled ? '<span class="badge ok">вкл</span>' : '<span class="badge unknown">выкл</span>'}</td>
         <td data-label="Запуски"><div class="muted">Последний: ${fmtDate(s.last_run_at)}</div><div class="muted">Следующий: ${fmtDate(s.next_run_at)}</div></td>
         <td data-label="Статус">${searchStatusBadge(s.last_status)}${s.last_error ? `<div class="search-error">${fmt(s.last_error)}</div>` : ""}</td>
-        <td data-label="AI-профиль">${fmt(s.ai_profile_name || "—")}</td>
+        <td data-label="AI-профиль">
+          <div>${fmt(s.ai_profile_name || "—")}</div>
+          <div class="search-badges">${telegram}${aiFilter}</div>
+        </td>
         <td class="actions icon-actions" data-label="Действия">
           <button type="button" class="btn small secondary icon-btn" data-action="edit" data-id="${s.id}" title="Изменить" aria-label="Изменить">${icon("pencil")}</button>
           <button type="button" class="btn small secondary icon-btn" data-action="toggle" data-id="${s.id}" title="${s.enabled ? "Отключить" : "Включить"}" aria-label="${s.enabled ? "Отключить" : "Включить"}">${icon("power")}</button>
@@ -756,7 +784,8 @@ async function loadSearches() {
           <button type="button" class="btn small danger icon-btn" data-action="delete" data-id="${s.id}" title="Удалить" aria-label="Удалить">${icon("trash")}</button>
         </td>
       </tr>
-    `).join("") || `<tr><td colspan="8" class="muted">Поисков нет</td></tr>`;
+    `;
+    }).join("") || `<tr><td colspan="8"><div class="listings-empty">Поисков пока нет</div></td></tr>`;
   }
   populateSearchSelects();
   populateSearchAIProfiles();
@@ -1210,6 +1239,46 @@ async function loadScheduler() {
 
 let scanPage = 1;
 
+function scanStatusBadge(status) {
+  const classes = {
+    success: "ok",
+    failed: "danger",
+    error: "danger",
+    running: "warn",
+  };
+  const labels = {
+    success: "успех",
+    failed: "ошибка",
+    error: "ошибка",
+    running: "выполняется",
+  };
+  const cls = classes[status] || "unknown";
+  return `<span class="badge ${cls}">${escapeHtml(labels[status] || status || "—")}</span>`;
+}
+
+function scanErrors(errors) {
+  if (!errors) return "—";
+  let list = [];
+  try {
+    const parsed = JSON.parse(errors);
+    list = Array.isArray(parsed) ? parsed.map(String) : [String(parsed)];
+  } catch (_) {
+    list = [String(errors)];
+  }
+  list = list.filter(Boolean);
+  if (!list.length) return "—";
+  const text = list.join("; ");
+  return `<span class="badge danger" title="${escapeHtml(text)}">${escapeHtml(historyPreview(text, 60))}</span>`;
+}
+
+function resetScanFilters() {
+  const search = $("#scan-search");
+  const status = $("#scan-status");
+  if (search) search.value = "";
+  if (status) status.value = "";
+  loadScans(1).catch((error) => toast(error.message, true));
+}
+
 async function loadScans(pageNumber = 1) {
   scanPage = pageNumber;
   const params = new URLSearchParams();
@@ -1220,19 +1289,41 @@ async function loadScans(pageNumber = 1) {
   params.set("page", pageNumber);
   params.set("page_size", "25");
   const data = await api(`/api/scans?${params.toString()}`);
-  $("#scans-table").innerHTML = data.items.map((x) => `
-    <tr>
-      <td>${x.id}</td>
-      <td>${fmtDate(x.started_at)}</td>
-      <td>${fmt(x.search_name || x.search_id)}</td>
-      <td>${fmt(x.status)}</td>
-      <td>${fmt(x.cards_found)}</td>
-      <td>${fmt(x.new_listings)}</td>
-      <td>${fmt(x.updated_listings)}</td>
-      <td>${fmt(x.errors)}</td>
-      <td>${x.duration_seconds === null ? "—" : Number(x.duration_seconds).toFixed(1) + " с"}</td>
-    </tr>
-  `).join("") || `<tr><td colspan="9" class="muted">Нет запусков</td></tr>`;
+  const summary = data.summary || {};
+  const setText = (selector, value) => {
+    const el = $(selector);
+    if (el) el.textContent = String(value ?? "—");
+  };
+  setText("#history-total", summary.total);
+  setText("#history-success", summary.success);
+  setText("#history-failed", summary.failed);
+  setText("#history-running", summary.running);
+
+  $("#scans-table").innerHTML = data.items.map((x) => {
+    const finished = x.finished_at
+      ? `<div class="muted">завершён ${fmtDate(x.finished_at)}</div>`
+      : "";
+    const duration =
+      x.duration_seconds === null || x.duration_seconds === undefined
+        ? "—"
+        : `${Number(x.duration_seconds).toFixed(1)} с`;
+    return `
+      <tr>
+        <td data-label="Начало">
+          <div>${fmtDate(x.started_at)}</div>
+          ${finished}
+        </td>
+        <td data-label="Поиск">${fmt(x.search_name || x.search_id)}</td>
+        <td data-label="Тип события">${scanStatusBadge(x.status)}</td>
+        <td data-label="Результат">
+          <div class="muted">карточек ${fmt(x.cards_found)} · новых ${fmt(x.new_listings)}</div>
+          <div class="muted">обновлено ${fmt(x.updated_listings)}</div>
+        </td>
+        <td data-label="Ошибки">${scanErrors(x.errors)}</td>
+        <td data-label="Длительность">${duration}</td>
+      </tr>
+    `;
+  }).join("") || `<tr><td colspan="6"><div class="listings-empty">Запусков пока нет</div></td></tr>`;
   renderPagination("#scans-pagination", data, loadScans);
 }
 
@@ -1576,25 +1667,44 @@ function toggleAIKey() {
 
 async function loadAIProfiles() {
   aiProfilesCache = await api("/api/ai/profiles");
-  const tbody = $("#ai-profiles-table");
-  if (tbody) {
-    tbody.innerHTML = aiProfilesCache.map((p) => `
-      <tr>
-        <td>${p.id}</td>
-        <td>${fmt(p.name)}</td>
-        <td class="prompt-cell" title="${escapeHtml(p.description || "")}">${fmt(p.description || "—")}</td>
-        <td>${p.version}</td>
-        <td>${p.enabled ? '<span class="badge ok">вкл</span>' : '<span class="badge unknown">выкл</span>'}</td>
-        <td>${p.usage_count ?? 0}</td>
-        <td>${fmtDate(p.updated_at)}</td>
-        <td class="actions">
-          <button class="btn small secondary" data-ai-action="edit" data-id="${p.id}">Изменить</button>
-          <button class="btn small secondary" data-ai-action="toggle" data-id="${p.id}">${p.enabled ? "Отключить" : "Включить"}</button>
-          <button class="btn small" data-ai-action="test" data-id="${p.id}">Тест</button>
-          <button class="btn small danger" data-ai-action="delete" data-id="${p.id}">Удалить</button>
-        </td>
-      </tr>
-    `).join("") || `<tr><td colspan="8" class="muted">Профилей нет</td></tr>`;
+  const total = aiProfilesCache.length;
+  const used = aiProfilesCache.filter(
+    (p) => Number(p.usage_count || 0) > 0
+  ).length;
+  const enabled = aiProfilesCache.filter((p) => p.enabled).length;
+  const setText = (selector, value) => {
+    const el = $(selector);
+    if (el) el.textContent = String(value ?? "—");
+  };
+  setText("#ai-profiles-total", total);
+  setText("#ai-profiles-used", used);
+  setText("#ai-profiles-enabled", enabled);
+  setText("#ai-profiles-disabled", total - enabled);
+
+  const root = $("#ai-profiles-table");
+  if (root) {
+    root.innerHTML = aiProfilesCache.map((p) => `
+      <article class="ai-profile-card">
+        <div class="ai-profile-head">
+          <div>
+            <h3>${fmt(p.name)}</h3>
+            <div class="muted">#${p.id} · версия ${p.version}</div>
+          </div>
+          <span class="badge ${p.enabled ? "ok" : "unknown"}">${p.enabled ? "вкл" : "выкл"}</span>
+        </div>
+        <p class="ai-profile-description">${fmt(p.description || "Без описания")}</p>
+        <div class="ai-profile-meta">
+          <span>Поисков: ${p.usage_count ?? 0}</span>
+          <span>Обновлён: ${fmtDate(p.updated_at)}</span>
+        </div>
+        <div class="ai-profile-actions">
+          <button class="btn small secondary" data-ai-action="edit" data-id="${p.id}" title="Изменить" aria-label="Изменить">Изменить</button>
+          <button class="btn small secondary" data-ai-action="toggle" data-id="${p.id}" title="${p.enabled ? "Отключить" : "Включить"}" aria-label="${p.enabled ? "Отключить" : "Включить"}">${p.enabled ? "Отключить" : "Включить"}</button>
+          <button class="btn small" data-ai-action="test" data-id="${p.id}" title="Тест" aria-label="Тест">Тест</button>
+          <button class="btn small danger" data-ai-action="delete" data-id="${p.id}" title="Удалить" aria-label="Удалить">Удалить</button>
+        </div>
+      </article>
+    `).join("") || `<div class="listings-empty">Профилей пока нет</div>`;
   }
   populateSearchAIProfiles();
 }
@@ -1604,13 +1714,26 @@ async function loadAIProviderState() {
   if (!el) return;
   try {
     const data = await api("/api/settings/ai");
-    if (!data.base_url || !data.model) {
-      el.textContent = "AI-провайдер не настроен: укажите Base URL и Model в разделе «Настройки» → «AI-провайдер».";
-    } else {
-      el.textContent = `AI-провайдер: ${data.provider_name || "AI Provider"}, модель: ${data.model}. Тест профиля использует эти настройки.`;
-    }
+    const configured = Boolean(data.base_url && data.model);
+    el.innerHTML = `
+      <div class="ai-provider-head">
+        <span class="subsystem-icon">${icon("sparkles")}</span>
+        <div>
+          <h3>AI-провайдер</h3>
+          <p class="muted">${configured ? "Настроен" : "Не настроен"}</p>
+        </div>
+        <span class="badge ${configured ? "ok" : "unknown"}">${configured ? "готов" : "не настроен"}</span>
+      </div>
+      <div class="ai-provider-grid">
+        <div><span class="label">Провайдер</span><span class="value">${fmt(data.provider_name || "—")}</span></div>
+        <div><span class="label">Модель</span><span class="value">${fmt(data.model || "—")}</span></div>
+        <div><span class="label">Endpoint</span><span class="value">${fmt(data.base_url || "—")}</span></div>
+        <div><span class="label">API-ключ</span><span class="value">${data.api_key_configured ? "настроен" : "не настроен"}</span></div>
+      </div>
+      ${configured ? "" : `<p class="muted">Укажите Base URL и Model в разделе «Настройки» → «AI-провайдер».</p>`}
+    `;
   } catch (error) {
-    el.textContent = `Не удалось получить состояние AI-провайдера: ${error.message}`;
+    el.innerHTML = `<p class="muted">Не удалось получить состояние AI-провайдера: ${escapeHtml(error.message)}</p>`;
   }
 }
 
@@ -2152,6 +2275,7 @@ function bindCommon() {
   $("#reset-listing-filters")?.addEventListener("click", resetListingFilters);
   $("#toggle-advanced-filters")?.addEventListener("click", toggleAdvancedFilters);
   $("#scan-filters")?.addEventListener("submit", (event) => { event.preventDefault(); loadScans(1).catch((e) => toast(e.message, true)); });
+  $("#reset-scan-filters")?.addEventListener("click", resetScanFilters);
   $("#telegram-form")?.addEventListener("submit", saveTelegram);
   $("#telegram-clear")?.addEventListener("click", clearTelegram);
   $("#telegram-check")?.addEventListener("click", checkTelegram);

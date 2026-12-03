@@ -78,9 +78,27 @@
 {% endif %}
 
 {% if active_page == 'searches' %}
-<section>
+<section class="searches-page">
   <div class="page-head">
     <button class="btn" id="add-search">Добавить поиск</button>
+  </div>
+  <div class="listings-summary" id="searches-summary">
+    <span class="listings-summary-item">
+      <span class="label">Всего поисков</span>
+      <span class="value" id="searches-total">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Активных</span>
+      <span class="value" id="searches-active">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Отключённых</span>
+      <span class="value" id="searches-disabled">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Объявлений</span>
+      <span class="value" id="searches-listings">—</span>
+    </span>
   </div>
   <div class="panel table-wrap">
     <table class="searches-table">
@@ -305,29 +323,50 @@
 {% endif %}
 
 {% if active_page == 'history' %}
-<section>
+<section class="history-page">
   <div class="page-head">
     <button class="btn secondary" id="refresh-scans">Обновить</button>
   </div>
-  <form class="panel filters" id="scan-filters">
+  <div class="listings-summary" id="history-summary">
+    <span class="listings-summary-item">
+      <span class="label">Всего запусков</span>
+      <span class="value" id="history-total">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Успешных</span>
+      <span class="value" id="history-success">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">С ошибками</span>
+      <span class="value" id="history-failed">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Выполняется</span>
+      <span class="value" id="history-running">—</span>
+    </span>
+  </div>
+  <form class="panel filters history-filters" id="scan-filters">
     <label>Поиск<select id="scan-search"><option value="">Все</option></select></label>
-    <label>Статус
+    <label>Тип события
       <select id="scan-status">
         <option value="">Все</option>
-        <option value="success">success</option>
-        <option value="failed">failed</option>
-        <option value="running">running</option>
+        <option value="success">Успешный запуск</option>
+        <option value="failed">Ошибка</option>
+        <option value="error">Ошибка (error)</option>
+        <option value="running">Выполняется</option>
       </select>
     </label>
-    <button class="btn" type="submit">Применить</button>
+    <div class="filter-actions">
+      <button class="btn" type="submit">Применить</button>
+      <button class="btn secondary" type="button" id="reset-scan-filters">Сбросить</button>
+    </div>
   </form>
   <div class="panel table-wrap">
-    <table>
+    <table class="history-table">
       <thead>
         <tr>
-          <th>ID</th><th>Начало</th><th>Поиск</th><th>Статус</th>
-          <th>Карточек</th><th>Новых</th><th>Обновлено</th>
-          <th>Ошибки</th><th>Длительность</th>
+          <th>Начало</th><th>Поиск</th><th>Тип события</th>
+          <th>Результат</th><th>Ошибки</th><th>Длительность</th>
         </tr>
       </thead>
       <tbody id="scans-table"></tbody>
@@ -623,26 +662,34 @@
 {% endif %}
 
 {% if active_page == 'ai_profiles' %}
-<section>
+<section class="ai-profiles-page">
   <div class="page-head">
     <div class="actions">
       <button class="btn" id="add-ai-profile">Добавить профиль</button>
       <button class="btn secondary" id="refresh-ai-profiles">Обновить</button>
     </div>
   </div>
-  <p class="muted" id="ai-provider-state">Проверка AI-провайдера…</p>
-  <div id="ai-stats" class="stats-grid"></div>
-  <div class="panel table-wrap">
-    <table class="ai-profiles-table">
-      <thead>
-        <tr>
-          <th>ID</th><th>Название</th><th>Описание</th><th>Версия</th>
-          <th>Вкл.</th><th>Поисков</th><th>Обновлён</th><th>Действия</th>
-        </tr>
-      </thead>
-      <tbody id="ai-profiles-table"></tbody>
-    </table>
+  <div class="ai-provider-panel" id="ai-provider-state">Проверка AI-провайдера…</div>
+  <div class="listings-summary" id="ai-profiles-summary">
+    <span class="listings-summary-item">
+      <span class="label">Всего профилей</span>
+      <span class="value" id="ai-profiles-total">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Используются поисками</span>
+      <span class="value" id="ai-profiles-used">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Активных</span>
+      <span class="value" id="ai-profiles-enabled">—</span>
+    </span>
+    <span class="listings-summary-item">
+      <span class="label">Отключённых</span>
+      <span class="value" id="ai-profiles-disabled">—</span>
+    </span>
   </div>
+  <div id="ai-stats" class="stats-grid"></div>
+  <div class="ai-profile-grid" id="ai-profiles-table"></div>
 </section>
 
 <div class="modal hidden" id="ai-profile-modal">

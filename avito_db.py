@@ -1336,7 +1336,9 @@ def list_searches(
     conn: sqlite3.Connection, enabled: bool | None = None
 ) -> list[sqlite3.Row]:
     query = (
-        "SELECT sq.*, p.name AS ai_profile_name "
+        "SELECT sq.*, p.name AS ai_profile_name, "
+        "(SELECT COUNT(*) FROM listing_searches ls "
+        " WHERE ls.search_id = sq.id) AS listing_count "
         "FROM search_queries sq "
         "LEFT JOIN ai_profiles p ON p.id = sq.ai_profile_id"
     )
@@ -1352,7 +1354,9 @@ def get_search(
     conn: sqlite3.Connection, search_id: int
 ) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT sq.*, p.name AS ai_profile_name "
+        "SELECT sq.*, p.name AS ai_profile_name, "
+        "(SELECT COUNT(*) FROM listing_searches ls "
+        " WHERE ls.search_id = sq.id) AS listing_count "
         "FROM search_queries sq "
         "LEFT JOIN ai_profiles p ON p.id = sq.ai_profile_id "
         "WHERE sq.id = ?",
@@ -3146,12 +3150,34 @@ def list_scans(
             item["duration_seconds"] = None
         items.append(item)
     pages = (total + page_size - 1) // page_size if total else 0
+    summary = {
+        "total": int(
+            conn.execute("SELECT COUNT(*) FROM scan_history").fetchone()[0]
+        ),
+        "success": int(
+            conn.execute(
+                "SELECT COUNT(*) FROM scan_history WHERE status = 'success'"
+            ).fetchone()[0]
+        ),
+        "failed": int(
+            conn.execute(
+                "SELECT COUNT(*) FROM scan_history "
+                "WHERE status IN ('failed', 'error')"
+            ).fetchone()[0]
+        ),
+        "running": int(
+            conn.execute(
+                "SELECT COUNT(*) FROM scan_history WHERE status = 'running'"
+            ).fetchone()[0]
+        ),
+    }
     return {
         "items": items,
         "total": total,
         "page": page,
         "page_size": page_size,
         "pages": pages,
+        "summary": summary,
     }
 
 
