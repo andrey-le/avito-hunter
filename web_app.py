@@ -28,6 +28,7 @@ import avito_db
 import ai_analysis
 import ai_analysis_service
 import ai_provider
+import app_paths
 import maintenance
 import proxy_manager
 import scheduler as scheduler_module
@@ -292,10 +293,13 @@ def start_scheduler_process(db_path: Path, once: bool = False) -> subprocess.Pop
     )
 
 
-def stop_scheduler_process(db_path: Path) -> bool:
+def stop_scheduler_process(
+    db_path: Path, stop_file: Path | None = None
+) -> bool:
     if not scheduler_is_running(db_path):
         return False
-    STOP_FILE.write_text("stop", encoding="utf-8")
+    target = Path(stop_file) if stop_file is not None else STOP_FILE
+    target.write_text("stop", encoding="utf-8")
     return True
 
 
@@ -310,8 +314,28 @@ def create_app(
     stop_file: str | Path | None = None,
     log_path: str | Path | None = None,
     headless: bool = True,
+    paths: app_paths.PathConfig | None = None,
 ) -> FastAPI:
-    resolved_db = Path(db_path or DEFAULT_DB_PATH).resolve()
+    resolved_db = Path(
+        db_path
+        or (paths.db_path if paths is not None else DEFAULT_DB_PATH)
+    ).resolve()
+    if paths is not None:
+        scheduler_log_path = paths.scheduler_log_path
+        collector_log_path = paths.collector_log_path
+        results_dir = paths.results_dir
+        diagnostics_dir = paths.diagnostics_dir
+        backup_dir = paths.backup_dir
+        effective_stop_file = paths.stop_file
+    else:
+        scheduler_log_path = SCHEDULER_LOG
+        collector_log_path = scheduler_module.COLLECTOR_LOG_PATH
+        results_dir = resolved_db.parent / "results"
+        diagnostics_dir = results_dir / "diagnostics"
+        backup_dir = resolved_db.parent / "backups"
+        effective_stop_file = (
+            Path(stop_file).resolve() if stop_file is not None else STOP_FILE
+        )
     manager = scheduler_manager
     if manager is None and start_scheduler:
         manager = scheduler_manager_module.SchedulerManager(
@@ -320,8 +344,16 @@ def create_app(
             poll_seconds=poll_seconds,
             timeout_seconds=timeout_seconds,
             logger=logger,
-            stop_file=stop_file if stop_file is not None else STOP_FILE,
-            log_path=log_path,
+            stop_file=effective_stop_file,
+            log_path=log_path or scheduler_log_path,
+            collector_log_path=collector_log_path,
+            results_dir=results_dir,
+            diagnostics_dir=diagnostics_dir,
+            lock_path=(
+                paths.lock_file
+                if paths is not None
+                else resolved_db.with_suffix(".lock")
+            ),
             headless=headless,
         )
 
@@ -352,8 +384,8 @@ def create_app(
             )
         maintenance.run_storage_maintenance(
             resolved_db,
-            results_dir=resolved_db.parent / "results",
-            backups_dir=resolved_db.parent / "backups",
+            results_dir=results_dir,
+            backups_dir=backup_dir,
             settings=storage,
             active_scan=False,
             logger=logger,
@@ -453,7 +485,7 @@ def create_app(
             "running": running,
             "collecting": manager.is_collecting if manager is not None else False,
             "state_status": state_status,
-            "stop_requested": STOP_FILE.exists(),
+            "stop_requested": effective_stop_file.exists(),
             "state": state,
             "next_search": dict(next_search) if next_search else None,
             "overdue_count": overdue_count,
@@ -506,7 +538,7 @@ def create_app(
                 return False
             manager.request_stop()
             return True
-        return stop_scheduler_process(resolved_db)
+        return stop_scheduler_process(resolved_db, effective_stop_file)
 
     def render(request: Request, active_page: str) -> HTMLResponse:
         return templates.TemplateResponse(
@@ -846,6 +878,10 @@ def create_app(
                 avito_id,
                 "--db-path",
                 str(resolved_db),
+                "--results-dir",
+                str(results_dir),
+                "--diagnostics-dir",
+                str(diagnostics_dir),
                 "--timeout-ms",
                 "45000",
                 "--wait-ms",
@@ -976,7 +1012,7 @@ def create_app(
                 raise HTTPException(
                     status_code=409, detail="Планировщик уже запущен"
                 )
-            STOP_FILE.unlink(missing_ok=True)
+            effective_stop_file.unlink(missing_ok=True)
             avito_db.set_scheduler_state(conn, "current_search_id", "")
             try:
                 start_scheduler(once=False)
@@ -988,7 +1024,7 @@ def create_app(
     def api_scheduler_stop():
         if not scheduler_running():
             raise HTTPException(status_code=409, detail="Планировщик не запущен")
-        if STOP_FILE.exists():
+        if effective_stop_file.exists():
             return {"status": "stop_already_requested"}
         if not stop_scheduler():
             raise HTTPException(status_code=409, detail="Планировщик не запущен")
@@ -1067,7 +1103,7 @@ def create_app(
     def api_scheduler_log(
         lines: int = Query(default=200, ge=1, le=2000)
     ):
-        return {"lines": read_log_tail(SCHEDULER_LOG, lines)}
+        return {"lines": read_log_tail(scheduler_log_path, lines)}
 
     @app.get("/api/settings/telegram")
     def api_get_telegram(conn=Depends(get_conn)):
@@ -1677,7 +1713,7 @@ def create_app(
 
     @app.get("/api/browser/diagnostics")
     def api_browser_diagnostics():
-        page_json = resolved_db.parent / "results" / "page_1.json"
+        page_json = results_dir / "page_1.json"
         if not page_json.exists():
             return {"available": False}
         try:
@@ -1699,10 +1735,16 @@ def create_app(
         return maintenance.get_status(
             conn,
             resolved_db,
+            backups_dir=backup_dir,
+            lock_path=(
+                paths.lock_file
+                if paths is not None
+                else resolved_db.with_suffix(".lock")
+            ),
             scheduler_status=manager,
-            results_dir=resolved_db.parent / "results",
-            log_path=SCHEDULER_LOG,
-            collector_log_path=scheduler_module.COLLECTOR_LOG_PATH,
+            results_dir=results_dir,
+            log_path=scheduler_log_path,
+            collector_log_path=collector_log_path,
         )
 
     @app.post("/api/maintenance/prune")
@@ -1711,8 +1753,8 @@ def create_app(
         active = bool(manager.is_collecting) if manager is not None else False
         return maintenance.run_storage_maintenance(
             resolved_db,
-            results_dir=resolved_db.parent / "results",
-            backups_dir=resolved_db.parent / "backups",
+            results_dir=results_dir,
+            backups_dir=backup_dir,
             settings=settings,
             active_scan=active,
             logger=logger,
@@ -1728,7 +1770,7 @@ def create_app(
         try:
             result = maintenance.cleanup_database(
                 resolved_db,
-                backups_dir=resolved_db.parent / "backups",
+                backups_dir=backup_dir,
                 guard=manager.run_guard if manager is not None else None,
                 scheduler_status=manager,
                 logger=logger,

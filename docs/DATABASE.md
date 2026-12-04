@@ -7,6 +7,8 @@
 ## Общие сведения
 
 - Основная база — `avito_hunter.db` в каталоге проекта.
+- `--data-dir`/`AVITO_DATA_DIR` помещает базу в `<data-dir>/avito_hunter.db`;
+  явный `--db` имеет приоритет.
 - Путь можно изменить через `--db` у `app.py`, `scheduler.py`, `web_app.py`
   и `avito_db.py`, а также через `--db-path` у сборщика.
 - SQLite встроен в Python; отдельный сервер не требуется.

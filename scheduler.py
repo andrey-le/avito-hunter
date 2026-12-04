@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import ai_auto_analysis
+import app_paths
 import avito_db
 import proxy_manager
 import telegram_notifier
@@ -284,6 +285,8 @@ def collector_command(
     manual_timeout_seconds: int | None = None,
     manual_action_file: Path | None = None,
     proxy_index: int | None = None,
+    results_dir: Path | None = None,
+    diagnostics_dir: Path | None = None,
 ) -> list[str]:
     """Build the collector subprocess command.
 
@@ -311,6 +314,10 @@ def collector_command(
         command.extend(["--manual-action-file", str(manual_action_file)])
     if proxy_index is not None:
         command.extend(["--proxy-index", str(int(proxy_index))])
+    if results_dir is not None:
+        command.extend(["--results-dir", str(results_dir)])
+    if diagnostics_dir is not None:
+        command.extend(["--diagnostics-dir", str(diagnostics_dir)])
     return command
 
 
@@ -321,6 +328,9 @@ def _run_collector_impl(
     on_process: Callable[[subprocess.Popen | None], None] | None = None,
     headless: bool = True,
     proxy_index: int | None = None,
+    collector_log_path: Path | None = None,
+    results_dir: Path | None = None,
+    diagnostics_dir: Path | None = None,
 ) -> CollectorResult:
     """Run the collector subprocess and read its scan_history row.
 
@@ -356,14 +366,17 @@ def _run_collector_impl(
         manual_timeout_seconds=manual_timeout,
         manual_action_file=manual_action_file,
         proxy_index=proxy_index,
+        results_dir=results_dir,
+        diagnostics_dir=diagnostics_dir,
     )
-    COLLECTOR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    log_path = collector_log_path or COLLECTOR_LOG_PATH
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     rotate_log_file(
-        COLLECTOR_LOG_PATH,
+        log_path,
         max_bytes=storage["log_max_bytes"],
         backup_count=storage["log_backup_count"],
     )
-    with open(COLLECTOR_LOG_PATH, "a", encoding="utf-8") as collector_log:
+    with open(log_path, "a", encoding="utf-8") as collector_log:
         process = subprocess.Popen(
             command,
             cwd=str(PROJECT_ROOT),
@@ -425,6 +438,9 @@ def run_collector(
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     headless: bool = True,
     proxy_index: int | None = None,
+    collector_log_path: Path | None = None,
+    results_dir: Path | None = None,
+    diagnostics_dir: Path | None = None,
 ) -> CollectorResult:
     """Run the existing collector as a subprocess and read its scan_history row."""
     return _run_collector_impl(
@@ -433,6 +449,9 @@ def run_collector(
         timeout_seconds=timeout_seconds,
         headless=headless,
         proxy_index=proxy_index,
+        collector_log_path=collector_log_path,
+        results_dir=results_dir,
+        diagnostics_dir=diagnostics_dir,
     )
 
 
@@ -573,9 +592,15 @@ class CollectorRunner:
         self,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         headless: bool = True,
+        collector_log_path: Path | None = None,
+        results_dir: Path | None = None,
+        diagnostics_dir: Path | None = None,
     ):
         self.timeout_seconds = timeout_seconds
         self.headless = bool(headless)
+        self.collector_log_path = collector_log_path
+        self.results_dir = results_dir
+        self.diagnostics_dir = diagnostics_dir
         self._process: subprocess.Popen | None = None
         self._job: _WindowsJob | None = None
         self._lock = threading.Lock()
@@ -597,6 +622,9 @@ class CollectorRunner:
                 on_process=self._set_process,
                 headless=self.headless,
                 proxy_index=proxy_index,
+                collector_log_path=self.collector_log_path,
+                results_dir=self.results_dir,
+                diagnostics_dir=self.diagnostics_dir,
             )
         finally:
             with self._lock:
@@ -641,15 +669,32 @@ class Scheduler:
         run_guard: threading.Lock | None = None,
         headless: bool = True,
         auto_analysis: ai_auto_analysis.AutoAnalysisRunner | None = None,
+        collector_log_path: str | Path | None = None,
+        results_dir: str | Path | None = None,
+        diagnostics_dir: str | Path | None = None,
     ):
         self.db_path = Path(db_path).resolve()
         self.headless = bool(headless)
+        self.collector_log_path = (
+            Path(collector_log_path).resolve()
+            if collector_log_path
+            else None
+        )
+        self.results_dir = (
+            Path(results_dir).resolve() if results_dir else None
+        )
+        self.diagnostics_dir = (
+            Path(diagnostics_dir).resolve() if diagnostics_dir else None
+        )
         self.runner = runner or (
             lambda search_id, path: run_collector(
                 search_id,
                 path,
                 timeout_seconds=timeout_seconds,
                 headless=self.headless,
+                collector_log_path=self.collector_log_path,
+                results_dir=self.results_dir,
+                diagnostics_dir=self.diagnostics_dir,
             )
         )
         self.delay_seconds = max(0, int(delay_seconds))
@@ -1160,7 +1205,16 @@ def configure_stdout() -> None:
 def main() -> int:
     configure_stdout()
     parser = argparse.ArgumentParser(description="Планировщик Avito Hunter")
-    parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Путь к SQLite")
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Единый каталог данных (БД, logs, results, diagnostics)",
+    )
+    parser.add_argument(
+        "--db",
+        default=None,
+        help="Путь к SQLite (приоритет над --data-dir)",
+    )
     parser.add_argument("--once", action="store_true", help="Обработать очередь и выйти")
     parser.add_argument("--status", action="store_true", help="Показать расписание")
     parser.add_argument(
@@ -1185,12 +1239,29 @@ def main() -> int:
         help="Таймаут одного сбора",
     )
     parser.add_argument(
-        "--log-file", default=str(DEFAULT_LOG_PATH), help="Путь к scheduler.log"
+        "--log-file",
+        default=None,
+        help="Путь к scheduler.log (приоритет над --data-dir)",
+    )
+    parser.add_argument(
+        "--collector-log-file",
+        default=None,
+        help="Путь к scheduler_collector.log (приоритет над --data-dir)",
+    )
+    parser.add_argument(
+        "--results-dir",
+        default=None,
+        help="Каталог results/ (приоритет над --data-dir)",
+    )
+    parser.add_argument(
+        "--diagnostics-dir",
+        default=None,
+        help="Каталог diagnostics/ (приоритет над --data-dir)",
     )
     parser.add_argument(
         "--stop-file",
-        default=str(DEFAULT_STOP_FILE),
-        help="Файл запроса остановки планировщика",
+        default=None,
+        help="Файл запроса остановки планировщика (приоритет над --data-dir)",
     )
     parser.add_argument(
         "--show-browser",
@@ -1199,19 +1270,29 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    db_path = Path(args.db).resolve()
+    paths = app_paths.resolve_paths(
+        data_dir=args.data_dir,
+        db=args.db,
+        log_file=args.log_file,
+        stop_file=args.stop_file,
+        collector_log_file=args.collector_log_file,
+        results_dir=args.results_dir,
+        diagnostics_dir=args.diagnostics_dir,
+    )
+    paths.ensure_directories()
+    db_path = paths.db_path
     if args.status:
         return print_status(db_path)
 
-    logger = configure_logging(Path(args.log_file).resolve())
-    lock = SchedulerLock(db_path.with_suffix(".lock"))
+    logger = configure_logging(paths.scheduler_log_path)
+    lock = SchedulerLock(paths.lock_file)
     if not lock.acquire():
         message = f"Планировщик уже запущен (lock: {lock.path})"
         print(message, file=sys.stderr)
         logger.error(message)
         return 2
 
-    stop_file = Path(args.stop_file).resolve()
+    stop_file = paths.stop_file
     stop_file.unlink(missing_ok=True)
     scheduler = Scheduler(
         db_path=db_path,
@@ -1220,6 +1301,9 @@ def main() -> int:
         timeout_seconds=args.timeout_seconds,
         logger=logger,
         stop_file=stop_file,
+        collector_log_path=paths.collector_log_path,
+        results_dir=paths.results_dir,
+        diagnostics_dir=paths.diagnostics_dir,
         headless=not args.show_browser,
     )
 

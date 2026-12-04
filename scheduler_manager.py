@@ -44,13 +44,34 @@ class SchedulerManager:
         logger: logging.Logger | None = None,
         stop_file: str | Path | None = None,
         log_path: str | Path | None = None,
+        collector_log_path: str | Path | None = None,
+        results_dir: str | Path | None = None,
+        diagnostics_dir: str | Path | None = None,
+        lock_path: str | Path | None = None,
         headless: bool = True,
     ):
         self.db_path = Path(db_path).resolve()
-        self.lock_path = self.db_path.with_suffix(".lock")
+        self.lock_path = (
+            Path(lock_path).resolve()
+            if lock_path is not None
+            else self.db_path.with_suffix(".lock")
+        )
         self.stop_file = Path(
             stop_file if stop_file is not None else DEFAULT_STOP_FILE
         ).resolve()
+        self.collector_log_path = (
+            Path(collector_log_path).resolve()
+            if collector_log_path is not None
+            else None
+        )
+        self.results_dir = (
+            Path(results_dir).resolve() if results_dir is not None else None
+        )
+        self.diagnostics_dir = (
+            Path(diagnostics_dir).resolve()
+            if diagnostics_dir is not None
+            else None
+        )
         self.delay_seconds = max(0, int(delay_seconds))
         self.poll_seconds = max(1, int(poll_seconds))
         self.timeout_seconds = max(1, int(timeout_seconds))
@@ -64,6 +85,9 @@ class SchedulerManager:
         self._collector_runner = runner or CollectorRunner(
             timeout_seconds=self.timeout_seconds,
             headless=self.headless,
+            collector_log_path=self.collector_log_path,
+            results_dir=self.results_dir,
+            diagnostics_dir=self.diagnostics_dir,
         )
         self._lock = SchedulerLock(self.lock_path)
         self._state_lock = threading.RLock()
@@ -124,6 +148,9 @@ class SchedulerManager:
                     stop_file=self.stop_file,
                     wake_event=self._wake_event,
                     run_guard=self._run_guard,
+                    collector_log_path=self.collector_log_path,
+                    results_dir=self.results_dir,
+                    diagnostics_dir=self.diagnostics_dir,
                 )
                 self._thread = threading.Thread(
                     target=self._run,

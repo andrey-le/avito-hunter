@@ -31,6 +31,7 @@ flowchart TD
 | Компонент | Файл | Роль |
 |---|---|---|
 | Точка входа | `app.py` | Запускает Web UI и встроенный планировщик, разбирает CLI |
+| Пути | `app_paths.py` | Единая конфигурация `--data-dir`/`AVITO_DATA_DIR` и всех путей |
 | Web UI | `web_app.py` | FastAPI-приложение, HTML-страницы, JSON API, lifespan |
 | Планировщик | `scheduler.py` | Цикл очереди, запуск сборщика, логирование, блокировка |
 | Менеджер планировщика | `scheduler_manager.py` | Владеет потоком, lock, stop/wake, завершением дерева процессов |
@@ -167,6 +168,34 @@ Playwright внутри HTTP-запроса. `PublicationRunner` использ�
   `SchedulerLock`.
 - `init_db()` выполняется один раз при старте приложения, а не на каждом
   HTTP-запросе.
+
+## Каталог данных
+
+`app_paths.py` — единственный источник путей. `app.py` разрешает их один раз и
+передаёт `PathConfig` в `SchedulerManager`, `web_app.create_app()` и
+`PublicationRunner`.
+
+Приоритет:
+
+1. явные `--db`, `--log-file`, `--stop-file`, `--collector-log-file`,
+   `--results-dir`, `--diagnostics-dir`;
+2. `--data-dir`;
+3. `AVITO_DATA_DIR`;
+4. исторические пути в корне проекта.
+
+`PathConfig` содержит `data_dir`, `db_path`, `backup_dir`, `logs_dir`,
+`scheduler_log_path`, `collector_log_path`, `results_dir`, `diagnostics_dir`,
+`stop_file`, `lock_file`. `ensure_directories()` создаёт структуру
+`data/` только при явно заданном data-dir.
+
+Scheduler передаёт сборщику `--results-dir` и `--diagnostics-dir`, пишет
+`scheduler_collector.log` в `collector_log_path`, использует `stop_file` и
+`lock_file` из конфигурации. Web UI читает тот же `scheduler_log_path`,
+`results_dir` и `collector_log_path` в `/api/scheduler/log`,
+`/api/browser/diagnostics` и maintenance.
+
+Без `--data-dir`/`AVITO_DATA_DIR` пути совпадают с историческими: БД, логи,
+`results/` и `backups/` в корне проекта.
 
 ## Прокси
 

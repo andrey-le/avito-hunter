@@ -20,6 +20,10 @@
 `results/`, `backups/`, `*.db`, `*.log`, `*.lock` исключены из Git через
 `.gitignore`.
 
+При `--data-dir`/`AVITO_DATA_DIR` эти пути находятся внутри data-dir:
+`logs/`, `results/`, `diagnostics/`, `backups/`, `scheduler.stop`,
+`avito_hunter.lock`. Для Docker такой каталог монтируется как volume.
+
 ## Резервное копирование
 
 Для работающей WAL-базы используется **SQLite Backup API**, а не копирование

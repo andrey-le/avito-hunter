@@ -5,6 +5,10 @@ The FastAPI application stays in the main thread.  The scheduler runs in a
 managed background thread and the Playwright collector remains a managed child
 process.  The old ``web_app.py`` and ``scheduler.py`` entry points are kept for
 backward compatibility and diagnostics.
+
+All mutable data can be placed in one directory with ``--data-dir`` or
+``AVITO_DATA_DIR``.  Without those options the historical project-root layout
+is preserved.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from pathlib import Path
 
 import uvicorn
 
+import app_paths
 import avito_db
 import publication_runner
 import scheduler as scheduler_module
@@ -45,7 +50,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Avito Hunter: Web UI и встроенный планировщик"
     )
-    parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Путь к SQLite")
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help=(
+            "Единый каталог данных (БД, backups, logs, results, diagnostics). "
+            "По умолчанию — историческое расположение в корне проекта"
+        ),
+    )
+    parser.add_argument(
+        "--db",
+        default=None,
+        help="Путь к SQLite (приоритет над --data-dir)",
+    )
     parser.add_argument("--host", default=web_app.HOST, help="Адрес Web UI")
     parser.add_argument("--port", type=int, default=web_app.PORT, help="Порт Web UI")
     parser.add_argument(
@@ -68,13 +85,28 @@ def main() -> int:
     )
     parser.add_argument(
         "--log-file",
-        default=str(DEFAULT_LOG_PATH),
-        help="Путь к scheduler.log",
+        default=None,
+        help="Путь к scheduler.log (приоритет над --data-dir)",
+    )
+    parser.add_argument(
+        "--collector-log-file",
+        default=None,
+        help="Путь к scheduler_collector.log (приоритет над --data-dir)",
+    )
+    parser.add_argument(
+        "--results-dir",
+        default=None,
+        help="Каталог results/ (приоритет над --data-dir)",
+    )
+    parser.add_argument(
+        "--diagnostics-dir",
+        default=None,
+        help="Каталог diagnostics/ (приоритет над --data-dir)",
     )
     parser.add_argument(
         "--stop-file",
-        default=str(DEFAULT_STOP_FILE),
-        help="Файл запроса остановки планировщика",
+        default=None,
+        help="Файл запроса остановки планировщика (приоритет над --data-dir)",
     )
     parser.add_argument(
         "--no-scheduler",
@@ -88,38 +120,51 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    db_path = Path(args.db).resolve()
-    stop_file = Path(args.stop_file).resolve()
-    log_path = Path(args.log_file).resolve()
+    paths = app_paths.resolve_paths(
+        data_dir=args.data_dir,
+        db=args.db,
+        log_file=args.log_file,
+        stop_file=args.stop_file,
+        collector_log_file=args.collector_log_file,
+        results_dir=args.results_dir,
+        diagnostics_dir=args.diagnostics_dir,
+    )
+    paths.ensure_directories()
 
-    # Keep the web app's fallback stop-file path in sync with the CLI.
-    web_app.STOP_FILE = stop_file
+    # Keep the web app's module-level fallbacks in sync with the CLI.
+    web_app.STOP_FILE = paths.stop_file
+    web_app.SCHEDULER_LOG = paths.scheduler_log_path
+    web_app.RESULTS_DIR = paths.results_dir
+    web_app.DIAGNOSTICS_DIR = paths.diagnostics_dir
 
-    logger = scheduler_module.configure_logging(log_path)
+    logger = scheduler_module.configure_logging(paths.scheduler_log_path)
 
     manager = None
     if not args.no_scheduler:
         manager = scheduler_manager_module.SchedulerManager(
-            db_path=db_path,
+            db_path=paths.db_path,
             delay_seconds=args.delay_seconds,
             poll_seconds=args.poll_seconds,
             timeout_seconds=args.timeout_seconds,
             logger=logger,
-            stop_file=stop_file,
-            log_path=log_path,
+            stop_file=paths.stop_file,
+            log_path=paths.scheduler_log_path,
+            collector_log_path=paths.collector_log_path,
+            results_dir=paths.results_dir,
+            diagnostics_dir=paths.diagnostics_dir,
+            lock_path=paths.lock_file,
             headless=not args.show_browser,
         )
-        lock_path = db_path.with_suffix(".lock")
-        if scheduler_module.is_locked(lock_path):
+        if scheduler_module.is_locked(paths.lock_file):
             print(
                 "Планировщик уже запущен "
-                f"(lock: {lock_path}). Остановите его или запустите "
+                f"(lock: {paths.lock_file}). Остановите его или запустите "
                 "с --no-scheduler.",
                 file=sys.stderr,
             )
             return 2
 
-    init_conn = avito_db.connect(db_path)
+    init_conn = avito_db.connect(paths.db_path)
     try:
         avito_db.init_db(init_conn)
     finally:
@@ -130,7 +175,7 @@ def main() -> int:
         "AVITO_DISABLE_PUBLICATION_RUNNER"
     ):
         publication = publication_runner.PublicationRunner(
-            db_path=db_path,
+            db_path=paths.db_path,
             logger=logger,
             run_guard=manager.run_guard,
             poll_seconds=30,
@@ -138,9 +183,10 @@ def main() -> int:
         publication.start()
 
     app = web_app.create_app(
-        db_path=db_path,
+        db_path=paths.db_path,
         scheduler_manager=manager,
         logger=logger,
+        paths=paths,
     )
 
     try:

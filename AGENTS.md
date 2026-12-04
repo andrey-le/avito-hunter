@@ -12,6 +12,7 @@ Avito Hunter — локальное однопользовательское Pyt
 - После сбора планировщик запускает ограниченную AI-обработку в потоке `avito-ai-auto` и последовательно обрабатывает Telegram outbox. Эти необязательные действия не определяют успешность сканирования.
 - `app.py` также запускает фоновый `PublicationRunner` (`publication_runner.py`): он обрабатывает `publication_queue` и уточняет время публикации по странице объявления. Очередь наполняется при импорте новых объявлений с дневной точностью.
 - `proxy_manager.py` разбирает список HTTP/HTTPS/SOCKS5-прокси, проверяет их и выбирает режим (`direct`, `manual`, `auto`, `auto_wrap`). `Scheduler` передаёт `proxy_index` в `CollectorRunner`, а сборщик — в `browser.new_context(proxy=...)`. Журнал — `proxy_events`.
+- `app_paths.py` — единый источник путей (`PathConfig`). `app.py` разрешает `--data-dir`/`AVITO_DATA_DIR` и передаёт конфигурацию в Scheduler, Web UI и PublicationRunner. Не вычисляйте пути независимо в компонентах.
 - SQLite в режиме WAL — источник истины. `<db>.lock` допускает только один планировщик; `scheduler.stop` и stop/wake-события координируют остановку. Ручной запуск обновляет `next_run_at` и пробуждает встроенный планировщик либо запускает `scheduler.py --once`.
 
 Соблюдайте инварианты:
@@ -51,7 +52,7 @@ python scheduler.py --status
 # Статические проверки; Node нужен только для проверки синтаксиса JS
 python -m py_compile public_search_probe.py avito_db.py maintenance.py \
   scheduler.py scheduler_manager.py web_app.py app.py publication_runner.py \
-  proxy_manager.py
+  proxy_manager.py app_paths.py
 node --check static/js/app.js
 
 # Просмотр БД
@@ -82,6 +83,7 @@ python avito_db.py --db avito_hunter.db search-list
 | `public_search_probe.py` | Извлечение через Playwright, диагностика, время публикации |
 | `publication_runner.py` | Фоновая очередь точного времени публикации (`publication_queue`) |
 | `proxy_manager.py` | Парсер списка прокси, проверка, режимы, журнал `proxy_events` |
+| `app_paths.py` | Единая конфигурация путей (`--data-dir`/`AVITO_DATA_DIR`) |
 | `avito_db.py` | Схема/миграции, запросы, импорт, настройки, локализация, CLI БД |
 | `ai_provider.py`, `ai_analysis.py` | OpenAI-compatible транспорт и версионированная схема анализа |
 | `ai_analysis_service.py`, `ai_auto_analysis.py` | Ручная и автоматическая AI-оркестрация |

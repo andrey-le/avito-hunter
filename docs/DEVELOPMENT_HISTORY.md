@@ -30,6 +30,7 @@
 | CP-3 | исправления UI и совместимости |
 | CP-3.1 | экспериментальные настройки браузера, отложенный Telegram AI-фильтр |
 | NET-1 | список прокси, режимы, переключение, журнал |
+| CP-3 | единый каталог данных `--data-dir`/`AVITO_DATA_DIR` |
 | UI-1 | дизайн-система и темы |
 | UI-2 | каркас приложения и навигация |
 | UI-3 | Dashboard |
@@ -286,6 +287,21 @@ Frontend остаётся без фреймворка: Jinja2-шаблоны, о
   `browser.new_context()`.
 - Credentials не попадают в `proxy_events`, `scheduler.log`, `scan_history`
   и Telegram.
+
+## CP-3: единый каталог данных
+
+- `app_paths.py` — единый `PathConfig` для БД, backups, logs, results,
+  diagnostics, stop и lock.
+- `--data-dir` и `AVITO_DATA_DIR`; приоритет: явные path-параметры →
+  `--data-dir` → `AVITO_DATA_DIR` → исторические пути.
+- `app.py` передаёт конфигурацию в `SchedulerManager`, `web_app.create_app()`
+  и `PublicationRunner`.
+- Scheduler передаёт сборщику `--results-dir`/`--diagnostics-dir`, пишет
+  collector log в настроенный каталог.
+- Web UI читает тот же scheduler log, results и diagnostics; maintenance
+  использует те же каталоги.
+- Без `--data-dir` поведение и расположение данных не изменились.
+- Автоматического переноса данных нет.
 
 ## Recent
 

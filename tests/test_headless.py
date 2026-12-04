@@ -191,6 +191,9 @@ def main() -> int:
         on_process=None,
         headless=True,
         proxy_index=None,
+        collector_log_path=None,
+        results_dir=None,
+        diagnostics_dir=None,
     ):
         captured["headless"] = headless
         captured["proxy_index"] = proxy_index
@@ -225,7 +228,9 @@ def main() -> int:
     # E — Scheduler default runner forwards the mode.
     captured.clear()
 
-    def fake_run_collector(search_id, db_path, timeout_seconds=1, headless=True):
+    def fake_run_collector(
+    search_id, db_path, timeout_seconds=1, headless=True, **kwargs
+):
         captured["headless"] = headless
         return scheduler.CollectorResult(0, None, None)
 
