@@ -2382,6 +2382,42 @@ async function loadBrowserDiagnostics() {
   }
 }
 
+async function loadScheduleJitter() {
+  const status = $("#schedule-jitter-status");
+  try {
+    const data = await api("/api/settings/schedule");
+    $("#schedule-jitter").value = data.jitter_seconds ?? 0;
+    if (status) status.textContent = "Настройки загружены.";
+  } catch (error) {
+    if (status) {
+      status.textContent = `Не удалось загрузить настройки: ${error.message}`;
+    }
+  }
+}
+
+async function saveScheduleJitter(event) {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const status = $("#schedule-jitter-status");
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/settings/schedule", {
+      method: "PUT",
+      body: JSON.stringify({
+        jitter_seconds: Number($("#schedule-jitter").value || 0),
+      }),
+    });
+    $("#schedule-jitter").value = data.jitter_seconds ?? 0;
+    if (status) status.textContent = "Настройки сохранены.";
+    toast("Отклонение интервала сохранено");
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 let proxyEntries = [];
 let proxySettings = null;
 let proxyParseTimer = null;
@@ -2674,6 +2710,7 @@ function bindCommon() {
   $("#storage-prune-cancel")?.addEventListener("click", closeStoragePruneModal);
   $("#storage-prune-confirm")?.addEventListener("click", runStorageMaintenance);
   $("#browser-form")?.addEventListener("submit", saveBrowserSettings);
+  $("#schedule-jitter-form")?.addEventListener("submit", saveScheduleJitter);
   $("#proxy-form")?.addEventListener("submit", saveProxySettings);
   $("#proxy-mode")?.addEventListener("change", updateProxyModeFields);
   $("#proxy-check-list")?.addEventListener("click", checkProxyList);
@@ -2719,7 +2756,7 @@ async function init() {
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") { await loadScheduler(); await loadManualState(); }
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadProxySettings(); await loadMaintenance(); }
+    if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadScheduleJitter(); await loadProxySettings(); await loadMaintenance(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {

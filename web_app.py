@@ -212,6 +212,10 @@ class ProxyCheckRequest(BaseModel):
     index: int | None = Field(default=None, ge=0)
 
 
+class ScheduleJitterUpdate(BaseModel):
+    jitter_seconds: int = Field(ge=0, le=3600)
+
+
 class BrowserManualAction(BaseModel):
     action: str = Field(pattern="^(continue|cancel)$")
 
@@ -1487,6 +1491,24 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/settings/schedule")
+    def api_get_schedule(conn=Depends(get_conn)):
+        return {
+            "jitter_seconds": avito_db.get_schedule_jitter_seconds(conn)
+        }
+
+    @app.put("/api/settings/schedule")
+    def api_set_schedule(
+        payload: ScheduleJitterUpdate, conn=Depends(get_conn)
+    ):
+        try:
+            value = avito_db.set_schedule_jitter_seconds(
+                conn, payload.jitter_seconds
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"jitter_seconds": value}
 
     def _proxy_entries_payload(entries):
         return [

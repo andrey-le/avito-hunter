@@ -106,6 +106,7 @@ python app.py --show-browser
 | AI UI | `test_ai_ui.py`, `test_ai_profiles_ui.py`, `test_ai_analyses_ui.py`, `test_ui_ai_score.py` |
 | Секреты | `test_secret_store.py` |
 | Прокси (NET-1) | `test_proxy_parser.py`, `test_proxy_switching.py`, `test_proxy_security.py`, `test_proxy_collector.py`, `test_proxy_browser.py`, `test_proxy_api.py`, `test_proxy_ui.py` |
+| Интервал (NET-2) | `test_schedule_jitter.py`, `test_schedule_jitter_ui.py` |
 | Поиски и Telegram-настройки | `test_search_telegram_settings.py`, `test_search_telegram_web.py`, `test_search_telegram_ui.py` |
 | UI-каркас и темы | `test_ui_theme.py`, `test_ui_shell.py`, `test_ui_pages.py`, `test_ui_stage8.py` |
 | Dashboard | `test_dashboard_ui.py`, `test_dashboard_events.py`, `test_dashboard_events_ui.py`, `test_dashboard_overview.py`, `test_dashboard_compact.py` |
@@ -161,6 +162,8 @@ python app.py --show-browser
 - секреты: шифрование, формат `AHSE`, ошибки, отсутствие утечек;
 - прокси: парсер, режимы, переключение, проверка, журнал, отсутствие
   credentials в логах и истории;
+- интервал: случайное отклонение, 0 — точный интервал, защита от
+  отрицательного next_run_at;
 - хранение и ротация: `results/`, `backups/`, логи;
 - часовой пояс, статусы, города, XHR 429;
 - headless и экспериментальные настройки браузера.

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import sqlite3
 import sys
@@ -1657,10 +1658,10 @@ def update_search(
         fields.append("next_run_at = ?")
         params.append(now)
     elif interval_minutes is not None:
-        next_run = (
-            datetime.fromisoformat(now)
-            + timedelta(minutes=max(1, int(interval_minutes)))
-        ).isoformat(timespec="seconds")
+        now_dt = datetime.fromisoformat(now)
+        base = now_dt + timedelta(minutes=max(1, int(interval_minutes)))
+        floor = now_dt + timedelta(seconds=1)
+        next_run = _apply_schedule_jitter(conn, base, floor)
         fields.append("next_run_at = ?")
         params.append(next_run)
     fields.append("updated_at = ?")
@@ -1729,9 +1730,10 @@ def update_search_run(
     )
     next_run_at = None
     try:
-        next_run_at = (
-            datetime.fromisoformat(finished_at) + timedelta(minutes=interval)
-        ).isoformat(timespec="seconds")
+        finished_dt = datetime.fromisoformat(finished_at)
+        base = finished_dt + timedelta(minutes=interval)
+        floor = finished_dt + timedelta(seconds=1)
+        next_run_at = _apply_schedule_jitter(conn, base, floor)
     except ValueError:
         next_run_at = None
     with conn:
@@ -2584,6 +2586,10 @@ PROXY_POSITION_DEFAULT = 0
 PROXY_CHECK_TIMEOUT_DEFAULT = 10
 PROXY_MODES = ("direct", "manual", "auto", "auto_wrap")
 
+# Random deviation of the polling interval (stage NET-2).
+SCHEDULE_JITTER_DEFAULT = 0
+SCHEDULE_JITTER_MAX = 3600
+
 
 def _setting_float(
     conn: sqlite3.Connection, key: str, default: float
@@ -3003,6 +3009,54 @@ def set_proxy_position(conn: sqlite3.Connection, position: int) -> None:
         _upsert_app_setting(
             conn, "proxy_position", str(max(0, int(position))), utcnow()
         )
+
+
+def get_schedule_jitter_seconds(conn: sqlite3.Connection) -> int:
+    """Return the maximum random deviation of the polling interval."""
+    value = _setting_int(
+        conn, "schedule_jitter_seconds", SCHEDULE_JITTER_DEFAULT
+    )
+    return max(0, min(SCHEDULE_JITTER_MAX, value))
+
+
+def set_schedule_jitter_seconds(
+    conn: sqlite3.Connection, value: int
+) -> int:
+    number = int(value)
+    if not 0 <= number <= SCHEDULE_JITTER_MAX:
+        raise ValueError(
+            "schedule_jitter_seconds must be between 0 and "
+            f"{SCHEDULE_JITTER_MAX}"
+        )
+    with conn:
+        _upsert_app_setting(
+            conn, "schedule_jitter_seconds", str(number), utcnow()
+        )
+    return number
+
+
+def _jitter_offset(max_seconds: int) -> int:
+    """Random offset in ``[-max_seconds, +max_seconds]``."""
+    return random.randint(-max_seconds, max_seconds)
+
+
+def _apply_schedule_jitter(
+    conn: sqlite3.Connection,
+    base: datetime,
+    floor: datetime | None = None,
+) -> str:
+    """Add a random offset to the next run time.
+
+    ``0`` keeps the exact interval.  The result is never earlier than
+    ``floor`` (normally one second after the scan finished).
+    """
+    jitter = get_schedule_jitter_seconds(conn)
+    if jitter <= 0:
+        return base.isoformat(timespec="seconds")
+    candidate = base + timedelta(seconds=_jitter_offset(jitter))
+    if floor is not None and candidate < floor:
+        candidate = floor
+    return candidate.isoformat(timespec="seconds")
 
 
 def get_browser_manual_state(conn: sqlite3.Connection) -> dict[str, Any]:

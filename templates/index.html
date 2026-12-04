@@ -695,6 +695,22 @@
           </form>
           <p class="muted" id="browser-diagnostics"></p>
         </div>
+        <div class="panel" id="schedule-jitter-settings">
+          <h3>Интервал опроса</h3>
+          <p class="muted">
+            Случайное отклонение интервала в пределах ±N секунд. 0 — использовать
+            ровно интервал, указанный в поиске.
+          </p>
+          <form id="schedule-jitter-form">
+            <label>Максимальное отклонение, сек
+              <input id="schedule-jitter" type="number" min="0" max="3600" step="1" value="0">
+            </label>
+            <p class="muted" id="schedule-jitter-status"></p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+            </div>
+          </form>
+        </div>
         <div class="panel" id="proxy-settings">
           <h3>Подключение к Avito</h3>
           <form id="proxy-form">

@@ -204,7 +204,9 @@ Key/value-таблица обычных настроек.
   `browser_manual_state`, `browser_manual_reason`,
   `browser_manual_started_at`, `browser_manual_scan_id`;
 - прокси (NET-1): `proxy_list_text`, `proxy_mode`, `proxy_selected`,
-  `proxy_position`, `proxy_check_timeout_seconds`.
+  `proxy_position`, `proxy_check_timeout_seconds`;
+- интервал опроса (NET-2): `schedule_jitter_seconds` (0–3600, 0 — без
+  отклонения).
 
 ### `secret_settings`
 

@@ -133,6 +133,10 @@ Playwright внутри HTTP-запроса. `PublicationRunner` использ�
 - `next_run_at = завершение + interval_minutes`;
 - автоматических повторов нет.
 
+К `next_run_at` добавляется случайное отклонение в пределах
+±`schedule_jitter_seconds` (настройка в «Экспериментальных»). `0` — ровно
+`interval_minutes`; результат не раньше чем через 1 секунду после завершения.
+
 ### Блокировка
 
 Файл `<db>.lock` (для production — `avito_hunter.lock`) защищает от второго
