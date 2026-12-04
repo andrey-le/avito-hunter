@@ -1051,6 +1051,17 @@ form label {
 
 textarea { resize: vertical; }
 
+.proxy-list {
+  width: 100%;
+  min-height: 180px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
+}
+
 .ai-profiles-table { min-width: 980px; }
 .ai-profiles-table td.prompt-cell {
   max-width: 320px;

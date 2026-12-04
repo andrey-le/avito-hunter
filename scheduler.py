@@ -9,6 +9,7 @@ a time, and updates only the schedule fields in ``search_queries``.
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import os
 import signal
@@ -25,6 +26,7 @@ from typing import Any, Callable
 
 import ai_auto_analysis
 import avito_db
+import proxy_manager
 import telegram_notifier
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -281,6 +283,7 @@ def collector_command(
     user_agent: str | None = None,
     manual_timeout_seconds: int | None = None,
     manual_action_file: Path | None = None,
+    proxy_index: int | None = None,
 ) -> list[str]:
     """Build the collector subprocess command.
 
@@ -306,6 +309,8 @@ def collector_command(
         )
     if manual_action_file is not None:
         command.extend(["--manual-action-file", str(manual_action_file)])
+    if proxy_index is not None:
+        command.extend(["--proxy-index", str(int(proxy_index))])
     return command
 
 
@@ -315,6 +320,7 @@ def _run_collector_impl(
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     on_process: Callable[[subprocess.Popen | None], None] | None = None,
     headless: bool = True,
+    proxy_index: int | None = None,
 ) -> CollectorResult:
     """Run the collector subprocess and read its scan_history row.
 
@@ -349,6 +355,7 @@ def _run_collector_impl(
         user_agent=effective_user_agent,
         manual_timeout_seconds=manual_timeout,
         manual_action_file=manual_action_file,
+        proxy_index=proxy_index,
     )
     COLLECTOR_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     rotate_log_file(
@@ -417,6 +424,7 @@ def run_collector(
     db_path: Path,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     headless: bool = True,
+    proxy_index: int | None = None,
 ) -> CollectorResult:
     """Run the existing collector as a subprocess and read its scan_history row."""
     return _run_collector_impl(
@@ -424,6 +432,7 @@ def run_collector(
         db_path,
         timeout_seconds=timeout_seconds,
         headless=headless,
+        proxy_index=proxy_index,
     )
 
 
@@ -571,7 +580,12 @@ class CollectorRunner:
         self._job: _WindowsJob | None = None
         self._lock = threading.Lock()
 
-    def __call__(self, search_id: int, db_path: Path) -> CollectorResult:
+    def __call__(
+        self,
+        search_id: int,
+        db_path: Path,
+        proxy_index: int | None = None,
+    ) -> CollectorResult:
         job = _WindowsJob() if os.name == "nt" else None
         with self._lock:
             self._job = job
@@ -582,6 +596,7 @@ class CollectorRunner:
                 timeout_seconds=self.timeout_seconds,
                 on_process=self._set_process,
                 headless=self.headless,
+                proxy_index=proxy_index,
             )
         finally:
             with self._lock:
@@ -719,6 +734,111 @@ class Scheduler:
                 # call only sets an event and never blocks the scheduler.
                 self.auto_analysis.trigger()
 
+    def _call_runner(
+        self, search_id: int, proxy_index: int | None
+    ) -> CollectorResult:
+        """Call the configured runner, passing a proxy when it supports it."""
+        try:
+            params = inspect.signature(self.runner).parameters
+        except (TypeError, ValueError):
+            params = {}
+        accepts_proxy = "proxy_index" in params or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in params.values()
+        )
+        if accepts_proxy:
+            return self.runner(
+                search_id, self.db_path, proxy_index=proxy_index
+            )
+        return self.runner(search_id, self.db_path)
+
+    def _run_with_proxies(
+        self, conn: Any, search: Any, search_id: int
+    ) -> CollectorResult:
+        """Run one search, switching proxies according to the NET-1 settings."""
+        settings = avito_db.get_proxy_settings(conn)
+        entries = proxy_manager.parse_proxy_list(settings["list_text"])
+        attempts, start = proxy_manager.build_attempts(settings, entries)
+        if not attempts:
+            error = "Прокси не выбран или список прокси пуст"
+            proxy_manager.record_proxy_event(
+                conn,
+                search_id,
+                search["name"],
+                None,
+                "error",
+                error,
+                switched=False,
+                final_result="error",
+            )
+            conn.commit()
+            return CollectorResult(
+                returncode=8, scan_row=None, error=error
+            )
+
+        last: CollectorResult | None = None
+        for position, (proxy_index, entry) in enumerate(attempts):
+            result = self._call_runner(search_id, proxy_index)
+            last = result
+            success = (
+                result.returncode == 0
+                and result.scan_row is not None
+                and result.scan_row["status"] == "success"
+            )
+            error = result.error
+            if not error and result.scan_row is not None:
+                error = result.scan_row["errors"]
+            if not error:
+                error = f"collector exit code {result.returncode}"
+            if success:
+                proxy_manager.record_proxy_event(
+                    conn,
+                    search_id,
+                    search["name"],
+                    entry,
+                    "success",
+                    switched=position > 0,
+                    final_result="success",
+                )
+                conn.commit()
+                break
+            next_entry = (
+                attempts[position + 1][1]
+                if position + 1 < len(attempts)
+                else None
+            )
+            switch = (
+                proxy_manager.should_switch(
+                    result.returncode,
+                    error,
+                    proxy_configured=entry is not None,
+                )
+                and next_entry is not None
+            )
+            proxy_manager.record_proxy_event(
+                conn,
+                search_id,
+                search["name"],
+                entry,
+                "error",
+                error,
+                switched=switch,
+                next_proxy=next_entry,
+                final_result="switched" if switch else "error",
+            )
+            conn.commit()
+            if not switch:
+                break
+
+        if settings["mode"] in ("auto", "auto_wrap") and entries:
+            avito_db.set_proxy_position(
+                conn,
+                proxy_manager.advance_position(settings, entries, start),
+            )
+        return last or CollectorResult(
+            returncode=8, scan_row=None, error="Прокси не выбран"
+        )
+
     def _run_one_inner(self, conn: Any, search: Any) -> RunResult:
         search_id = int(search["id"])
         name = search["name"]
@@ -726,7 +846,7 @@ class Scheduler:
         avito_db.set_scheduler_state(conn, "last_check_at", started_at)
         avito_db.set_scheduler_state(conn, "current_search_id", str(search_id))
         self.logger.info("start search id=%s name=%s", search_id, name)
-        collector = self.runner(search_id, self.db_path)
+        collector = self._run_with_proxies(conn, search, search_id)
         finished_at = utcnow()
         scan_row = collector.scan_row
         success = (
@@ -743,6 +863,8 @@ class Scheduler:
                 error = scan_row["errors"]
             if not error:
                 error = f"collector exit code {collector.returncode}"
+            if error:
+                error = proxy_manager.sanitize_proxy_text(error)
 
         avito_db.update_search_run(
             conn,

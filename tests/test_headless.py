@@ -69,6 +69,7 @@ class FakePopen:
 
 
 def main() -> int:
+    os.environ["AVITO_DISABLE_PUBLICATION_RUNNER"] = "1"
     # A — Playwright launch options.
     default = public_search_probe.browser_launch_kwargs(True, extra_args=[])
     check("A: default headless", default["headless"] is True, str(default))
@@ -183,8 +184,16 @@ def main() -> int:
     # C — CollectorRunner forwards the mode.
     captured: dict = {}
 
-    def fake_impl(search_id, db_path, timeout_seconds=1, on_process=None, headless=True):
+    def fake_impl(
+        search_id,
+        db_path,
+        timeout_seconds=1,
+        on_process=None,
+        headless=True,
+        proxy_index=None,
+    ):
         captured["headless"] = headless
+        captured["proxy_index"] = proxy_index
         return scheduler.CollectorResult(0, None, None)
 
     with patch.object(scheduler, "_run_collector_impl", fake_impl):
@@ -239,6 +248,7 @@ def main() -> int:
     class FakeManager:
         def __init__(self, **kwargs):
             captured.update(kwargs)
+            self.run_guard = threading.Lock()
 
     with patch.object(app.scheduler_manager_module, "SchedulerManager", FakeManager), patch.object(
         app.scheduler_module, "is_locked", return_value=False

@@ -419,6 +419,26 @@ def init_db(conn: sqlite3.Connection) -> None:
             "ON publication_queue(status, next_attempt_at)"
         )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS proxy_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at DATETIME NOT NULL,
+                search_id INTEGER,
+                search_name TEXT,
+                proxy TEXT,
+                result TEXT NOT NULL,
+                error TEXT,
+                switched INTEGER NOT NULL DEFAULT 0,
+                next_proxy TEXT,
+                final_result TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_proxy_events_created "
+            "ON proxy_events(created_at)"
+        )
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)"
         )
         conn.execute(
@@ -2556,6 +2576,14 @@ BROWSER_USER_AGENT_DEFAULT = ""
 BROWSER_VISIBLE_DEFAULT = False
 BROWSER_MANUAL_TIMEOUT_DEFAULT = 600
 
+# Proxy settings (stage NET-1).
+PROXY_MODE_DEFAULT = "direct"
+PROXY_LIST_DEFAULT = ""
+PROXY_SELECTED_DEFAULT = ""
+PROXY_POSITION_DEFAULT = 0
+PROXY_CHECK_TIMEOUT_DEFAULT = 10
+PROXY_MODES = ("direct", "manual", "auto", "auto_wrap")
+
 
 def _setting_float(
     conn: sqlite3.Connection, key: str, default: float
@@ -2899,6 +2927,82 @@ def set_browser_settings(
             now,
         )
     return get_browser_settings(conn)
+
+
+def get_proxy_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return proxy settings with safe defaults (direct, empty list)."""
+    return {
+        "list_text": get_app_setting(conn, "proxy_list_text") or "",
+        "mode": get_app_setting(conn, "proxy_mode") or PROXY_MODE_DEFAULT,
+        "selected": get_app_setting(conn, "proxy_selected") or "",
+        "position": _setting_int(
+            conn, "proxy_position", PROXY_POSITION_DEFAULT
+        ),
+        "check_timeout_seconds": _setting_int(
+            conn,
+            "proxy_check_timeout_seconds",
+            PROXY_CHECK_TIMEOUT_DEFAULT,
+        ),
+    }
+
+
+def set_proxy_settings(
+    conn: sqlite3.Connection,
+    list_text: str | None = None,
+    mode: str | None = None,
+    selected: str | None = None,
+    position: int | None = None,
+    check_timeout_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Validate and persist proxy settings.  Credentials stay in list_text."""
+    current = get_proxy_settings(conn)
+    if list_text is not None:
+        value = str(list_text)
+        if len(value) > 20000:
+            raise ValueError("proxy list is too long")
+        current["list_text"] = value
+    if mode is not None:
+        value = str(mode)
+        if value not in PROXY_MODES:
+            raise ValueError("unknown proxy mode")
+        current["mode"] = value
+    if selected is not None:
+        current["selected"] = str(selected)[:2048]
+    if position is not None:
+        current["position"] = max(0, int(position))
+    if check_timeout_seconds is not None:
+        number = int(check_timeout_seconds)
+        if not 3 <= number <= 60:
+            raise ValueError(
+                "check_timeout_seconds must be between 3 and 60"
+            )
+        current["check_timeout_seconds"] = number
+    now = utcnow()
+    with conn:
+        _upsert_app_setting(
+            conn, "proxy_list_text", current["list_text"], now
+        )
+        _upsert_app_setting(conn, "proxy_mode", current["mode"], now)
+        _upsert_app_setting(
+            conn, "proxy_selected", current["selected"], now
+        )
+        _upsert_app_setting(
+            conn, "proxy_position", str(current["position"]), now
+        )
+        _upsert_app_setting(
+            conn,
+            "proxy_check_timeout_seconds",
+            str(current["check_timeout_seconds"]),
+            now,
+        )
+    return get_proxy_settings(conn)
+
+
+def set_proxy_position(conn: sqlite3.Connection, position: int) -> None:
+    with conn:
+        _upsert_app_setting(
+            conn, "proxy_position", str(max(0, int(position))), utcnow()
+        )
 
 
 def get_browser_manual_state(conn: sqlite3.Connection) -> dict[str, Any]:

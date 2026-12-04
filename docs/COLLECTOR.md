@@ -121,6 +121,7 @@ export AVITO_BROWSER_ARGS="--disable-gpu,--lang=ru-RU"
 | `--debug-dom` | выключено | Печать инвентаря DOM |
 | `--print-limit` | `10` | Сколько объявлений печатать в консоль |
 | `--detail-avito-id` | — | Обновить точное время публикации по странице объявления |
+| `--proxy-index` | — | Индекс прокси в `proxy_list_text` (NET-1) |
 
 Параметр `--show-browser` передаётся по цепочке
 `app.py`/`scheduler.py` → `SchedulerManager` → `CollectorRunner` →
@@ -616,6 +617,43 @@ DOM могут расходиться.
 
 `results/` и `results/diagnostics/` исключены из Git через `.gitignore`.
 Каталог диагностики можно изменить через `--diagnostics-dir`.
+
+## Прокси
+
+Сборщик получает `--proxy-index` — индекс записи в `proxy_list_text`. Он
+читает список из SQLite, проверяет запись и передаёт её в
+`browser.new_context(proxy=...)`:
+
+```python
+{
+    "server": "socks5://host:1080",
+    "username": "user",   # если есть
+    "password": "pass",   # если есть
+}
+```
+
+Поддерживаются `http://`, `https://`, `socks5://`, авторизация и прямое
+подключение (без `--proxy-index`). Прокси применяется ко всему трафику
+браузерного контекста, включая XHR/fetch.
+
+Сборщик **не переключает** прокси сам: он использует ровно один индекс.
+Перебор и выбор следующего прокси выполняет `Scheduler` через
+`proxy_manager.build_attempts()`.
+
+При ошибке прокси/транспорта сборщик возвращает код `8`:
+
+- `net::ERR_PROXY_CONNECTION_FAILED`;
+- `net::ERR_TUNNEL_CONNECTION_FAILED`;
+- `net::ERR_PROXY_AUTH_UNSUPPORTED`;
+- `net::ERR_SOCKS_CONNECTION_FAILED`;
+- `net::ERR_CONNECTION_RESET` / `CLOSED` / `REFUSED`;
+- `net::ERR_NAME_NOT_RESOLVED`;
+- `net::ERR_TIMED_OUT`.
+
+Ошибки Avito (403/429/CAPTCHA) остаются кодом `2`; планировщик может
+переключить прокси согласно выбранной политике NET-1. Пароли и логины не
+попадают в `scan_history`, `scheduler.log` и Telegram: ошибки проходят через
+`proxy_manager.sanitize_proxy_text()`.
 
 ## Ограничения
 

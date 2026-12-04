@@ -35,6 +35,7 @@ flowchart TD
 | Планировщик | `scheduler.py` | Цикл очереди, запуск сборщика, логирование, блокировка |
 | Менеджер планировщика | `scheduler_manager.py` | Владеет потоком, lock, stop/wake, завершением дерева процессов |
 | Сборщик | `public_search_probe.py` | Chromium/Playwright, извлечение карточек, импорт в SQLite |
+| Прокси | `proxy_manager.py` | Парсер списка, проверка, выбор режима, журнал `proxy_events` |
 | Слой БД | `avito_db.py` | Схема, миграции, запросы, настройки, CLI |
 | AI-провайдер | `ai_provider.py` | HTTP-клиент OpenAI Compatible API |
 | AI-схема | `ai_analysis.py` | Промпт, JSON-схема, валидация результата |
@@ -163,6 +164,31 @@ Playwright внутри HTTP-запроса. `PublicationRunner` использ�
 - `init_db()` выполняется один раз при старте приложения, а не на каждом
   HTTP-запросе.
 
+## Прокси
+
+Настройки прокси хранятся в `app_settings` (`proxy_list_text`, `proxy_mode`,
+`proxy_selected`, `proxy_position`, `proxy_check_timeout_seconds`). Список
+разбирает `proxy_manager.py`; он же проверяет прокси и пишет журнал
+`proxy_events`.
+
+Поток одного поискового цикла:
+
+1. `Scheduler._run_one_inner()` читает настройки прокси.
+2. `proxy_manager.build_attempts()` выбирает прокси по режиму:
+   `direct`, `manual`, `auto`, `auto_wrap`.
+3. Для каждой попытки `CollectorRunner` получает `proxy_index` и передаёт его
+   в `public_search_probe.py` как `--proxy-index`.
+4. Сборщик читает `proxy_list_text` из SQLite, берёт запись по индексу и
+   передаёт `proxy` в `browser.new_context()`.
+5. При ошибке прокси/транспорта или при 403/429/CAPTCHA Avito планировщик
+   записывает событие и переходит к следующему прокси (не более одного раза
+   на прокси за цикл).
+6. После цикла `proxy_position` сдвигается для `auto`/`auto_wrap`.
+
+Пароли и логины остаются только в `proxy_list_text`; в `proxy_events`,
+`scheduler.log`, `scan_history` и Telegram попадает только
+`scheme://host:port`.
+
 ## Планировщик и Telegram
 
 После сбора и при пустой очереди планировщик вызывает
@@ -201,6 +227,7 @@ Playwright внутри HTTP-запроса. `PublicationRunner` использ�
 | Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |
 | Обслуживание | `/api/maintenance/status`, `/prune`, `/cleanup`, `/api/settings/storage` |
 | Браузер (эксперим.) | `/api/settings/browser`, `/api/browser/manual`, `/api/browser/diagnostics` |
+| Прокси (NET-1) | `/api/settings/proxy`, `/parse`, `/check`, `/check-one`, `/events` |
 
 Секреты (Bot Token, API Key) никогда не возвращаются через API: вместо
 значения передаётся только признак `configured`/`status`.

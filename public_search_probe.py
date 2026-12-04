@@ -33,6 +33,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 import avito_db
+import proxy_manager
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -53,6 +54,25 @@ SORT_PARAM = "s"
 SORT_DATE_VALUE = "104"
 MAX_PAGES = 1
 DEFAULT_PAGE_DELAY_MS = 5000
+
+PROXY_ERROR_MARKERS = (
+    "err_proxy_connection_failed",
+    "err_tunnel_connection_failed",
+    "err_proxy_auth_unsupported",
+    "err_socks_connection_failed",
+    "err_socks_connection_host_unreachable",
+    "err_connection_reset",
+    "err_connection_closed",
+    "err_connection_refused",
+    "err_name_not_resolved",
+    "err_timed_out",
+    "proxy",
+)
+
+
+def is_proxy_error(text: str | None) -> bool:
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in PROXY_ERROR_MARKERS)
 
 BLOCK_PHRASES = (
     "подтвердите, что вы не робот",
@@ -1646,6 +1666,19 @@ def browser_launch_kwargs(
     return kwargs
 
 
+def browser_context_kwargs(
+    user_agent: str | None = None,
+    proxy_entry: Any | None = None,
+) -> dict[str, Any]:
+    """Build Playwright context options for UA and proxy (NET-1)."""
+    kwargs: dict[str, Any] = {"viewport": {"width": 1440, "height": 900}}
+    if user_agent:
+        kwargs["user_agent"] = user_agent
+    if proxy_entry is not None:
+        kwargs["proxy"] = proxy_entry.playwright()
+    return kwargs
+
+
 def copy_diagnostics(
     page_result: dict[str, Any], diagnostics_dir: Path | None
 ) -> None:
@@ -1714,6 +1747,7 @@ def collect_detail_publication(
     wait_ms: int = 5000,
     user_agent: str | None = None,
     manual_timeout_seconds: int = 600,
+    proxy_index: int | None = None,
 ) -> dict[str, Any]:
     """Open one listing detail page and store its exact publication time.
 
@@ -1724,6 +1758,7 @@ def collect_detail_publication(
     polls for the footer until ``manual_timeout_seconds`` expires.
     """
     conn = avito_db.connect(db_path)
+    proxy_entry = None
     try:
         listing = avito_db.get_listing(conn, avito_id)
         if listing is None:
@@ -1739,6 +1774,25 @@ def collect_detail_publication(
                 "error_code": "url_missing",
                 "error": "У объявления нет ссылки",
             }
+        if proxy_index is not None:
+            proxy_settings = avito_db.get_proxy_settings(conn)
+            proxy_entries = proxy_manager.parse_proxy_list(
+                proxy_settings["list_text"]
+            )
+            if 0 <= proxy_index < len(proxy_entries):
+                proxy_entry = proxy_entries[proxy_index]
+                if not proxy_entry.valid:
+                    return {
+                        "ok": False,
+                        "error_code": "proxy_error",
+                        "error": proxy_entry.error,
+                    }
+            else:
+                return {
+                    "ok": False,
+                    "error_code": "proxy_error",
+                    "error": "Индекс прокси вне списка",
+                }
     finally:
         conn.close()
 
@@ -1748,12 +1802,9 @@ def collect_detail_publication(
             browser = pw.chromium.launch(
                 **browser_launch_kwargs(headless, browser_path)
             )
-            context_kwargs: dict[str, Any] = {
-                "viewport": {"width": 1440, "height": 900}
-            }
-            if user_agent:
-                context_kwargs["user_agent"] = user_agent
-            context = browser.new_context(**context_kwargs)
+            context = browser.new_context(
+                **browser_context_kwargs(user_agent, proxy_entry)
+            )
             page = context.new_page()
             page.set_default_timeout(timeout_ms)
             response = page.goto(
@@ -1864,6 +1915,12 @@ def collect_detail_publication(
                 "error": f"Таймаут: {exc}",
             }
         except PlaywrightError as exc:
+            if proxy_entry is not None and is_proxy_error(str(exc)):
+                return {
+                    "ok": False,
+                    "error_code": "proxy_error",
+                    "error": proxy_manager.sanitize_proxy_text(exc),
+                }
             return {
                 "ok": False,
                 "error_code": "playwright_error",
@@ -1955,6 +2012,11 @@ def main() -> int:
             "(вместо сбора поисковой выдачи)"
         ),
     )
+    parser.add_argument(
+        "--proxy-index",
+        type=int,
+        help="Индекс прокси в списке proxy_list_text (NET-1)",
+    )
     args = parser.parse_args()
 
     if args.detail_avito_id:
@@ -2020,6 +2082,7 @@ def main() -> int:
     )
     manual_state_path = results_dir / "manual_state.json"
     db_conn = None
+    proxy_entry = None
     scan_id = None
     search_id = args.search_id
     search_name = None
@@ -2043,6 +2106,27 @@ def main() -> int:
     try:
         db_conn = avito_db.connect(db_path)
         avito_db.init_db(db_conn)
+        proxy_settings = avito_db.get_proxy_settings(db_conn)
+        proxy_entries = proxy_manager.parse_proxy_list(
+            proxy_settings["list_text"]
+        )
+        if args.proxy_index is not None:
+            if 0 <= args.proxy_index < len(proxy_entries):
+                proxy_entry = proxy_entries[args.proxy_index]
+                if not proxy_entry.valid:
+                    print(
+                        f"Ошибка прокси: {proxy_entry.error}",
+                        file=sys.stderr,
+                    )
+                    db_conn.close()
+                    return 8
+            else:
+                print(
+                    "Ошибка прокси: индекс вне списка",
+                    file=sys.stderr,
+                )
+                db_conn.close()
+                return 8
         if search_id is not None:
             search = avito_db.get_search(db_conn, search_id)
             if search is None:
@@ -2099,12 +2183,9 @@ def main() -> int:
                         )
                         return 7
                     raise
-                context_kwargs: dict[str, Any] = {
-                    "viewport": {"width": 1440, "height": 900}
-                }
-                if args.user_agent:
-                    context_kwargs["user_agent"] = args.user_agent
-                context = browser.new_context(**context_kwargs)
+                context = browser.new_context(
+                    **browser_context_kwargs(args.user_agent, proxy_entry)
+                )
                 page = context.new_page()
                 page.set_default_timeout(args.timeout_ms)
                 try:
@@ -2147,6 +2228,24 @@ def main() -> int:
                     page_result["browser_mode"] = (
                         "visible" if not headless else "headless"
                     )
+                    if proxy_entry is not None and is_proxy_error(
+                        " ".join(
+                            str(error)
+                            for error in page_result.get("errors") or []
+                        )
+                    ):
+                        message = proxy_manager.sanitize_proxy_text(
+                            " ".join(
+                                str(error)
+                                for error in page_result.get("errors") or []
+                            )
+                        )
+                        print(
+                            f"Ошибка прокси: {message}",
+                            file=sys.stderr,
+                        )
+                        scan_state["errors"].append(f"proxy: {message}")
+                        return 8
                     if (
                         page_result.get("blocked")
                         or page_result.get("fatal")
@@ -2535,11 +2634,15 @@ def main() -> int:
                 ]
                 scan_state["cards_found"] = overall_cards_in_dom
                 scan_state["duplicates"] = overall_duplicates
-                scan_state["errors"] = list(page_errors) + page_warnings
+                scan_state["errors"] = [
+                    proxy_manager.sanitize_proxy_text(error)
+                    for error in list(page_errors) + page_warnings
+                ]
 
                 if fatal_pages:
                     scan_state["errors"].extend(
-                        f"page {page['page']}: {page['errors']}"
+                        f"page {page['page']}: "
+                        f"{proxy_manager.sanitize_proxy_text(page['errors'])}"
                         for page in fatal_pages
                     )
                     return 4
@@ -2818,6 +2921,13 @@ def main() -> int:
                 print(f"ТАЙМАУТ: {exc}", file=sys.stderr)
                 return 3
             except PlaywrightError as exc:
+                if proxy_entry is not None and is_proxy_error(str(exc)):
+                    print(
+                        "Ошибка прокси: "
+                        f"{proxy_manager.sanitize_proxy_text(exc)}",
+                        file=sys.stderr,
+                    )
+                    return 8
                 print(f"ОШИБКА PLAYWRIGHT: {exc}", file=sys.stderr)
                 return 4
             finally:
@@ -2836,6 +2946,11 @@ def main() -> int:
         print("Прервано пользователем.", file=sys.stderr)
         return 130
     except PlaywrightError as exc:
+        if proxy_entry is not None and is_proxy_error(str(exc)):
+            message = proxy_manager.sanitize_proxy_text(exc)
+            scan_state["errors"].append(f"proxy: {message}")
+            print(f"Ошибка прокси: {message}", file=sys.stderr)
+            return 8
         scan_state["errors"].append(f"playwright: {exc}")
         print(f"НЕ УДАЛОСЬ ЗАПУСТИТЬ PLAYWRIGHT: {exc}", file=sys.stderr)
         return 4

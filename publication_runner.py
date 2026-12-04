@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import avito_db
+import proxy_manager
 
 BLOCKED_RETRY_MINUTES = 30
 NOT_FOUND_RETRY_HOURS = 6
@@ -119,6 +120,16 @@ class PublicationRunner:
                     conn, limit=self.max_per_cycle
                 )
                 browser = avito_db.get_browser_settings(conn)
+                proxy_settings = avito_db.get_proxy_settings(conn)
+                proxy_entries = proxy_manager.parse_proxy_list(
+                    proxy_settings["list_text"]
+                )
+                proxy_attempts, _ = proxy_manager.build_attempts(
+                    proxy_settings, proxy_entries
+                )
+                proxy_index = (
+                    proxy_attempts[0][0] if proxy_attempts else None
+                )
             finally:
                 conn.close()
             summary: dict[str, Any] = {
@@ -134,7 +145,7 @@ class PublicationRunner:
                     summary["reason"] = "stopped"
                     break
                 avito_id = str(row["avito_id"])
-                result = self._process_one(avito_id, browser)
+                result = self._process_one(avito_id, browser, proxy_index)
                 summary["processed"] += 1
                 if result.get("ok"):
                     summary["ok"] += 1
@@ -142,6 +153,7 @@ class PublicationRunner:
                     summary["skipped"] += 1
                 elif result.get("error_code") in (
                     "http_blocked",
+                    "proxy_error",
                     "publication_not_found",
                 ):
                     summary["blocked"] += 1
@@ -155,7 +167,10 @@ class PublicationRunner:
             self._cycle_lock.release()
 
     def _process_one(
-        self, avito_id: str, browser: dict[str, Any]
+        self,
+        avito_id: str,
+        browser: dict[str, Any],
+        proxy_index: int | None = None,
     ) -> dict[str, Any]:
         if self.run_guard is not None and not self.run_guard.acquire(
             blocking=False
@@ -173,6 +188,7 @@ class PublicationRunner:
                     browser["user_agent"] if browser["ua_override"] else None
                 ),
                 manual_timeout_seconds=browser["manual_timeout_seconds"],
+                proxy_index=proxy_index,
             )
         except Exception as exc:
             self.logger.exception(
@@ -197,7 +213,7 @@ class PublicationRunner:
                 return {"ok": True}
             code = str(result.get("error_code") or "")
             message = str(result.get("error") or code or "unknown error")
-            if code == "http_blocked":
+            if code in ("http_blocked", "proxy_error"):
                 next_at = _future(minutes=BLOCKED_RETRY_MINUTES)
                 avito_db.mark_publication_result(
                     conn, avito_id, False, message, next_at, MAX_ATTEMPTS

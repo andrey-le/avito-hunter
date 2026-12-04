@@ -16,6 +16,18 @@ API Key, какие гарантии даёт шифрование и где е�
 системных хранилищ ключей, Docker Secrets и внешних сервисов нет. Единственный
 поддерживаемый формат — конверт `AHSE`.
 
+## Прокси (NET-1)
+
+Логины и пароли прокси хранятся **в открытом виде** в
+`app_settings.proxy_list_text` — это исходный текст списка, который
+показывается в textarea. `secret_store.py` для прокси не используется.
+
+- в `proxy_events`, `scheduler.log`, `scan_history` и Telegram попадает только
+  `scheme://host:port`;
+- ошибки проходят через `proxy_manager.sanitize_proxy_text()`;
+- полная резервная копия SQLite содержит `proxy_list_text` вместе с
+  credentials, поэтому backups нужно защищать так же, как базу.
+
 ## Пароль приложения
 
 - Генерируется случайно (`secrets.token_urlsafe(32)`) при первом запуске.

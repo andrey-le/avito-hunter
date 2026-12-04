@@ -2382,6 +2382,194 @@ async function loadBrowserDiagnostics() {
   }
 }
 
+let proxyEntries = [];
+let proxySettings = null;
+let proxyParseTimer = null;
+
+function renderProxyEntries(entries, selectedRaw) {
+  proxyEntries = entries || [];
+  const select = $("#proxy-selected");
+  if (!select) return;
+  const current = selectedRaw ?? select.value;
+  select.innerHTML = proxyEntries
+    .map((entry) => {
+      const label = entry.valid
+        ? entry.display
+        : `${entry.raw} — ${entry.error || "ошибка"}`;
+      return `<option value="${escapeHtml(entry.raw)}" ${entry.valid ? "" : "disabled"}>${escapeHtml(label)}</option>`;
+    })
+    .join("");
+  if (
+    current &&
+    proxyEntries.some((entry) => entry.raw === current && entry.valid)
+  ) {
+    select.value = current;
+  } else {
+    const firstValid = proxyEntries.find((entry) => entry.valid);
+    if (firstValid) select.value = firstValid.raw;
+  }
+  updateProxyModeFields();
+}
+
+function updateProxyModeFields() {
+  const mode = $("#proxy-mode")?.value || "direct";
+  const row = $("#proxy-selected-row");
+  if (row) row.classList.toggle("hidden", mode !== "manual");
+  const position = $("#proxy-position");
+  if (!position) return;
+  if (mode === "auto" || mode === "auto_wrap") {
+    const total = proxyEntries.filter((entry) => entry.valid).length;
+    const current = proxySettings
+      ? Number(proxySettings.position || 0) + 1
+      : 1;
+    position.textContent = `Текущая позиция: ${Math.min(current, total || 1)} из ${total || 0}`;
+  } else {
+    position.textContent = "";
+  }
+}
+
+async function loadProxySettings() {
+  const status = $("#proxy-status");
+  try {
+    const data = await api("/api/settings/proxy");
+    proxySettings = data;
+    $("#proxy-list").value = data.list_text || "";
+    $("#proxy-mode").value = data.mode || "direct";
+    renderProxyEntries(data.entries || [], data.selected || "");
+    const last = $("#proxy-last");
+    if (last) {
+      last.textContent = data.last_used
+        ? `Последний использованный прокси: ${data.last_used}`
+        : "";
+    }
+    if (status) status.textContent = "Настройки загружены.";
+    renderProxyEvents(data.events || []);
+  } catch (error) {
+    if (status) {
+      status.textContent = `Не удалось загрузить настройки: ${error.message}`;
+    }
+  }
+}
+
+async function parseProxyText() {
+  const text = $("#proxy-list")?.value || "";
+  const data = await api("/api/settings/proxy/parse", {
+    method: "POST",
+    body: JSON.stringify({ list_text: text }),
+  });
+  renderProxyEntries(data.entries || [], $("#proxy-selected")?.value || "");
+  return data.entries || [];
+}
+
+async function saveProxySettings(event) {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const status = $("#proxy-status");
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/settings/proxy", {
+      method: "PUT",
+      body: JSON.stringify({
+        list_text: $("#proxy-list").value,
+        mode: $("#proxy-mode").value,
+        selected: $("#proxy-selected").value,
+      }),
+    });
+    proxySettings = { ...proxySettings, ...data };
+    if (status) status.textContent = "Настройки сохранены.";
+    toast("Настройки прокси сохранены");
+    await loadProxySettings();
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function renderProxyCheckResults(results) {
+  const root = $("#proxy-check-results");
+  if (!root) return;
+  if (!results.length) {
+    root.innerHTML = `<p class="muted">В списке нет прокси.</p>`;
+    return;
+  }
+  root.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Прокси</th><th>Результат</th><th>Ошибка</th><th>мс</th></tr></thead><tbody>${results
+    .map(
+      (item) =>
+        `<tr><td>${escapeHtml(item.display || "—")}</td><td>${escapeHtml(item.status || "—")}</td><td>${escapeHtml(item.error || "—")}</td><td>${escapeHtml(item.elapsed_ms ?? "—")}</td></tr>`
+    )
+    .join("")}</tbody></table></div>`;
+}
+
+async function checkProxyList() {
+  const button = $("#proxy-check-list");
+  const status = $("#proxy-status");
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Проверяю список…";
+  try {
+    const data = await api("/api/settings/proxy/check", {
+      method: "POST",
+      body: JSON.stringify({ list_text: $("#proxy-list").value }),
+    });
+    renderProxyCheckResults(data.results || []);
+    if (status) status.textContent = "Проверка завершена.";
+  } catch (error) {
+    if (status) status.textContent = `Ошибка проверки: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function checkSelectedProxy() {
+  const button = $("#proxy-check-one");
+  const status = $("#proxy-status");
+  const selected = $("#proxy-selected").value;
+  if (!selected) {
+    toast("Сначала выберите прокси", true);
+    return;
+  }
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Проверяю выбранный прокси…";
+  try {
+    const entries = await parseProxyText();
+    const index = entries.findIndex((entry) => entry.raw === selected);
+    if (index < 0) {
+      throw new Error("Выбранный прокси отсутствует в списке");
+    }
+    const data = await api("/api/settings/proxy/check-one", {
+      method: "POST",
+      body: JSON.stringify({
+        list_text: $("#proxy-list").value,
+        index,
+      }),
+    });
+    renderProxyCheckResults([data]);
+    if (status) status.textContent = "Проверка завершена.";
+  } catch (error) {
+    if (status) status.textContent = `Ошибка проверки: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function renderProxyEvents(events) {
+  const root = $("#proxy-events");
+  if (!root) return;
+  if (!events.length) {
+    root.innerHTML = `<p class="muted">Событий пока нет.</p>`;
+    return;
+  }
+  root.innerHTML = `<table><thead><tr><th>Время</th><th>Поиск</th><th>Прокси</th><th>Результат</th><th>Ошибка</th><th>Переключение</th></tr></thead><tbody>${events
+    .map(
+      (item) =>
+        `<tr><td>${fmtDate(item.created_at)}</td><td>${fmt(item.search_name || item.search_id || "—")}</td><td>${fmt(item.proxy)}</td><td>${fmt(item.result)}</td><td>${fmt(item.error)}</td><td>${item.switched ? `да → ${fmt(item.next_proxy)}` : "нет"}</td></tr>`
+    )
+    .join("")}</tbody></table>`;
+}
+
 function renderManualState(manual) {
   const banner = $("#manual-banner");
   if (!banner) return;
@@ -2486,6 +2674,16 @@ function bindCommon() {
   $("#storage-prune-cancel")?.addEventListener("click", closeStoragePruneModal);
   $("#storage-prune-confirm")?.addEventListener("click", runStorageMaintenance);
   $("#browser-form")?.addEventListener("submit", saveBrowserSettings);
+  $("#proxy-form")?.addEventListener("submit", saveProxySettings);
+  $("#proxy-mode")?.addEventListener("change", updateProxyModeFields);
+  $("#proxy-check-list")?.addEventListener("click", checkProxyList);
+  $("#proxy-check-one")?.addEventListener("click", checkSelectedProxy);
+  $("#proxy-list")?.addEventListener("input", () => {
+    clearTimeout(proxyParseTimer);
+    proxyParseTimer = setTimeout(() => {
+      parseProxyText().catch(() => {});
+    }, 400);
+  });
   $("#browser-ua-override")?.addEventListener("change", updateBrowserUaFields);
   $("#browser-ua-preset")?.addEventListener("change", updateBrowserUaFields);
   $("#manual-continue")?.addEventListener("click", () => sendManualAction("continue"));
@@ -2521,7 +2719,7 @@ async function init() {
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") { await loadScheduler(); await loadManualState(); }
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadMaintenance(); }
+    if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadProxySettings(); await loadMaintenance(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {

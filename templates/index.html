@@ -695,6 +695,42 @@
           </form>
           <p class="muted" id="browser-diagnostics"></p>
         </div>
+        <div class="panel" id="proxy-settings">
+          <h3>Подключение к Avito</h3>
+          <form id="proxy-form">
+            <label>Список прокси
+              <textarea id="proxy-list" class="proxy-list" rows="10" spellcheck="false" placeholder="socks5://host:1080&#10;http://user:password@host:8080&#10;https://host:8443"></textarea>
+            </label>
+            <p class="muted">
+              Одна строка — один прокси. Пустые строки и строки, начинающиеся с
+              <code>#</code>, игнорируются. Поддерживаются
+              <code>socks5://</code>, <code>http://</code> и
+              <code>https://</code>.
+            </p>
+            <label>Режим подключения
+              <select id="proxy-mode">
+                <option value="direct">Прямое подключение</option>
+                <option value="manual">Один выбранный прокси</option>
+                <option value="auto">Автоматически по порядку</option>
+                <option value="auto_wrap">Автоматически с возвратом к началу</option>
+              </select>
+            </label>
+            <label id="proxy-selected-row">Прокси
+              <select id="proxy-selected"></select>
+            </label>
+            <p class="muted" id="proxy-position"></p>
+            <p class="muted" id="proxy-last"></p>
+            <p class="muted" id="proxy-status"></p>
+            <div class="actions">
+              <button type="button" class="btn secondary" id="proxy-check-list">Проверить список</button>
+              <button type="button" class="btn secondary" id="proxy-check-one">Проверить выбранный прокси</button>
+              <button type="submit" class="btn">Сохранить</button>
+            </div>
+          </form>
+          <div id="proxy-check-results"></div>
+          <h4>Журнал прокси</h4>
+          <div id="proxy-events" class="table-wrap"></div>
+        </div>
       </section>
     </div>
   </div>

@@ -621,8 +621,12 @@ def test_o_no_retry() -> None:
         or "stop_reason = \"blocked\"" in source,
     )
     check(
-        "O: no proxy switching",
-        "proxy" not in source.lower() or "no proxy" in source.lower(),
+        "O: collector supports proxy index",
+        "--proxy-index" in source,
+    )
+    check(
+        "O: collector does not switch proxies itself",
+        "build_attempts" not in source and "should_switch" not in source,
     )
 
 

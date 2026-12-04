@@ -29,6 +29,7 @@ import ai_analysis
 import ai_analysis_service
 import ai_provider
 import maintenance
+import proxy_manager
 import scheduler as scheduler_module
 import scheduler_manager as scheduler_manager_module
 import secret_store
@@ -192,6 +193,23 @@ class BrowserSettingsUpdate(BaseModel):
     user_agent: str | None = Field(default=None, max_length=1024)
     visible: bool | None = None
     manual_timeout_seconds: int | None = Field(default=None, ge=30, le=3600)
+
+
+class ProxySettingsUpdate(BaseModel):
+    list_text: str | None = Field(default=None, max_length=20000)
+    mode: str | None = None
+    selected: str | None = Field(default=None, max_length=2048)
+    check_timeout_seconds: int | None = Field(default=None, ge=3, le=60)
+
+
+class ProxyParseRequest(BaseModel):
+    list_text: str = Field(default="", max_length=20000)
+
+
+class ProxyCheckRequest(BaseModel):
+    list_text: str = Field(default="", max_length=20000)
+    timeout: int | None = Field(default=None, ge=3, le=60)
+    index: int | None = Field(default=None, ge=0)
 
 
 class BrowserManualAction(BaseModel):
@@ -1469,6 +1487,139 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    def _proxy_entries_payload(entries):
+        return [
+            {
+                "index": index,
+                "raw": entry.raw,
+                "display": entry.display,
+                "scheme": entry.scheme,
+                "host": entry.host,
+                "port": entry.port,
+                "username": entry.username,
+                "valid": entry.valid,
+                "error": entry.error,
+                "duplicate": entry.duplicate,
+            }
+            for index, entry in enumerate(entries)
+        ]
+
+    def _selected_proxy_index(entries, selected):
+        for index, entry in enumerate(entries):
+            if entry.valid and entry.raw == selected:
+                return index
+        return -1
+
+    @app.get("/api/settings/proxy")
+    def api_get_proxy(conn=Depends(get_conn)):
+        settings = avito_db.get_proxy_settings(conn)
+        entries = proxy_manager.parse_proxy_list(settings["list_text"])
+        events = proxy_manager.list_proxy_events(conn, limit=20)
+        return {
+            **settings,
+            "entries": _proxy_entries_payload(entries),
+            "selected_index": _selected_proxy_index(
+                entries, settings["selected"]
+            ),
+            "last_used": events[0]["proxy"] if events else None,
+            "events": events,
+        }
+
+    @app.put("/api/settings/proxy")
+    def api_set_proxy(
+        payload: ProxySettingsUpdate, conn=Depends(get_conn)
+    ):
+        current = avito_db.get_proxy_settings(conn)
+        list_text = (
+            payload.list_text
+            if payload.list_text is not None
+            else current["list_text"]
+        )
+        mode = payload.mode if payload.mode is not None else current["mode"]
+        selected = (
+            payload.selected
+            if payload.selected is not None
+            else current["selected"]
+        )
+        entries = proxy_manager.parse_proxy_list(list_text)
+        if mode not in proxy_manager.PROXY_MODES:
+            raise HTTPException(
+                status_code=422, detail="Неизвестный режим подключения"
+            )
+        if mode == "manual":
+            if not selected:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Выберите прокси для ручного режима",
+                )
+            if _selected_proxy_index(entries, selected) < 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Выбранный прокси отсутствует в списке",
+                )
+        try:
+            return avito_db.set_proxy_settings(
+                conn,
+                list_text=list_text,
+                mode=mode,
+                selected=selected,
+                check_timeout_seconds=payload.check_timeout_seconds,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/settings/proxy/parse")
+    def api_parse_proxy(payload: ProxyParseRequest):
+        entries = proxy_manager.parse_proxy_list(payload.list_text)
+        return {"entries": _proxy_entries_payload(entries)}
+
+    @app.post("/api/settings/proxy/check")
+    def api_check_proxy(
+        payload: ProxyCheckRequest, conn=Depends(get_conn)
+    ):
+        settings = avito_db.get_proxy_settings(conn)
+        text = payload.list_text or settings["list_text"]
+        timeout = payload.timeout or settings["check_timeout_seconds"]
+        entries = proxy_manager.parse_proxy_list(text)
+        if len(entries) > 50:
+            raise HTTPException(
+                status_code=422,
+                detail="Слишком много прокси для проверки (максимум 50)",
+            )
+        return {
+            "results": proxy_manager.check_proxy_list(entries, timeout)
+        }
+
+    @app.post("/api/settings/proxy/check-one")
+    def api_check_one_proxy(
+        payload: ProxyCheckRequest, conn=Depends(get_conn)
+    ):
+        settings = avito_db.get_proxy_settings(conn)
+        text = payload.list_text or settings["list_text"]
+        timeout = payload.timeout or settings["check_timeout_seconds"]
+        entries = proxy_manager.parse_proxy_list(text)
+        if payload.index is None or not (
+            0 <= payload.index < len(entries)
+        ):
+            raise HTTPException(
+                status_code=422, detail="Прокси не выбран"
+            )
+        result = proxy_manager.check_proxy(
+            entries[payload.index], timeout
+        )
+        result["index"] = payload.index
+        result["display"] = entries[payload.index].display
+        return result
+
+    @app.get("/api/settings/proxy/events")
+    def api_proxy_events(
+        limit: int = Query(default=50, ge=1, le=200),
+        conn=Depends(get_conn),
+    ):
+        return {
+            "items": proxy_manager.list_proxy_events(conn, limit=limit)
+        }
 
     @app.get("/api/browser/manual")
     def api_get_browser_manual(conn=Depends(get_conn)):

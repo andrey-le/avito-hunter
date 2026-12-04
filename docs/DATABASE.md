@@ -202,7 +202,9 @@ Key/value-таблица обычных настроек.
 - экспериментальный браузер: `browser_ua_override`, `browser_user_agent`,
   `browser_visible`, `browser_manual_timeout_seconds`,
   `browser_manual_state`, `browser_manual_reason`,
-  `browser_manual_started_at`, `browser_manual_scan_id`.
+  `browser_manual_started_at`, `browser_manual_scan_id`;
+- прокси (NET-1): `proxy_list_text`, `proxy_mode`, `proxy_selected`,
+  `proxy_position`, `proxy_check_timeout_seconds`.
 
 ### `secret_settings`
 
@@ -289,6 +291,26 @@ Transactional outbox уведомлений.
 Новые объявления с дневной точностью или источником `item-date` попадают сюда
 при импорте. Фоновый `PublicationRunner` обрабатывает очередь и сохраняет
 точное время как `published_at_precision='minute'`.
+
+### `proxy_events`
+
+Журнал использования прокси (NET-1).
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `created_at` | время события |
+| `search_id` | ID поиска |
+| `search_name` | название поиска на момент события |
+| `proxy` | `scheme://host:port` без логина и пароля |
+| `result` | `success` или `error` |
+| `error` | причина ошибки без credentials |
+| `switched` | был ли переход к следующему прокси |
+| `next_proxy` | следующий прокси без credentials |
+| `final_result` | `success`, `switched` или `error` |
+
+Пароли и логины в журнал не попадают: `proxy_manager.record_proxy_event()`
+вызывает `sanitize_proxy_text()`.
 
 ## Связи
 

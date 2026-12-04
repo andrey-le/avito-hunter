@@ -49,6 +49,9 @@ source.backup(destination)
 - вручную через `POST /api/maintenance/cleanup` (перед очисткой);
 - при необходимости — из кода через `maintenance.create_backup()`.
 
+Копия содержит `app_settings.proxy_list_text` с логинами и паролями прокси
+(NET-1), поэтому backups нужно хранить в защищённом месте.
+
 ### Именование
 
 - автоматические копии: `avito_hunter_YYYYmmdd_HHMMSS.db` и

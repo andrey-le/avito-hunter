@@ -10,6 +10,7 @@ backward compatibility and diagnostics.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -125,7 +126,9 @@ def main() -> int:
         init_conn.close()
 
     publication = None
-    if manager is not None:
+    if manager is not None and not os.environ.get(
+        "AVITO_DISABLE_PUBLICATION_RUNNER"
+    ):
         publication = publication_runner.PublicationRunner(
             db_path=db_path,
             logger=logger,
