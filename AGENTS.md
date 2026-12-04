@@ -7,9 +7,10 @@ Avito Hunter — локальное однопользовательское Pyt
 ## Архитектура и поток данных
 
 - `app.py` запускает uvicorn/FastAPI в основном потоке и, если планировщик не отключён, поток `avito-scheduler`, управляемый `SchedulerManager`. `web_app.py` содержит фабрику приложения, маршруты и lifespan: инициализацию/миграцию SQLite, восстановление зависших сканов, обслуживание хранилища и запуск планировщика.
-- `scheduler.py` последовательно выбирает просроченные поиски и запускает `public_search_probe.py` как управляемый дочерний процесс. Только сборщик открывает Chromium; никогда не запускайте Playwright внутри HTTP-обработчика или AI-анализ внутри процесса сборщика.
+- `scheduler.py` последовательно выбирает просроченные поиски и запускает `public_search_probe.py` как управляемый дочерний процесс. Chromium открывают сборщик и фоновый `PublicationRunner` (точное время публикации); они используют общий `run_guard`, поэтому одновременно не запускаются. Никогда не запускайте Playwright внутри HTTP-обработчика или AI-анализ внутри процесса сборщика.
 - Сборщик читает одну страницу публичной выдачи, сохраняет диагностику и вызывает `avito_db.import_announcements()`. SQLite транзакционно записывает объявления, истории, связи с поисками, состояние сканирования и события уведомлений.
 - После сбора планировщик запускает ограниченную AI-обработку в потоке `avito-ai-auto` и последовательно обрабатывает Telegram outbox. Эти необязательные действия не определяют успешность сканирования.
+- `app.py` также запускает фоновый `PublicationRunner` (`publication_runner.py`): он обрабатывает `publication_queue` и уточняет время публикации по странице объявления. Очередь наполняется при импорте новых объявлений с дневной точностью.
 - SQLite в режиме WAL — источник истины. `<db>.lock` допускает только один планировщик; `scheduler.stop` и stop/wake-события координируют остановку. Ручной запуск обновляет `next_run_at` и пробуждает встроенный планировщик либо запускает `scheduler.py --once`.
 
 Соблюдайте инварианты:
@@ -47,7 +48,8 @@ python scheduler.py --dry-run
 python scheduler.py --status
 
 # Статические проверки; Node нужен только для проверки синтаксиса JS
-python -m py_compile public_search_probe.py avito_db.py maintenance.py scheduler.py scheduler_manager.py web_app.py app.py
+python -m py_compile public_search_probe.py avito_db.py maintenance.py \
+  scheduler.py scheduler_manager.py web_app.py app.py publication_runner.py
 node --check static/js/app.js
 
 # Просмотр БД
@@ -76,6 +78,7 @@ python avito_db.py --db avito_hunter.db search-list
 | `app.py`, `web_app.py` | Точка входа, фабрика/маршруты FastAPI, DB-зависимость запроса, lifespan |
 | `scheduler.py`, `scheduler_manager.py` | Очередь, процесс сборщика, блокировки, stop/wake, завершение процессов |
 | `public_search_probe.py` | Извлечение через Playwright, диагностика, время публикации |
+| `publication_runner.py` | Фоновая очередь точного времени публикации (`publication_queue`) |
 | `avito_db.py` | Схема/миграции, запросы, импорт, настройки, локализация, CLI БД |
 | `ai_provider.py`, `ai_analysis.py` | OpenAI-compatible транспорт и версионированная схема анализа |
 | `ai_analysis_service.py`, `ai_auto_analysis.py` | Ручная и автоматическая AI-оркестрация |
