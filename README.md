@@ -226,7 +226,9 @@ python -m playwright install chromium
 xattr -dr com.apple.quarantine ~/Library/Caches/ms-playwright
 ```
 
-## Первый запуск
+## Запуск
+
+Основная команда:
 
 ```bash
 python app.py
@@ -238,13 +240,43 @@ python app.py
 http://127.0.0.1:8000
 ```
 
-`python app.py` запускает Web UI и Scheduler одновременно. Сервер слушает
-только `127.0.0.1`.
+`python app.py` запускает Web UI и Scheduler одновременно. По умолчанию сервер
+слушает только `127.0.0.1:8000`.
 
-Дополнительные команды:
+### Ключи `app.py`
+
+| Аргумент | По умолчанию | Назначение |
+|---|---|---|
+| `--host` | `127.0.0.1` | Адрес Web UI |
+| `--port` | `8000` | Порт Web UI |
+| `--db` | `avito_hunter.db` | Путь к SQLite (приоритет над `--data-dir`) |
+| `--data-dir` | — | Единый каталог данных: БД, логи, `results/`, `backups/` |
+| `--delay-seconds` | `15` | Пауза между сборами |
+| `--poll-seconds` | `30` | Пауза при пустой очереди |
+| `--timeout-seconds` | `180` | Таймаут одного сбора |
+| `--log-file` | `scheduler.log` | Лог планировщика |
+| `--collector-log-file` | `scheduler_collector.log` | Лог сборщика |
+| `--results-dir` | `results` | Каталог HTML, PNG и JSON |
+| `--diagnostics-dir` | `results/diagnostics` | Диагностика ошибок и блокировок |
+| `--stop-file` | `scheduler.stop` | Файл запроса остановки |
+| `--no-scheduler` | выключено | Запустить только Web UI |
+| `--show-browser` | выключено | Диагностический режим: показать окно Chromium |
+
+Полный список с описаниями: `python app.py --help`.
+
+### Примеры
+
+Другой порт:
 
 ```bash
-python app.py --help
+python app.py --port 8080
+```
+
+Другой адрес. В Web UI нет аутентификации, поэтому по умолчанию используется
+только loopback; не открывайте интерфейс в сеть без необходимости:
+
+```bash
+python app.py --host 0.0.0.0 --port 8080
 ```
 
 Только Web UI, без планировщика:
@@ -259,8 +291,39 @@ python app.py --no-scheduler
 python app.py --show-browser
 ```
 
-Остановка — `Ctrl+C`. В стандартном режиме браузер работает headless, окно
+Данные в отдельном каталоге:
+
+```bash
+python app.py --data-dir ./data
+```
+
+### Остановка
+
+`Ctrl+C`. Текущий сбор завершается в пределах `--timeout-seconds`, затем
+приложение останавливает планировщик, обновляет состояние и освобождает
+блокировку. Если блокировка уже занята другим экземпляром, `app.py`
+завершается с кодом 2. В стандартном режиме браузер работает headless, окно
 Chromium не появляется.
+
+### Отдельные режимы
+
+Исторические команды сохранены для диагностики:
+
+```bash
+python web_app.py            # только Web UI
+python scheduler.py          # отдельный планировщик
+python scheduler.py --once   # один цикл и выход
+python scheduler.py --status # состояние расписания
+python scheduler.py --dry-run
+```
+
+У `scheduler.py` те же ключи данных, логов и таймаутов, что у `app.py`:
+`--data-dir`, `--db`, `--delay-seconds`, `--poll-seconds`,
+`--timeout-seconds`, `--log-file`, `--collector-log-file`, `--results-dir`,
+`--diagnostics-dir`, `--show-browser`. Полный список — `python scheduler.py
+--help`.
+
+В обычной работе используйте `python app.py`.
 
 ## Первичная настройка
 
