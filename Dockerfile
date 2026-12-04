@@ -15,7 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # tini reaps the collector subprocess and forwards SIGTERM to uvicorn.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini \ libatomic1 \
+    && apt-get install -y --no-install-recommends tini libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
