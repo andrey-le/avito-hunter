@@ -28,6 +28,7 @@ def main() -> int:
         db_path = Path(tmp) / "proxy_api.db"
         conn = avito_db.connect(db_path)
         avito_db.init_db(conn)
+        avito_db.set_display_timezone(conn, "Asia/Yekaterinburg")
         conn.close()
         client = TestClient(web_app.create_app(db_path, start_scheduler=False))
 
@@ -161,6 +162,18 @@ def main() -> int:
             len(items) == 1
             and "user:pass" not in (items[0]["proxy"] or ""),
             str(items),
+        )
+        check(
+            "G: event localized",
+            items[0]["created_at"] == "2026-12-04T17:00:00+05:00",
+            str(items[0]["created_at"]),
+        )
+        response = client.get("/api/settings/proxy")
+        check(
+            "G: settings events localized",
+            response.json()["events"][0]["created_at"]
+            == "2026-12-04T17:00:00+05:00",
+            response.text[:300],
         )
 
     failed = [item for item in RESULTS if not item[1]]

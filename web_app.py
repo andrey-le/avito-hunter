@@ -1538,15 +1538,18 @@ def create_app(
         settings = avito_db.get_proxy_settings(conn)
         entries = proxy_manager.parse_proxy_list(settings["list_text"])
         events = proxy_manager.list_proxy_events(conn, limit=20)
-        return {
-            **settings,
-            "entries": _proxy_entries_payload(entries),
-            "selected_index": _selected_proxy_index(
-                entries, settings["selected"]
-            ),
-            "last_used": events[0]["proxy"] if events else None,
-            "events": events,
-        }
+        return localize(
+            {
+                **settings,
+                "entries": _proxy_entries_payload(entries),
+                "selected_index": _selected_proxy_index(
+                    entries, settings["selected"]
+                ),
+                "last_used": events[0]["proxy"] if events else None,
+                "events": events,
+            },
+            conn,
+        )
 
     @app.put("/api/settings/proxy")
     def api_set_proxy(
@@ -1639,9 +1642,14 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=200),
         conn=Depends(get_conn),
     ):
-        return {
-            "items": proxy_manager.list_proxy_events(conn, limit=limit)
-        }
+        return localize(
+            {
+                "items": proxy_manager.list_proxy_events(
+                    conn, limit=limit
+                )
+            },
+            conn,
+        )
 
     @app.get("/api/browser/manual")
     def api_get_browser_manual(conn=Depends(get_conn)):
