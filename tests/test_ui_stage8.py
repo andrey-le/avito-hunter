@@ -34,7 +34,7 @@ PORT = 8765
 UTC_STAMP = "2026-12-02T19:19:59+00:00"
 MOSCOW_STAMP = "2026-12-02 22:19:59"
 PUBLISHED_ISO = "2026-11-30T00:00:00+05:00"
-PUBLISHED_STAMP = "2026-11-29 22:00:00"
+PUBLISHED_DATE = "2026-11-29"
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -198,8 +198,8 @@ def main() -> int:
             )
             dashboard_text = page.inner_text("#events-new")
             check(
-                "dashboard: publication time",
-                PUBLISHED_STAMP in dashboard_text,
+                "dashboard: publication date",
+                PUBLISHED_DATE in dashboard_text,
                 dashboard_text[:300],
             )
             check(

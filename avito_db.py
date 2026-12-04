@@ -2842,6 +2842,62 @@ def get_dashboard_chart(
     }
 
 
+def _scan_error_messages(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return [str(raw)]
+    if isinstance(parsed, list):
+        return [str(item) for item in parsed if str(item).strip()]
+    return [str(parsed)]
+
+
+def _is_diagnostic_warning(message: str) -> bool:
+    """Return True for non-fatal collector diagnostics.
+
+    New records are stored with a ``warning:`` prefix.  The raw XHR/fetch 429
+    text is also recognised so already stored rows are classified correctly
+    without rewriting history.
+    """
+    text = str(message).strip().lower()
+    return (
+        text.startswith("warning:")
+        or "xhr/fetch returned 429" in text
+        or "xhr/fetch 429" in text
+    )
+
+
+def classify_scan_event(status: Any, errors: Any) -> str:
+    """Classify a scan_history row as ``error``, ``warning`` or ``success``.
+
+    A successful scan with only diagnostic warnings is a warning, not an
+    error.  A successful scan with any non-diagnostic error remains an error.
+    """
+    status_text = str(status or "").lower()
+    messages = _scan_error_messages(errors)
+    if status_text in ("failed", "error"):
+        return "error"
+    if status_text == "success":
+        if not messages:
+            return "success"
+        if all(_is_diagnostic_warning(message) for message in messages):
+            return "warning"
+        return "error"
+    return "error"
+
+
+def _with_scan_event_kind(
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    for item in items:
+        item["event_kind"] = classify_scan_event(
+            item.get("status"), item.get("errors")
+        )
+    return items
+
+
 def get_recent_events(
     conn: sqlite3.Connection, limit: int = 10
 ) -> dict[str, list[dict[str, Any]]]:
@@ -2904,22 +2960,18 @@ def get_recent_events(
             "new_listings, search_id FROM scan_history "
             "WHERE status = 'success' ORDER BY id DESC LIMIT ?"
         ),
-        "scan_events": rows(
-            """
-            SELECT id, started_at, finished_at, status, errors, cards_found,
-                   new_listings, search_id,
-                   COALESCE(finished_at, started_at) AS event_at,
-                   CASE
-                     WHEN status IN ('failed', 'error')
-                       OR (errors IS NOT NULL AND errors NOT IN ('[]', ''))
-                     THEN 'error'
-                     ELSE 'success'
-                   END AS event_kind
-            FROM scan_history
-            WHERE status IN ('success', 'failed', 'error')
-            ORDER BY COALESCE(finished_at, started_at) DESC, id DESC
-            LIMIT ?
-            """
+        "scan_events": _with_scan_event_kind(
+            rows(
+                """
+                SELECT id, started_at, finished_at, status, errors, cards_found,
+                       new_listings, search_id,
+                       COALESCE(finished_at, started_at) AS event_at
+                FROM scan_history
+                WHERE status IN ('success', 'failed', 'error')
+                ORDER BY COALESCE(finished_at, started_at) DESC, id DESC
+                LIMIT ?
+                """
+            )
         ),
     }
 

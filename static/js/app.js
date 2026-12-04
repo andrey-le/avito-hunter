@@ -232,12 +232,22 @@ function fmtDate(value) {
   return escapeHtml(text);
 }
 
+function fmtDateOnly(value) {
+  // Publication dates are often stored with day precision (00:00:00).  Show
+  // them as a date, not as a misleading midnight timestamp.
+  if (!value) return "—";
+  const text = String(value);
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (match) return escapeHtml(match[1]);
+  return escapeHtml(text);
+}
+
 function publishedDate(item) {
   // The dashboard shows when the listing was published, not when it was
   // first discovered.  Fall back to Avito's visible relative text, then to a
   // dash; never silently substitute first_seen_at.
   if (!item) return "—";
-  if (item.published_at) return fmtDate(item.published_at);
+  if (item.published_at) return fmtDateOnly(item.published_at);
   if (item.published_at_text) return fmt(item.published_at_text);
   return "—";
 }
@@ -574,14 +584,20 @@ function dashboardActivity(data) {
   const items = [];
   (e.scan_events || []).forEach((x) => {
     const isError = x.event_kind === "error";
+    const isWarning = x.event_kind === "warning";
+    const result = `карточек ${x.cards_found ?? 0} · новых ${x.new_listings ?? 0}`;
+    const errorText = scanErrorText(x.errors);
+    const detail = isError
+      ? `${fmtDate(x.event_at)} · ${errorText || x.status || "Ошибка"}`
+      : isWarning
+        ? `${fmtDate(x.event_at)} · ${result} · ${errorText || "предупреждение"}`
+        : `${fmtDate(x.event_at)} · ${result}`;
     items.push({
-      kind: isError ? "error" : "success",
-      priority: isError ? 0 : 2,
+      kind: isError ? "error" : isWarning ? "warning" : "success",
+      priority: isError ? 0 : isWarning ? 1 : 2,
       at: x.event_at,
       title: `Запуск #${x.id}: ${x.status}`,
-      detail: isError
-        ? `${fmtDate(x.event_at)} · ${String(x.errors || x.status || "Ошибка")}`
-        : `${fmtDate(x.event_at)} · карточек ${x.cards_found ?? 0} · новых ${x.new_listings ?? 0}`,
+      detail,
       hasDate: true,
     });
   });
@@ -640,13 +656,15 @@ function renderDashboardActivity(data) {
   root.innerHTML = errorLine + items.map((item) => {
     const badge = item.kind === "error"
       ? `<span class="badge danger">ошибка</span>`
-      : item.kind === "success"
-        ? `<span class="badge ok">сбор</span>`
-        : item.kind === "price"
-          ? `<span class="badge info">цена</span>`
-          : item.kind === "reservation"
-            ? `<span class="badge warn">резерв</span>`
-            : `<span class="badge unknown">новое</span>`;
+      : item.kind === "warning"
+        ? `<span class="badge ok">успех</span> <span class="badge warn">предупреждение</span>`
+        : item.kind === "success"
+          ? `<span class="badge ok">сбор</span>`
+          : item.kind === "price"
+            ? `<span class="badge info">цена</span>`
+            : item.kind === "reservation"
+              ? `<span class="badge warn">резерв</span>`
+              : `<span class="badge unknown">новое</span>`;
     const meta = item.hasDate
       ? item.detail
       : `${fmtDate(item.at)} · ${escapeHtml(item.detail)}`;
@@ -1037,7 +1055,7 @@ async function loadListings(pageNumber = 1) {
     const detailUrl = `/listings/${encodeURIComponent(x.avito_id)}`;
     const avito = x.url ? avitoUrl(x.url) : "";
     const published = x.published_at
-      ? ` · опубл. ${fmtDate(x.published_at)}`
+      ? ` · опубл. ${fmtDateOnly(x.published_at)}`
       : "";
     return `
       <tr>
@@ -1109,7 +1127,7 @@ async function loadListingDetail() {
           <div class="item"><div class="label">Статус</div>${listingStatusDot(l.status)}</div>
           <div class="item"><div class="label">Цена</div>${fmt(l.price)}</div>
           <div class="item"><div class="label">Город</div>${fmt(l.location)}</div>
-          <div class="item"><div class="label">Публикация</div>${fmtDate(l.published_at)} (${fmt(l.published_at_precision)})</div>
+          <div class="item"><div class="label">Публикация</div>${fmtDateOnly(l.published_at)} (${fmt(l.published_at_precision)})</div>
           <div class="item"><div class="label">Источник даты</div>${fmt(l.published_at_source)} / ${fmt(l.published_at_confidence)}</div>
           <div class="item"><div class="label">Первое обнаружение</div>${fmtDate(l.first_seen_at)}</div>
           <div class="item"><div class="label">Последнее обнаружение</div>${fmtDate(l.last_seen_at)}</div>
@@ -1256,19 +1274,41 @@ function scanStatusBadge(status) {
   return `<span class="badge ${cls}">${escapeHtml(labels[status] || status || "—")}</span>`;
 }
 
-function scanErrors(errors) {
-  if (!errors) return "—";
-  let list = [];
+function isDiagnosticWarning(message) {
+  const text = String(message || "").trim().toLowerCase();
+  return (
+    text.startsWith("warning:") ||
+    text.includes("xhr/fetch returned 429") ||
+    text.includes("xhr/fetch 429")
+  );
+}
+
+function scanErrorList(errors) {
+  if (!errors) return [];
   try {
     const parsed = JSON.parse(errors);
-    list = Array.isArray(parsed) ? parsed.map(String) : [String(parsed)];
+    return (Array.isArray(parsed) ? parsed.map(String) : [String(parsed)])
+      .filter(Boolean);
   } catch (_) {
-    list = [String(errors)];
+    return [String(errors)].filter(Boolean);
   }
-  list = list.filter(Boolean);
+}
+
+function scanErrorText(errors) {
+  return scanErrorList(errors)
+    .map((item) => item.replace(/^warning:\s*/i, ""))
+    .join("; ");
+}
+
+function scanErrors(errors) {
+  const list = scanErrorList(errors);
   if (!list.length) return "—";
-  const text = list.join("; ");
-  return `<span class="badge danger" title="${escapeHtml(text)}">${escapeHtml(historyPreview(text, 60))}</span>`;
+  const text = list
+    .map((item) => item.replace(/^warning:\s*/i, ""))
+    .join("; ");
+  const warningOnly = list.every(isDiagnosticWarning);
+  const cls = warningOnly ? "warn" : "danger";
+  return `<span class="badge ${cls}" title="${escapeHtml(text)}">${escapeHtml(historyPreview(text, 60))}</span>`;
 }
 
 function resetScanFilters() {

@@ -1061,6 +1061,9 @@ def collect_page(
     document_responses: list[dict[str, Any]] = []
     api_responses: list[dict[str, Any]] = []
     errors: list[str] = []
+    # Non-fatal diagnostics (for example an auxiliary XHR 429) are kept apart
+    # from fatal errors so a successful collection is not reported as failed.
+    warnings: list[str] = []
 
     def on_response(response: Any) -> None:
         try:
@@ -1131,6 +1134,7 @@ def collect_page(
         "selector_counts": {},
         "missing_selectors": [],
         "errors": errors,
+        "warnings": warnings,
         "next_page_url": None,
         "html_path": None,
         "png_path": None,
@@ -1182,7 +1186,10 @@ def collect_page(
             for item in document_responses + api_responses
         )
         if any(item["status"] == 429 for item in api_responses):
-            errors.append("XHR/fetch returned 429; no retry attempted")
+            # An auxiliary XHR/fetch 429 does not invalidate the page: the
+            # document and the cards were already loaded.  Keep it as a
+            # diagnostic warning, not as a fatal collection error.
+            warnings.append("XHR/fetch returned 429; no retry attempted")
 
         block_reason = detect_block(page, final_status)
         result["blocked"] = bool(block_reason)
@@ -1469,6 +1476,8 @@ def print_page_report(page_result: dict[str, Any]) -> None:
         print("  FATAL: страница/браузер закрылись во время сбора")
     if page_result.get("errors"):
         print("  ошибки: " + "; ".join(page_result["errors"]))
+    if page_result.get("warnings"):
+        print("  предупреждения: " + "; ".join(page_result["warnings"]))
     if page_result.get("missing_selectors"):
         print("  не найдены селекторы: " + ", ".join(page_result["missing_selectors"]))
 
@@ -1802,6 +1811,7 @@ def main() -> int:
                         page_result.get("blocked")
                         or page_result.get("fatal")
                         or page_result.get("errors")
+                        or page_result.get("warnings")
                     ):
                         copy_diagnostics(page_result, diagnostics_dir)
 
@@ -2175,9 +2185,17 @@ def main() -> int:
                     for page_stat in page_stats
                     for error in page_stat["errors"]
                 ]
+                # Diagnostics are stored in the existing scan_history.errors
+                # column with an explicit prefix so the dashboard and history
+                # can tell them apart from fatal errors without a migration.
+                page_warnings = [
+                    f"warning: {warning}"
+                    for page_stat in page_stats
+                    for warning in page_stat.get("warnings", [])
+                ]
                 scan_state["cards_found"] = overall_cards_in_dom
                 scan_state["duplicates"] = overall_duplicates
-                scan_state["errors"] = list(page_errors)
+                scan_state["errors"] = list(page_errors) + page_warnings
 
                 if fatal_pages:
                     scan_state["errors"].extend(
@@ -2215,7 +2233,8 @@ def main() -> int:
                             "updated_listings": import_stats["updated_listings"],
                             "price_changes": import_stats["price_changes"],
                             "status_changes": import_stats["status_changes"],
-                            "errors": page_errors + import_stats["errors"],
+                            "errors": scan_state["errors"]
+                            + import_stats["errors"],
                             "status": "success",
                         }
                     )

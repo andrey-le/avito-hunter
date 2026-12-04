@@ -802,6 +802,12 @@ Telegram — не отдельный маршрут, а блок внутри `/
 - на ≤ 900px таблица превращается в карточки через CSS (без дублирования JS),
   на ≤ 700px фильтры складываются в одну колонку.
 
+`first_seen_at` хранится и передаётся с полным временем и отображается в
+колонке «Обнаружено» как `YYYY-MM-DD HH:MM:SS` в часовом поясе приложения.
+Дата публикации (`published_at`) — отдельное событие; при дневной точности
+она показывается как дата без искусственного `00:00:00`. Исторические
+записи без времени не получают выдуманное значение.
+
 ### Поиски, AI-профили и История (UI-5)
 
 Три страницы приведены к общей системе UI-1–UI-4. Новых API и операций нет;
@@ -1483,6 +1489,7 @@ python tests\test_telegram.py
 python tests\test_maintenance.py
 python tests\test_dashboard_ui.py
 python tests\test_dashboard_events.py
+python tests\test_xhr_429_classification.py
 python tests\test_dashboard_overview.py
 python tests\test_dashboard_events_ui.py
 python tests\test_searches_ui.py
@@ -1493,6 +1500,7 @@ python tests\test_app_lifecycle.py
 python tests\test_listing_status.py
 python tests\test_listings_compact.py
 python tests\test_listings_page.py
+python tests\test_first_seen_display.py
 python tests\test_location.py
 python tests\test_telegram_filters.py
 python tests\test_telegram_ai_score.py
@@ -1525,7 +1533,7 @@ python tests\test_storage_maintenance.py
 python tests\test_storage_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI-2 каркас A–L: 143/143 passed. Dashboard UI-3 A–P: 92/92 passed. Объявления UI-4 A–P: 122/122 passed. UI-5 страницы A–N: 76/76 passed. Настройки UI-6 A–P: 79/79 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI-2 каркас A–L: 143/143 passed. Dashboard UI-3 A–P: 92/92 passed. Объявления UI-4 A–P: 122/122 passed. UI-5 страницы A–N: 76/76 passed. Настройки UI-6 A–P: 79/79 passed. XHR 429 A–J: 42/42 passed. Время обнаружения A–H: 26/26 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1830,6 +1838,19 @@ Avito отдаёт дату как относительный текст в `[da
 
 Если 429 приходит на основной документ, сбор останавливается. Если 429 приходит на XHR, но документ 200 и карточки есть, данные сохраняются, а ограничение фиксируется отдельно. Обход не применяется.
 
+**Классификация XHR 429.** Отдельный XHR/fetch 429 — это диагностическое
+предупреждение, а не фатальная ошибка сбора. Он попадает в `warnings`
+страницы, а в `scan_history.errors` сохраняется с префиксом
+`warning: XHR/fetch returned 429; no retry attempted`. Статус сбора остаётся
+`success`, если документ загрузился и карточки извлечены. Если из-за
+вспомогательного запроса не получены необходимые данные (например,
+`cards did not appear`), это остаётся настоящей ошибкой. Dashboard
+показывает успешный сбор с предупреждением жёлтым бейджем «предупреждение»
+рядом с зелёным «успех», а не красной ошибкой; история сохраняет `success`
+и диагностический текст. Старые записи с исходным текстом
+`XHR/fetch returned 429; no retry attempted` классифицируются так же, без
+переписывания истории.
+
 ### Дубли между страницами
 
 На широкой выдаче страница 3 может начинаться с карточек, которые уже были в конце страницы 2: лента, отсортированная по дате, сдвигается между запросами. В проверенном запуске было 3 таких ID. Модуль удаляет дубли по `data-item-id`, сохраняя `duplicates` и `duplicate_ids` в статистике.
@@ -1988,6 +2009,7 @@ python tests\test_telegram.py
 python tests\test_maintenance.py
 python tests\test_dashboard_ui.py
 python tests\test_dashboard_events.py
+python tests\test_xhr_429_classification.py
 python tests\test_dashboard_overview.py
 python tests\test_dashboard_events_ui.py
 python tests\test_searches_ui.py
@@ -1998,6 +2020,7 @@ python tests\test_app_lifecycle.py
 python tests\test_listing_status.py
 python tests\test_listings_compact.py
 python tests\test_listings_page.py
+python tests\test_first_seen_display.py
 python tests\test_location.py
 python tests\test_telegram_filters.py
 python tests\test_telegram_ai_score.py
