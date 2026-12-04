@@ -309,11 +309,6 @@ def test_f_no_host_timezone() -> None:
         "F: collector accepts --timezone",
         '"--timezone"' in source,
     )
-    runner = (ROOT / "publication_runner.py").read_text(encoding="utf-8")
-    check(
-        "F: runner passes timezone_name",
-        "timezone_name=timezone_name" in runner,
-    )
     scheduler_source = (ROOT / "scheduler.py").read_text(encoding="utf-8")
     check(
         "F: scheduler passes timezone_name",
@@ -424,54 +419,6 @@ def test_h_scheduler_command() -> None:
             "--timezone" in second
             and second[second.index("--timezone") + 1] == "America/New_York",
             str(second),
-        )
-
-
-# ----------------------------------------------------------------------
-# I — the publication runner passes the current timezone
-# ----------------------------------------------------------------------
-def test_i_publication_runner() -> None:
-    import publication_runner
-
-    with tempfile.TemporaryDirectory() as tmp:
-        conn, db_path = fresh_db(Path(tmp))
-        try:
-            avito_db.set_display_timezone(conn, "Europe/Helsinki")
-            avito_db.import_announcements(
-                conn,
-                [
-                    {
-                        "id": "tz-pub",
-                        "title": "TZ publication",
-                        "price": 100,
-                        "link": "https://www.avito.ru/item/tz-pub",
-                        "location": "Москва",
-                        "published_at": "2026-11-27T00:00:00+05:00",
-                        "published_at_text": "7 дней назад",
-                        "published_at_precision": "day",
-                        "published_at_source": "item-date",
-                        "published_at_confidence": "high",
-                        "date_candidates": [],
-                    }
-                ],
-                scan_id=1,
-            )
-        finally:
-            conn.close()
-
-        seen: list[dict] = []
-
-        def fetcher(avito_id, db_path, **kwargs):
-            seen.append(kwargs)
-            return {"ok": True}
-
-        runner = publication_runner.PublicationRunner(db_path, fetcher=fetcher)
-        runner.run_cycle()
-        check("I: fetcher called", len(seen) == 1, str(seen))
-        check(
-            "I: timezone passed",
-            seen and seen[0].get("timezone_name") == "Europe/Helsinki",
-            str(seen),
         )
 
 
@@ -690,7 +637,6 @@ def main() -> int:
     test_f_no_host_timezone()
     test_g_process_tz_independence()
     test_h_scheduler_command()
-    test_i_publication_runner()
     test_j_telegram_time()
     test_k_localize_payload()
     test_l_sorting()

@@ -254,13 +254,18 @@ function fmtDateOnly(value) {
 function fmtPublishedDate(item) {
   // Publication dates with day precision are stored as 00:00:00; show them as
   // a date.  Hour/minute precision carries a real time, so keep it.
+  // Only a date read from the listing detail page is exact; everything taken
+  // from the search page (relative dates, JSON-LD) is approximate and gets a
+  // leading "~".
   if (!item) return "—";
   if (item.published_at) {
     const precision = String(item.published_at_precision || "").toLowerCase();
+    const source = String(item.published_at_source || "").toLowerCase();
+    const prefix = source === "item-detail" ? "" : "~";
     if (precision && precision !== "day") {
-      return fmtDateMinute(item.published_at);
+      return `${prefix}${fmtDateMinute(item.published_at)}`;
     }
-    return fmtDateOnly(item.published_at);
+    return `${prefix}${fmtDateOnly(item.published_at)}`;
   }
   if (item.published_at_text) return fmt(item.published_at_text);
   return "—";
@@ -1160,9 +1165,6 @@ async function loadListingDetail() {
           <div class="item"><div class="label">Готов к отправке</div>${triBadge(l.ready_to_ship)}</div>
           <div class="item"><div class="label">Ссылка</div><a href="${escapeHtml(avitoUrl(l.url))}" target="_blank" rel="noopener">Открыть Avito</a></div>
         </div>
-        <div class="actions">
-          <button type="button" class="btn secondary small" id="refresh-publication">Обновить время публикации</button>
-        </div>
         <p class="muted">Поиски: ${fmt(l.search_names)}</p>
       </div>
       <div class="panel" id="ai-analysis-panel">
@@ -1176,31 +1178,8 @@ async function loadListingDetail() {
       <div class="panel"><h2>Поисковые запросы</h2>${renderHistoryTable(data.searches, ["search_id", "search_name", "first_found_at", "last_found_at"])}</div>
     `;
     $("#ai-analyze-button")?.addEventListener("click", () => runListingAIAnalysis(l.avito_id));
-    $("#refresh-publication")?.addEventListener("click", () => refreshPublication(l.avito_id));
   } catch (error) {
     root.innerHTML = `<p class="muted">${escapeHtml(error.message)}</p>`;
-  }
-}
-
-async function refreshPublication(avitoId) {
-  const button = $("#refresh-publication");
-  if (button) {
-    button.disabled = true;
-    button.textContent = "Обновляю…";
-  }
-  try {
-    await api(`/api/listings/${encodeURIComponent(avitoId)}/refresh-publication`, {
-      method: "POST",
-    });
-    await loadListingDetail();
-  } catch (error) {
-    alert(error.message);
-  } finally {
-    const current = $("#refresh-publication");
-    if (current) {
-      current.disabled = false;
-      current.textContent = "Обновить время публикации";
-    }
   }
 }
 

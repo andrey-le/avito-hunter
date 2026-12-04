@@ -42,7 +42,6 @@ flowchart TD
 | AI-схема | `ai_analysis.py` | Промпт, JSON-схема, валидация результата |
 | AI-сервис | `ai_analysis_service.py` | Ручной анализ, выбор профиля, блокировки, сохранение |
 | Авто-AI | `ai_auto_analysis.py` | Фоновый поток автоматического анализа |
-| Публикация | `publication_runner.py` | Фоновый поток точного времени публикации |
 | Telegram | `telegram_notifier.py` | Outbox, фильтры, отправка, история |
 | Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
 | Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
@@ -92,13 +91,10 @@ Tracing и metrics не отключаются. На старых FastAPI без
 | Основной поток | `app.py` | uvicorn, HTTP-запросы, lifespan |
 | `scheduler` | `SchedulerManager.start()` | цикл очереди, сбор, Telegram outbox |
 | `avito-ai-auto` | `AutoAnalysisRunner.start()` | автоматический AI-анализ после сбора |
-| `avito-publication` | `PublicationRunner.start()` в `app.py` | точное время публикации из карточки объявления |
 | Дочерний процесс сборщика | `CollectorRunner` | `public_search_probe.py` с Chromium |
 
-Сборщик и `PublicationRunner` открывают браузер. Web UI никогда не запускает
-Playwright внутри HTTP-запроса. `PublicationRunner` использует тот же
-`run_guard`, что и Scheduler, поэтому два браузера одновременно не
-запускаются. AI-анализ также не выполняется в процессе сборщика: он
+Браузер открывает только сборщик. Web UI никогда не запускает Playwright
+внутри HTTP-запроса. AI-анализ также не выполняется в процессе сборщика: он
 запускается после записи результатов в SQLite.
 
 ## Взаимодействие Web UI, Scheduler и Collector
@@ -178,8 +174,7 @@ Playwright внутри HTTP-запроса. `PublicationRunner` использ�
 ## Каталог данных
 
 `app_paths.py` — единственный источник путей. `app.py` разрешает их один раз и
-передаёт `PathConfig` в `SchedulerManager`, `web_app.create_app()` и
-`PublicationRunner`.
+передаёт `PathConfig` в `SchedulerManager` и `web_app.create_app()`.
 
 Приоритет:
 
@@ -267,8 +262,6 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
   значение из SQLite перед каждым запуском, поэтому смена настройки
   применяется без перезапуска. Без флага сборщик читает `display_timezone`
   из базы, а при недоступной базе использует значение по умолчанию.
-- `PublicationRunner` передаёт тот же часовой пояс в
-  `collect_detail_publication()`.
 - Некорректное значение настройки не приводит к падению: используется
   значение по умолчанию, а в лог `avito_time` пишется одно предупреждение на
   каждое неверное значение.
@@ -282,7 +275,7 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
 | Страницы | `/`, `/searches`, `/listings`, `/listings/{id}`, `/scheduler`, `/history`, `/settings`, `/ai-profiles` |
 | Статистика | `/api/stats` |
 | Поиски | `/api/searches`, `/api/searches/{id}`, `/enable`, `/disable`, `/run` |
-| Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history`, `/refresh-publication` |
+| Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history` |
 | AI | `/api/settings/ai`, `/api/settings/ai/auto`, `/api/ai/profiles`, `/api/listings/{id}/ai-analysis`, `/api/ai/stats` |
 | Telegram | `/api/settings/telegram`, `/api/telegram/status`, `/history`, `/check`, `/test`, `/outbox/{id}/retry` |
 | Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |

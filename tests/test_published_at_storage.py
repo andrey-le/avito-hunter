@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Tests for exact publication time extraction and storage."""
+"""Tests for stored publication dates and JSON-LD preference.
+
+The collector no longer opens listing detail pages, so only the storage
+contract (manual ``set-published-at``) and the search-page JSON-LD preference
+are covered here.
+"""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,62 +21,11 @@ import avito_db  # noqa: E402
 import public_search_probe  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
-REFERENCE = datetime(2026, 12, 4, 10, 0, tzinfo=timezone(timedelta(hours=5)))
 
 
 def check(name: str, condition: bool, details: str = "") -> None:
     RESULTS.append((name, bool(condition), details))
     print(("PASS" if condition else "FAIL"), name, details)
-
-
-def parse(text: str):
-    return public_search_probe.parse_detail_publication(text, REFERENCE)
-
-
-def test_parser() -> None:
-    cases = [
-        (
-            "№ 8504730810 · вчера в 15:40 · 76 просмотров (+10 сегодня)",
-            "2026-12-03T15:40:00+05:00",
-            "вчера в 15:40",
-        ),
-        (
-            "№ 8504730810 · сегодня в 09:05 · 3 просмотра",
-            "2026-12-04T09:05:00+05:00",
-            "сегодня в 09:05",
-        ),
-        (
-            "№ 8504730810 · 3 декабря в 18:20 · 10 просмотров",
-            "2026-12-03T18:20:00+05:00",
-            "3 декабря в 18:20",
-        ),
-        (
-            "№ 8504730810 · 03.12.2026, 15:40 · 10 просмотров",
-            "2026-12-03T15:40:00+05:00",
-            "03.12.2026, 15:40",
-        ),
-        (
-            "№ 8504730810 · 3 дня назад в 15:40 · 10 просмотров",
-            "2026-12-01T15:40:00+05:00",
-            "3 дня назад в 15:40",
-        ),
-    ]
-    for text, expected_at, expected_text in cases:
-        parsed = parse(text)
-        check(
-            f"parse: {expected_text}",
-            parsed is not None
-            and parsed["published_at"] == expected_at
-            and parsed["published_at_text"] == expected_text
-            and parsed["published_at_precision"] == "minute"
-            and parsed["published_at_source"] == "item-detail",
-            str(parsed),
-        )
-    check("parse: no footer", parse("обычная страница без строки") is None)
-    check(
-        "parse: invalid time",
-        parse("№ 1 · вчера в 25:99 · 1 просмотр") is None,
-    )
 
 
 def make_db(directory: Path) -> sqlite3.Connection:
@@ -200,22 +152,6 @@ def test_storage() -> None:
             conn.close()
 
 
-def test_cli() -> None:
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "public_search_probe.py"), "--help"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
-    check(
-        "cli: --detail-avito-id",
-        result.returncode == 0 and "--detail-avito-id" in result.stdout,
-        result.stdout[-300:],
-    )
-
-
 def test_json_ld_preference() -> None:
     prefer = public_search_probe.prefer_recent_json_ld_date
     check(
@@ -256,9 +192,7 @@ def test_json_ld_preference() -> None:
 
 
 def main() -> int:
-    test_parser()
     test_storage()
-    test_cli()
     test_json_ld_preference()
     failed = [item for item in RESULTS if not item[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(failed)}/{len(RESULTS)} passed")

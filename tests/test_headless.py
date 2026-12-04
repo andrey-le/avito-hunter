@@ -69,7 +69,6 @@ class FakePopen:
 
 
 def main() -> int:
-    os.environ["AVITO_DISABLE_PUBLICATION_RUNNER"] = "1"
     # A — Playwright launch options.
     default = public_search_probe.browser_launch_kwargs(True, extra_args=[])
     check("A: default headless", default["headless"] is True, str(default))
