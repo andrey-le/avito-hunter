@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import socketserver
 import sys
+import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -231,12 +234,50 @@ def test_switching_policy() -> None:
     check("E: direct does not switch", not pm.should_switch(8, "proxy", False))
 
 
+class SilentProxyHandler(socketserver.BaseRequestHandler):
+    """Accept TCP but never answer the SOCKS5 greeting."""
+
+    def handle(self):
+        try:
+            self.request.settimeout(10)
+            while True:
+                data = self.request.recv(1024)
+                if not data:
+                    break
+        except OSError:
+            pass
+
+
+def test_socks5_hard_timeout() -> None:
+    server = socketserver.ThreadingTCPServer(
+        ("127.0.0.1", 0), SilentProxyHandler
+    )
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        entry = pm.parse_proxy_line(f"socks5://127.0.0.1:{port}")
+        started = time.monotonic()
+        result = pm.check_proxy(entry, timeout=1)
+        elapsed = time.monotonic() - started
+        check(
+            "F: socks5 hard timeout",
+            result["status"] == "timeout" and elapsed < 5,
+            f"{result} {elapsed:.2f}s",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main() -> int:
     test_parser()
     test_check()
     test_sanitize()
     test_modes()
     test_switching_policy()
+    test_socks5_hard_timeout()
     failed = [item for item in RESULTS if not item[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if failed:

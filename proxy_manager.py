@@ -8,6 +8,7 @@ only receive the server part (``scheme://host:port``) without credentials.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from dataclasses import dataclass, replace
@@ -181,48 +182,36 @@ def _proxy_url(entry: ProxyEntry) -> str:
     return f"{entry.scheme}://{auth}@{entry.host}:{entry.port}"
 
 
-def check_proxy(
-    entry: ProxyEntry,
-    timeout: int = DEFAULT_CHECK_TIMEOUT,
-    client_factory: Callable[[str, int], Any] | None = None,
-) -> dict[str, Any]:
-    """Check one proxy against a neutral HTTPS URL (never Avito)."""
-    if not entry.valid:
+def _result_from_response(response: Any) -> dict[str, Any]:
+    status_code = int(getattr(response, "status_code", 0))
+    if status_code == 407:
         return {
             "ok": False,
-            "status": "invalid",
-            "error": entry.error or "Некорректный адрес",
+            "status": "auth_error",
+            "error": "Прокси требует авторизацию",
         }
-    proxy_url = _proxy_url(entry)
-    client = None
-    try:
-        if client_factory is not None:
-            client = client_factory(proxy_url, timeout)
-        else:
-            client = httpx.Client(
-                proxy=proxy_url,
-                timeout=timeout,
-                follow_redirects=True,
-            )
-        response = client.get(CHECK_URL)
-        status_code = int(getattr(response, "status_code", 0))
-        if status_code == 407:
-            return {
-                "ok": False,
-                "status": "auth_error",
-                "error": "Прокси требует авторизацию",
-            }
-        if status_code >= 400:
-            return {
-                "ok": False,
-                "status": "http_error",
-                "error": f"HTTP {status_code}",
-            }
+    if status_code >= 400:
         return {
-            "ok": True,
-            "status": "ok",
-            "http_status": status_code,
+            "ok": False,
+            "status": "http_error",
+            "error": f"HTTP {status_code}",
         }
+    return {
+        "ok": True,
+        "status": "ok",
+        "http_status": status_code,
+    }
+
+
+def _check_proxy_sync(
+    entry: ProxyEntry,
+    timeout: int,
+    client_factory: Callable[[str, int], Any],
+) -> dict[str, Any]:
+    proxy_url = _proxy_url(entry)
+    client = client_factory(proxy_url, timeout)
+    try:
+        return _result_from_response(client.get(CHECK_URL))
     except httpx.TimeoutException:
         return {
             "ok": False,
@@ -254,11 +243,89 @@ def check_proxy(
             "error": sanitize_proxy_text(exc),
         }
     finally:
-        if client is not None and client_factory is None:
-            try:
-                client.close()
-            except Exception:
-                pass
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+async def _check_proxy_async(
+    entry: ProxyEntry, timeout: int
+) -> dict[str, Any]:
+    proxy_url = _proxy_url(entry)
+    async with httpx.AsyncClient(
+        proxy=proxy_url,
+        timeout=timeout,
+        follow_redirects=True,
+    ) as client:
+        response = await asyncio.wait_for(
+            client.get(CHECK_URL), timeout=timeout
+        )
+        return _result_from_response(response)
+
+
+def _check_proxy_async_run(
+    entry: ProxyEntry, timeout: int
+) -> dict[str, Any]:
+    try:
+        return asyncio.run(_check_proxy_async(entry, timeout))
+    except asyncio.TimeoutError:
+        return {
+            "ok": False,
+            "status": "timeout",
+            "error": "Таймаут соединения с прокси",
+        }
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "status": "timeout",
+            "error": "Таймаут соединения с прокси",
+        }
+    except httpx.ProxyError as exc:
+        return {
+            "ok": False,
+            "status": "connection_error",
+            "error": sanitize_proxy_text(exc),
+        }
+    except httpx.ConnectError as exc:
+        return {
+            "ok": False,
+            "status": "connection_error",
+            "error": sanitize_proxy_text(exc),
+        }
+    except httpx.InvalidURL:
+        return {
+            "ok": False,
+            "status": "invalid",
+            "error": "Некорректный URL прокси",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status": "error",
+            "error": sanitize_proxy_text(exc),
+        }
+
+
+def check_proxy(
+    entry: ProxyEntry,
+    timeout: int = DEFAULT_CHECK_TIMEOUT,
+    client_factory: Callable[[str, int], Any] | None = None,
+) -> dict[str, Any]:
+    """Check one proxy against a neutral HTTPS URL (never Avito).
+
+    The async client plus ``asyncio.wait_for`` enforces a hard timeout even
+    when a SOCKS5 proxy accepts TCP but never answers the SOCKS handshake.
+    """
+    if not entry.valid:
+        return {
+            "ok": False,
+            "status": "invalid",
+            "error": entry.error or "Некорректный адрес",
+        }
+    if client_factory is not None:
+        return _check_proxy_sync(entry, timeout, client_factory)
+    return _check_proxy_async_run(entry, timeout)
 
 
 def check_proxy_list(
