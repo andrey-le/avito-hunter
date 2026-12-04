@@ -2003,6 +2003,28 @@ a.dashboard-stat:hover {
 .settings-section-head p { margin: 0; font-size: var(--text-sm); }
 .settings-section .panel { margin-bottom: 0; }
 .settings-section .panel h3 { margin-top: 0; }
+.settings-section .panel,
+.settings-section .panel.narrow {
+  width: 100%;
+  max-width: 960px;
+}
+
+.settings-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+.settings-form-grid > .full { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  .settings-form-grid { grid-template-columns: 1fr; }
+}
+
+.settings-subsection {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+  margin-top: var(--space-3);
+}
+.settings-subsection h3 { margin-top: 0; }
 
 .settings-links {
   display: flex;

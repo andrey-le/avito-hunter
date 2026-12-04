@@ -545,7 +545,7 @@
               <label class="checkbox"><input id="telegram-notify-errors" type="checkbox"> Ошибки поиска</label>
               <label class="checkbox"><input id="telegram-notify-429" type="checkbox"> HTTP 429</label>
             </div>
-            <div class="panel">
+            <div class="settings-subsection">
               <h3>Фильтрация уведомлений</h3>
               <p class="muted">Применяется только к уведомлениям о новых объявлениях. Объявления сохраняются в базе и остаются в Web UI. Неизвестный статус не считается положительным.</p>
               <div class="toggle-grid">
@@ -562,12 +562,12 @@
               <button type="button" class="btn danger" id="telegram-clear">Очистить</button>
             </div>
           </form>
-          <div class="panel">
-            <h3>Очередь Telegram</h3>
-            <div id="telegram-queue" class="stats-grid"></div>
-            <p class="muted" id="telegram-last-error"></p>
-            <p class="muted" id="telegram-last-filtered"></p>
-          </div>
+        </div>
+        <div class="panel">
+          <h3>Очередь Telegram</h3>
+          <div id="telegram-queue" class="stats-grid"></div>
+          <p class="muted" id="telegram-last-error"></p>
+          <p class="muted" id="telegram-last-filtered"></p>
         </div>
         <div class="panel telegram-history-panel">
           <h3>История Telegram</h3>
@@ -707,17 +707,19 @@
               <code>socks5://</code>, <code>http://</code> и
               <code>https://</code>.
             </p>
-            <label>Режим подключения
-              <select id="proxy-mode">
-                <option value="direct">Прямое подключение</option>
-                <option value="manual">Один выбранный прокси</option>
-                <option value="auto">Автоматически по порядку</option>
-                <option value="auto_wrap">Автоматически с возвратом к началу</option>
-              </select>
-            </label>
-            <label id="proxy-selected-row">Прокси
-              <select id="proxy-selected"></select>
-            </label>
+            <div class="settings-form-grid">
+              <label>Режим подключения
+                <select id="proxy-mode">
+                  <option value="direct">Прямое подключение</option>
+                  <option value="manual">Один выбранный прокси</option>
+                  <option value="auto">Автоматически по порядку</option>
+                  <option value="auto_wrap">Автоматически с возвратом к началу</option>
+                </select>
+              </label>
+              <label id="proxy-selected-row">Прокси
+                <select id="proxy-selected"></select>
+              </label>
+            </div>
             <p class="muted" id="proxy-position"></p>
             <p class="muted" id="proxy-last"></p>
             <p class="muted" id="proxy-status"></p>
