@@ -47,6 +47,12 @@ flowchart TD
 | Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
 | Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
 
+FastAPI создаётся с `telemetry={"logs": False}`: встроенное
+OpenTelemetry-логирование FastAPI не используется приложением и несовместимо
+с `opentelemetry-api` 1.46 (там аргументы `get_logger` стали keyword-only).
+Tracing и metrics не отключаются. На старых FastAPI без параметра `telemetry`
+ключ не передаётся.
+
 ## Жизненный цикл
 
 ### Запуск `python app.py`

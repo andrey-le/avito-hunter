@@ -7,6 +7,7 @@ the existing scheduler process, which keeps a single sequential collector.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -303,6 +304,23 @@ def stop_scheduler_process(
     return True
 
 
+def _fastapi_telemetry_kwargs() -> dict[str, Any]:
+    """Disable FastAPI's built-in OpenTelemetry logging when it exists.
+
+    FastAPI 0.165+ records validation failures and unhandled exceptions through
+    ``opentelemetry._logs.get_logger``.  That call is incompatible with
+    ``opentelemetry-api`` 1.46, where the version and provider arguments became
+    keyword-only, so every HTTP request fails with ``TypeError``.  Avito Hunter
+    uses its own ``logging`` setup and never consumes FastAPI's telemetry logs,
+    so only the logs integration is disabled; tracing and metrics keep their
+    defaults.  Older FastAPI versions have no such integration and no
+    ``telemetry`` argument, so the keyword is omitted there.
+    """
+    if "telemetry" not in inspect.signature(FastAPI.__init__).parameters:
+        return {}
+    return {"telemetry": {"logs": False}}
+
+
 def create_app(
     db_path: str | Path | None = None,
     start_scheduler: bool = False,
@@ -404,6 +422,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         lifespan=lifespan,
+        **_fastapi_telemetry_kwargs(),
     )
     app.state.db_path = resolved_db
     app.state.scheduler_manager = manager
