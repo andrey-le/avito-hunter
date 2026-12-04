@@ -1,0 +1,4 @@
+# Shell scripts must keep LF so they run on Linux and macOS.
+*.sh text eol=lf
+# Batch files are checked out with CRLF for cmd.exe.
+*.bat text eol=crlf

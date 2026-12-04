@@ -226,6 +226,39 @@ python -m playwright install chromium
 xattr -dr com.apple.quarantine ~/Library/Caches/ms-playwright
 ```
 
+## Быстрый запуск
+
+Если виртуальное окружение уже создано (см. «Установка»), приложение можно
+запустить без ручной активации `.venv`.
+
+Linux/macOS:
+
+```bash
+./start.sh
+```
+
+Windows:
+
+```bat
+start.bat
+```
+
+Аргументы передаются как есть:
+
+```bash
+./start.sh --port 8080
+./start.sh --data-dir ./data --no-scheduler
+```
+
+```bat
+start.bat --port 8080
+start.bat --data-dir .\data --no-scheduler
+```
+
+Скрипты не создают и не изменяют окружение, настройки, БД и каталоги данных.
+Если `.venv` отсутствует, они показывают команды установки и завершаются с
+кодом 1. Код завершения приложения передаётся вызывающей оболочке.
+
 ## Запуск
 
 Основная команда:
