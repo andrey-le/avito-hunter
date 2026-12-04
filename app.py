@@ -15,6 +15,8 @@ from pathlib import Path
 
 import uvicorn
 
+import avito_db
+import publication_runner
 import scheduler as scheduler_module
 import scheduler_manager as scheduler_manager_module
 import web_app
@@ -116,6 +118,22 @@ def main() -> int:
             )
             return 2
 
+    init_conn = avito_db.connect(db_path)
+    try:
+        avito_db.init_db(init_conn)
+    finally:
+        init_conn.close()
+
+    publication = None
+    if manager is not None:
+        publication = publication_runner.PublicationRunner(
+            db_path=db_path,
+            logger=logger,
+            run_guard=manager.run_guard,
+            poll_seconds=30,
+        )
+        publication.start()
+
     app = web_app.create_app(
         db_path=db_path,
         scheduler_manager=manager,
@@ -139,6 +157,8 @@ def main() -> int:
         )
         return 1
     finally:
+        if publication is not None:
+            publication.stop()
         for handler in list(logger.handlers):
             try:
                 handler.close()

@@ -938,6 +938,33 @@ def normalize_tri_state(value: Any) -> bool | None:
     return None
 
 
+def prefer_recent_json_ld_date(
+    published_at: str | None,
+    precision: str | None,
+    candidate_at: str | None,
+    candidate_precision: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Prefer a more recent JSON-LD date over an older relative item-date.
+
+    Avito's search card can show the original publication date ("7 дней
+    назад") while the listing was bumped today; JSON-LD ``validFrom`` then
+    points to the bump date.  Only replace a day/week/month/year item-date
+    when the JSON-LD date is at least two days newer.
+    """
+    if not published_at or not candidate_at:
+        return published_at, precision, None
+    if precision not in ("day", "week", "month", "year"):
+        return published_at, precision, None
+    try:
+        primary = datetime.fromisoformat(published_at)
+        candidate = datetime.fromisoformat(candidate_at)
+    except ValueError:
+        return published_at, precision, None
+    if (candidate.date() - primary.date()).days < 2:
+        return published_at, precision, None
+    return candidate_at, candidate_precision or "day", "json_ld.validFrom"
+
+
 def normalize_announcements(
     raw: list[dict[str, Any]],
     reference: datetime,
@@ -969,6 +996,8 @@ def normalize_announcements(
             )
 
         candidate_text = json_ld_dates.get(item_id) if item_id else None
+        candidate_at = None
+        candidate_precision = None
         if candidate_text:
             candidate_at, candidate_precision = parse_published_at(
                 candidate_text, reference
@@ -984,6 +1013,20 @@ def normalize_announcements(
                     }
                 )
 
+        published_source = "item-date" if published_at else None
+        published_confidence = "high" if published_at else None
+        primary_at, primary_precision, primary_source = (
+            prefer_recent_json_ld_date(
+                published_at, precision, candidate_at, candidate_precision
+            )
+        )
+        if primary_source:
+            published_at = primary_at
+            precision = primary_precision
+            published_text = None
+            published_source = primary_source
+            published_confidence = "low"
+
         record = {
             "id": item_id,
             "title": item.get("title"),
@@ -996,8 +1039,8 @@ def normalize_announcements(
             "published_at": published_at,
             "published_at_text": published_text,
             "published_at_precision": precision,
-            "published_at_source": "item-date" if published_at else None,
-            "published_at_confidence": "high" if published_at else None,
+            "published_at_source": published_source,
+            "published_at_confidence": published_confidence,
             "date_candidates": candidates,
             "reserved": normalize_tri_state(item.get("reserved")),
             "reserved_text": item.get("reserved_text"),

@@ -216,10 +216,50 @@ def test_cli() -> None:
     )
 
 
+def test_json_ld_preference() -> None:
+    prefer = public_search_probe.prefer_recent_json_ld_date
+    check(
+        "json-ld: newer date wins",
+        prefer(
+            "2026-11-27T00:00:00+05:00",
+            "day",
+            "2026-12-04T00:00:00+05:00",
+            "day",
+        )
+        == ("2026-12-04T00:00:00+05:00", "day", "json_ld.validFrom"),
+    )
+    check(
+        "json-ld: one day is not enough",
+        prefer(
+            "2026-12-03T00:00:00+05:00",
+            "day",
+            "2026-12-04T00:00:00+05:00",
+            "day",
+        )
+        == ("2026-12-03T00:00:00+05:00", "day", None),
+    )
+    check(
+        "json-ld: minute precision kept",
+        prefer(
+            "2026-12-03T15:40:00+05:00",
+            "minute",
+            "2026-12-04T00:00:00+05:00",
+            "day",
+        )
+        == ("2026-12-03T15:40:00+05:00", "minute", None),
+    )
+    check(
+        "json-ld: no candidate",
+        prefer("2026-11-27T00:00:00+05:00", "day", None, None)
+        == ("2026-11-27T00:00:00+05:00", "day", None),
+    )
+
+
 def main() -> int:
     test_parser()
     test_storage()
     test_cli()
+    test_json_ld_preference()
     failed = [item for item in RESULTS if not item[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
     if failed:

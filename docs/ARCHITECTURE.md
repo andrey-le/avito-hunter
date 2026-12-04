@@ -40,6 +40,7 @@ flowchart TD
 | AI-схема | `ai_analysis.py` | Промпт, JSON-схема, валидация результата |
 | AI-сервис | `ai_analysis_service.py` | Ручной анализ, выбор профиля, блокировки, сохранение |
 | Авто-AI | `ai_auto_analysis.py` | Фоновый поток автоматического анализа |
+| Публикация | `publication_runner.py` | Фоновый поток точного времени публикации |
 | Telegram | `telegram_notifier.py` | Outbox, фильтры, отправка, история |
 | Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
 | Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
@@ -83,11 +84,14 @@ flowchart TD
 | Основной поток | `app.py` | uvicorn, HTTP-запросы, lifespan |
 | `scheduler` | `SchedulerManager.start()` | цикл очереди, сбор, Telegram outbox |
 | `avito-ai-auto` | `AutoAnalysisRunner.start()` | автоматический AI-анализ после сбора |
+| `avito-publication` | `PublicationRunner.start()` в `app.py` | точное время публикации из карточки объявления |
 | Дочерний процесс сборщика | `CollectorRunner` | `public_search_probe.py` с Chromium |
 
-Сборщик — единственный компонент, который открывает браузер. Web UI никогда не
-запускает Playwright внутри HTTP-запроса. AI-анализ также не выполняется в
-процессе сборщика: он запускается после записи результатов в SQLite.
+Сборщик и `PublicationRunner` открывают браузер. Web UI никогда не запускает
+Playwright внутри HTTP-запроса. `PublicationRunner` использует тот же
+`run_guard`, что и Scheduler, поэтому два браузера одновременно не
+запускаются. AI-анализ также не выполняется в процессе сборщика: он
+запускается после записи результатов в SQLite.
 
 ## Взаимодействие Web UI, Scheduler и Collector
 

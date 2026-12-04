@@ -402,6 +402,23 @@ def init_db(conn: sqlite3.Connection) -> None:
             """
         )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS publication_queue (
+                avito_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at DATETIME,
+                last_error TEXT,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_publication_queue_status "
+            "ON publication_queue(status, next_attempt_at)"
+        )
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)"
         )
         conn.execute(
@@ -609,6 +626,101 @@ def set_listing_published_at(
         "SELECT * FROM listings WHERE avito_id = ?", (avito_id,)
     ).fetchone()
     return dict(updated) if updated is not None else None
+
+
+# ----------------------------------------------------------------------
+# Publication-time queue (exact time from the listing detail page)
+# ----------------------------------------------------------------------
+def _enqueue_publication_row(
+    conn: sqlite3.Connection, avito_id: str, now: str
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO publication_queue(
+            avito_id, status, attempts, next_attempt_at,
+            created_at, updated_at
+        ) VALUES(?, 'pending', 0, ?, ?, ?)
+        """,
+        (avito_id, now, now, now),
+    )
+
+
+def enqueue_publication(
+    conn: sqlite3.Connection, avito_id: str, now: str | None = None
+) -> None:
+    """Queue a listing for an exact publication-time fetch."""
+    now = now or utcnow()
+    with conn:
+        _enqueue_publication_row(conn, avito_id, now)
+
+
+def list_publication_candidates(
+    conn: sqlite3.Connection,
+    now: str | None = None,
+    limit: int = 3,
+) -> list[Any]:
+    now = now or utcnow()
+    return conn.execute(
+        """
+        SELECT * FROM publication_queue
+        WHERE status IN ('pending', 'blocked')
+          AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+        ORDER BY created_at, avito_id
+        LIMIT ?
+        """,
+        (now, max(1, int(limit))),
+    ).fetchall()
+
+
+def mark_publication_result(
+    conn: sqlite3.Connection,
+    avito_id: str,
+    ok: bool,
+    error: str | None = None,
+    next_attempt_at: str | None = None,
+    max_attempts: int = 5,
+) -> None:
+    row = conn.execute(
+        "SELECT attempts FROM publication_queue WHERE avito_id = ?",
+        (avito_id,),
+    ).fetchone()
+    if row is None:
+        return
+    attempts = int(row["attempts"]) + 1
+    if ok:
+        status = "done"
+        next_attempt_at = None
+        error = None
+    elif attempts >= max(1, int(max_attempts)):
+        status = "failed"
+    else:
+        status = "blocked"
+    with conn:
+        conn.execute(
+            """
+            UPDATE publication_queue
+            SET status = ?, attempts = ?, next_attempt_at = ?,
+                last_error = ?, updated_at = ?
+            WHERE avito_id = ?
+            """,
+            (
+                status,
+                attempts,
+                next_attempt_at,
+                (error or "")[:500],
+                utcnow(),
+                avito_id,
+            ),
+        )
+
+
+def count_publication_pending(conn: sqlite3.Connection) -> int:
+    return int(
+        conn.execute(
+            "SELECT COUNT(*) FROM publication_queue "
+            "WHERE status IN ('pending', 'blocked')"
+        ).fetchone()[0]
+    )
 
 
 # Avito's link title uses the prepositional case ("в Москве"), while the image
@@ -1942,6 +2054,12 @@ def import_announcements(
                         raw_json,
                     ),
                 )
+                if (
+                    common["published_at_precision"]
+                    in ("day", "week", "month", "year")
+                    or common["published_at_source"] == "item-date"
+                ):
+                    _enqueue_publication_row(conn, avito_id, observed_at)
                 if price is not None:
                     conn.execute(
                         "INSERT INTO price_history(avito_id, price, observed_at) "
@@ -3473,6 +3591,21 @@ def main() -> int:
         "--text", help="Исходный текст Avito, например «вчера в 15:40»"
     )
 
+    enqueue_parser = subparsers.add_parser(
+        "enqueue-publication",
+        help="Поставить объявления в очередь точного времени публикации",
+    )
+    enqueue_parser.add_argument(
+        "--since",
+        help="Только объявления, впервые найденные после даты (ISO)",
+    )
+    enqueue_parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Максимум объявлений (0 — все)",
+    )
+
     args = parser.parse_args()
     conn = connect(args.db)
     try:
@@ -3492,6 +3625,28 @@ def main() -> int:
                 f"{updated['avito_id']}: {updated['published_at']} "
                 f"({updated['published_at_precision']})"
             )
+            return 0
+        if args.command == "enqueue-publication":
+            query = (
+                "SELECT avito_id FROM listings "
+                "WHERE (published_at_precision IN "
+                "('day', 'week', 'month', 'year') "
+                "OR published_at_source = 'item-date')"
+            )
+            params: list[Any] = []
+            if args.since:
+                query += " AND first_seen_at >= ?"
+                params.append(args.since)
+            query += " ORDER BY first_seen_at DESC"
+            if args.limit and args.limit > 0:
+                query += " LIMIT ?"
+                params.append(int(args.limit))
+            rows = conn.execute(query, params).fetchall()
+            now = utcnow()
+            for row in rows:
+                _enqueue_publication_row(conn, row["avito_id"], now)
+            conn.commit()
+            print(f"Поставлено в очередь: {len(rows)}")
             return 0
         if args.command == "init":
             print(f"База готова: {Path(args.db).resolve()}")
