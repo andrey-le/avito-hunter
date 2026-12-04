@@ -17,12 +17,13 @@ import sys
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
+import app_time
 import secret_store
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
-DEFAULT_TIMEZONE = "Europe/Moscow"
+DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
@@ -901,23 +902,31 @@ def _backup_database(db_path: str | Path) -> Path:
     db_path = Path(db_path).resolve()
     backups_dir = db_path.parent / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = backups_dir / f"{db_path.stem}_{stamp}_normalize_locations.db"
-    counter = 1
-    while backup_path.exists():
-        backup_path = backups_dir / (
-            f"{db_path.stem}_{stamp}_normalize_locations_{counter}.db"
-        )
-        counter += 1
     source = sqlite3.connect(str(db_path), timeout=30)
-    destination = sqlite3.connect(str(backup_path))
     try:
-        source.backup(destination)
-        # Keep the backup as a single self-contained file instead of a WAL DB.
-        destination.execute("PRAGMA journal_mode = DELETE")
-        destination.commit()
+        try:
+            tz = get_display_timezone(source)
+        except Exception:
+            tz = app_time.load_timezone(None)
+        stamp = app_time.now(tz).strftime("%Y%m%d_%H%M%S")
+        backup_path = backups_dir / (
+            f"{db_path.stem}_{stamp}_normalize_locations.db"
+        )
+        counter = 1
+        while backup_path.exists():
+            backup_path = backups_dir / (
+                f"{db_path.stem}_{stamp}_normalize_locations_{counter}.db"
+            )
+            counter += 1
+        destination = sqlite3.connect(str(backup_path))
+        try:
+            source.backup(destination)
+            # Keep the backup as a single self-contained file instead of a WAL DB.
+            destination.execute("PRAGMA journal_mode = DELETE")
+            destination.commit()
+        finally:
+            destination.close()
     finally:
-        destination.close()
         source.close()
     return backup_path
 
@@ -985,25 +994,21 @@ ISO_DATETIME_RE = re.compile(
 
 def is_valid_timezone(name: Any) -> bool:
     """Return True when *name* is a valid IANA timezone key."""
-    if not isinstance(name, str) or not name.strip():
-        return False
-    try:
-        ZoneInfo(name.strip())
-    except (ZoneInfoNotFoundError, ValueError, OSError):
-        return False
-    return True
+    return app_time.is_valid_timezone(name)
 
 
 def get_display_timezone_name(conn: sqlite3.Connection) -> str:
     """Return the saved IANA timezone or the default when it is invalid."""
     value = get_app_setting(conn, TIMEZONE_SETTING_KEY)
-    if is_valid_timezone(value):
+    if app_time.is_valid_timezone(value):
         return str(value).strip()
+    if value:
+        app_time.warn_invalid_timezone(value)
     return DEFAULT_TIMEZONE
 
 
 def get_display_timezone(conn: sqlite3.Connection) -> ZoneInfo:
-    return ZoneInfo(get_display_timezone_name(conn))
+    return app_time.load_timezone(get_display_timezone_name(conn))
 
 
 def set_display_timezone(conn: sqlite3.Connection, name: str) -> str:
@@ -1036,26 +1041,32 @@ def get_timezone_options() -> list[dict[str, str]]:
 
 
 def localize_datetime(value: Any, tz: ZoneInfo) -> Any:
-    """Convert one ISO-8601 timestamp to *tz* for display.
+    """Convert one ISO-8601 instant to *tz* for display.
 
     Non-timestamp values are returned unchanged.  Naive timestamps are treated
     as UTC.  The result keeps an explicit offset so the API stays unambiguous.
     """
     if not isinstance(value, str) or not ISO_DATETIME_RE.match(value):
         return value
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return value
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(tz).isoformat(timespec="seconds")
+    return app_time.localize_instant(value, tz)
 
 
 def localize_payload(value: Any, tz: ZoneInfo) -> Any:
-    """Recursively localize ISO timestamps in an API payload."""
+    """Recursively localize ISO timestamps in an API payload.
+
+    ``published_at`` is a source wall-clock value, not an instant: it keeps its
+    calendar date and clock time and only gets the current display offset.
+    Every other timestamp is an internal UTC instant and is converted.
+    """
     if isinstance(value, dict):
-        return {key: localize_payload(item, tz) for key, item in value.items()}
+        source_date = "published_at_precision" in value
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "published_at" and source_date:
+                result[key] = app_time.localize_source(item, tz)
+            else:
+                result[key] = localize_payload(item, tz)
+        return result
     if isinstance(value, (list, tuple)):
         return [localize_payload(item, tz) for item in value]
     return localize_datetime(value, tz)
@@ -3462,7 +3473,10 @@ def list_listings(
 
     order_by = {
         "first_seen_desc": "l.first_seen_at DESC, l.avito_id",
-        "published_desc": "l.published_at DESC, l.avito_id",
+        # ``published_at`` is a source wall-clock value; rows collected under
+        # different display timezones carry different offsets.  Comparing the
+        # wall-clock part keeps the visible order stable.
+        "published_desc": "substr(l.published_at, 1, 19) DESC, l.avito_id",
         "price_asc": "CAST(l.price AS INTEGER) ASC, l.avito_id",
         "price_desc": "CAST(l.price AS INTEGER) DESC, l.avito_id",
         "price_changed_desc": "l.last_price_change_at DESC, l.avito_id",

@@ -192,13 +192,13 @@ def test_c_listings_ui(browser) -> None:
     )
     check(
         "C: publication date without midnight",
-        "опубл. 2026-11-30" in by_title["Объявление fs-1"][1]
+        "опубл. 2026-12-01" in by_title["Объявление fs-1"][1]
         and "00:00:00" not in by_title["Объявление fs-1"][1],
         str(by_title["Объявление fs-1"]),
     )
     check(
         "C: hour-precision publication keeps time",
-        "опубл. 2026-12-01 12:37" in by_title["Объявление fs-5"][1],
+        "опубл. 2026-12-01 14:37" in by_title["Объявление fs-5"][1],
         str(by_title["Объявление fs-5"]),
     )
     context.close()
@@ -218,7 +218,7 @@ def test_d_detail_ui(browser) -> None:
     )
     check(
         "D: detail publication date",
-        "2026-11-30" in text and "2026-11-30 00:00:00" not in text,
+        "2026-12-01" in text and "2026-12-01 00:00:00" not in text,
         text[:500],
     )
     page.goto(BASE + "/listings/fs-5", wait_until="networkidle")
@@ -226,7 +226,7 @@ def test_d_detail_ui(browser) -> None:
     text = page.inner_text("#listing-detail")
     check(
         "D: detail hour-precision publication time",
-        "2026-12-01 12:37" in text,
+        "2026-12-01 14:37" in text,
         text[:500],
     )
     context.close()

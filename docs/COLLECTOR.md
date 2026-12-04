@@ -112,6 +112,7 @@ export AVITO_BROWSER_ARGS="--disable-gpu,--lang=ru-RU"
 | `--results-dir` | `results` | Каталог для HTML, PNG и JSON |
 | `--diagnostics-dir` | `results/diagnostics` | Каталог диагностических HTML/PNG |
 | `--db-path` | `avito_hunter.db` | Путь к SQLite |
+| `--timezone` | `display_timezone` из базы | IANA-часовой пояс для относительных дат |
 | `--timeout-ms` | `45000` | Таймаут навигации и ожиданий, мс |
 | `--wait-ms` | `5000` | Дополнительное ожидание после загрузки, мс |
 | `--page-delay-ms` | `5000` | Пауза между страницами; в режиме одной страницы не используется |

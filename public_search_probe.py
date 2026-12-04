@@ -28,12 +28,14 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 import avito_db
+import app_time
 import proxy_manager
 
 
@@ -407,12 +409,16 @@ def parse_published_at(
 
     match = re.match(r"(\d+)\s*(минут[аы]?|минуту|мин)\s+назад$", normalized)
     if match:
-        value = reference - timedelta(minutes=int(match.group(1)))
+        value = app_time.shift_instant(
+            reference, minutes=-int(match.group(1)), tz=reference.tzinfo
+        )
         return value.isoformat(timespec="seconds"), "minute"
 
     match = re.match(r"(\d+)\s*(час[а]?|часов|ч)\s+назад$", normalized)
     if match:
-        value = reference - timedelta(hours=int(match.group(1)))
+        value = app_time.shift_instant(
+            reference, hours=-int(match.group(1)), tz=reference.tzinfo
+        )
         return value.isoformat(timespec="seconds"), "hour"
 
     match = re.match(r"(\d+)\s*(день|дня|дней|д)\s+назад$", normalized)
@@ -441,6 +447,36 @@ def parse_published_at(
         return _date_iso(reference.date() - timedelta(days=1), reference.tzinfo), "day"
     if normalized == "позавчера":
         return _date_iso(reference.date() - timedelta(days=2), reference.tzinfo), "day"
+
+    match = re.match(
+        r"(\d{4})-(\d{2})-(\d{2})[t ](\d{2}):(\d{2})(?::(\d{2}))?"
+        r"(?:\.\d+)?(z|[+-]\d{2}:?\d{2})?$",
+        normalized,
+    )
+    if match:
+        year, month, day, hour, minute = (
+            int(match.group(index)) for index in range(1, 6)
+        )
+        second = int(match.group(6) or 0)
+        offset = match.group(7)
+        try:
+            value = datetime(year, month, day, hour, minute, second)
+        except ValueError:
+            return None, None
+        if offset:
+            if offset == "z":
+                value = value.replace(tzinfo=timezone.utc)
+            else:
+                sign = 1 if offset[0] == "+" else -1
+                digits = offset[1:].replace(":", "")
+                delta = timedelta(
+                    hours=int(digits[:2]), minutes=int(digits[2:])
+                )
+                value = value.replace(tzinfo=timezone(sign * delta))
+            value = value.astimezone(reference.tzinfo)
+        else:
+            value = value.replace(tzinfo=reference.tzinfo)
+        return value.isoformat(timespec="seconds"), "minute"
 
     match = re.match(r"(\d{4})-(\d{2})-(\d{2})$", normalized)
     if match:
@@ -1197,6 +1233,29 @@ def skipped_details(announcements: list[dict[str, Any]]) -> list[dict[str, Any]]
     return details
 
 
+def resolve_timezone(
+    timezone_name: str | None, db_path: str | Path | None = None
+) -> ZoneInfo:
+    """Resolve the application timezone for a collector process.
+
+    An explicit ``--timezone`` wins.  Otherwise the saved ``display_timezone``
+    is read from the database, so a manually started collector behaves like the
+    scheduler.  A missing or unreadable database falls back to the default.
+    """
+    if timezone_name:
+        return app_time.load_timezone(timezone_name)
+    if db_path is not None:
+        try:
+            conn = avito_db.connect(db_path)
+            try:
+                return avito_db.get_display_timezone(conn)
+            finally:
+                conn.close()
+        except Exception:
+            pass
+    return app_time.load_timezone(None)
+
+
 def collect_page(
     page: Any,
     page_number: int,
@@ -1205,8 +1264,10 @@ def collect_page(
     timeout_ms: int,
     wait_ms: int,
     debug_dom: bool = False,
+    reference: datetime | None = None,
 ) -> dict[str, Any]:
     """Collect one page and return its records plus diagnostics."""
+    reference = reference or app_time.now(app_time.load_timezone(None))
     document_responses: list[dict[str, Any]] = []
     api_responses: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -1453,7 +1514,6 @@ def collect_page(
 
         counts = selector_counts(page)
         raw = page.evaluate(EXTRACT_JS)
-        reference = datetime.now().astimezone()
         json_ld_dates = extract_json_ld_dates(page)
         announcements = normalize_announcements(raw, reference, json_ld_dates)
         date_verification = verify_date_order(announcements)
@@ -1754,6 +1814,7 @@ def _wait_for_detail_publication(
     db_path: Path,
     avito_id: str,
     timeout_seconds: int,
+    tz: ZoneInfo,
 ) -> dict[str, Any] | None:
     """Poll a visible page until the publication footer appears."""
     deadline = _time.monotonic() + max(1, int(timeout_seconds))
@@ -1763,7 +1824,7 @@ def _wait_for_detail_publication(
             body = page.inner_text("body")
         except PlaywrightError:
             continue
-        parsed = parse_detail_publication(body, datetime.now().astimezone())
+        parsed = parse_detail_publication(body, app_time.now(tz))
         if parsed is None:
             continue
         updated = _save_detail_publication(db_path, avito_id, parsed)
@@ -1782,6 +1843,7 @@ def collect_detail_publication(
     user_agent: str | None = None,
     manual_timeout_seconds: int = 600,
     proxy_index: int | None = None,
+    timezone_name: str | None = None,
 ) -> dict[str, Any]:
     """Open one listing detail page and store its exact publication time.
 
@@ -1790,7 +1852,11 @@ def collect_detail_publication(
     that page, parses the footer and updates the listing.  In visible mode a
     blocked page is left open so the user can solve the check; the function
     polls for the footer until ``manual_timeout_seconds`` expires.
+
+    ``timezone_name`` is the application timezone used to resolve relative
+    dates; when omitted it is read from the database.
     """
+    tz = resolve_timezone(timezone_name, db_path)
     conn = avito_db.connect(db_path)
     proxy_entry = None
     try:
@@ -1864,7 +1930,7 @@ def collect_detail_publication(
                     flush=True,
                 )
                 waited = _wait_for_detail_publication(
-                    page, db_path, avito_id, manual_timeout_seconds
+                    page, db_path, avito_id, manual_timeout_seconds, tz
                 )
                 if waited is not None:
                     waited["http_status"] = status
@@ -1895,7 +1961,7 @@ def collect_detail_publication(
             ):
                 if not headless:
                     waited = _wait_for_detail_publication(
-                        page, db_path, avito_id, manual_timeout_seconds
+                        page, db_path, avito_id, manual_timeout_seconds, tz
                     )
                     if waited is not None:
                         waited["http_status"] = status
@@ -1909,13 +1975,11 @@ def collect_detail_publication(
                         "(IP-блокировка)"
                     ),
                 }
-            parsed = parse_detail_publication(
-                body, datetime.now().astimezone()
-            )
+            parsed = parse_detail_publication(body, app_time.now(tz))
             if parsed is None:
                 if not headless:
                     waited = _wait_for_detail_publication(
-                        page, db_path, avito_id, manual_timeout_seconds
+                        page, db_path, avito_id, manual_timeout_seconds, tz
                     )
                     if waited is not None:
                         waited["http_status"] = status
@@ -1998,6 +2062,14 @@ def main() -> int:
         default=str(PROJECT_ROOT / "avito_hunter.db"),
         help="Путь к SQLite-базе Avito Hunter",
     )
+    parser.add_argument(
+        "--timezone",
+        default="",
+        help=(
+            "IANA-часовой пояс приложения для относительных дат "
+            "(по умолчанию — display_timezone из базы)"
+        ),
+    )
     parser.add_argument("--timeout-ms", type=int, default=45000, help="Таймаут навигации")
     parser.add_argument("--wait-ms", type=int, default=5000, help="Дополнительное ожидание")
     parser.add_argument(
@@ -2055,6 +2127,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    tz = resolve_timezone(args.timezone or None, Path(args.db_path).resolve())
+
     if args.detail_avito_id:
         db_path = Path(args.db_path).resolve()
         headless = not args.show_browser
@@ -2075,6 +2149,7 @@ def main() -> int:
             wait_ms=args.wait_ms,
             user_agent=args.user_agent or None,
             manual_timeout_seconds=args.manual_timeout_seconds,
+            timezone_name=str(tz),
         )
         if result.get("ok"):
             listing = result["listing"]
@@ -2259,6 +2334,7 @@ def main() -> int:
                         timeout_ms=args.timeout_ms,
                         wait_ms=args.wait_ms,
                         debug_dom=args.debug_dom,
+                        reference=app_time.now(tz),
                     )
                     page_result["user_agent"] = actual_user_agent
                     page_result["browser_mode"] = (
@@ -2309,6 +2385,7 @@ def main() -> int:
                                 timeout_ms=args.timeout_ms,
                                 wait_ms=args.wait_ms,
                                 debug_dom=args.debug_dom,
+                                reference=app_time.now(tz),
                             )
                             page_result["user_agent"] = actual_user_agent
                             page_result["browser_mode"] = "visible"

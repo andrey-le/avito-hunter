@@ -121,6 +121,9 @@ class PublicationRunner:
                 )
                 browser = avito_db.get_browser_settings(conn)
                 proxy_settings = avito_db.get_proxy_settings(conn)
+                # The current setting is read on every cycle so a timezone
+                # change applies without restarting the application.
+                timezone_name = avito_db.get_display_timezone_name(conn)
                 proxy_entries = proxy_manager.parse_proxy_list(
                     proxy_settings["list_text"]
                 )
@@ -145,7 +148,9 @@ class PublicationRunner:
                     summary["reason"] = "stopped"
                     break
                 avito_id = str(row["avito_id"])
-                result = self._process_one(avito_id, browser, proxy_index)
+                result = self._process_one(
+                    avito_id, browser, proxy_index, timezone_name
+                )
                 summary["processed"] += 1
                 if result.get("ok"):
                     summary["ok"] += 1
@@ -171,6 +176,7 @@ class PublicationRunner:
         avito_id: str,
         browser: dict[str, Any],
         proxy_index: int | None = None,
+        timezone_name: str | None = None,
     ) -> dict[str, Any]:
         if self.run_guard is not None and not self.run_guard.acquire(
             blocking=False
@@ -189,6 +195,7 @@ class PublicationRunner:
                 ),
                 manual_timeout_seconds=browser["manual_timeout_seconds"],
                 proxy_index=proxy_index,
+                timezone_name=timezone_name,
             )
         except Exception as exc:
             self.logger.exception(

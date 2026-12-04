@@ -101,8 +101,8 @@ def main() -> int:
     except ai_analysis.AnalysisValidationError:
         check("F: invalid verdict rejected", True)
 
-    # G — score range and whole-number coercion.
-    for score in (-1, 101, True, 75.5, "85.5", "abc"):
+    # G — score range and numeric coercion.
+    for score in (-1, 101, True, "abc"):
         try:
             ai_analysis.validate_analysis_result(valid_result(score=score))
             check(f"G: score {score!r} rejected", False)
@@ -112,6 +112,12 @@ def main() -> int:
         (75.0, "interesting", 75),
         ("85", "priority", 85),
         ("85.0", "priority", 85),
+        (85.5, "priority", 86),
+        ("85.5", "priority", 86),
+        # Rounding 79.5 would leave the "interesting" band; the integer part
+        # keeps the model's verdict.
+        (79.5, "interesting", 79),
+        (79.5, "priority", 80),
     ):
         result = ai_analysis.validate_analysis_result(
             valid_result(score=score, verdict=verdict)
@@ -120,6 +126,28 @@ def main() -> int:
             f"G: score {score!r} accepted as int",
             result["score"] == expected and isinstance(result["score"], int),
             str(result["score"]),
+        )
+
+    # G2 — score written with the scale suffix is accepted.
+    for score in ("48/100", "48 %", "48 из 100", "48 баллов"):
+        result = ai_analysis.validate_analysis_result(
+            valid_result(score=score, verdict="questionable")
+        )
+        check(
+            f"G2: score {score!r} accepted",
+            result["score"] == 48 and isinstance(result["score"], int),
+            str(result["score"]),
+        )
+
+    # G3 — the validation error names the offending value.
+    try:
+        ai_analysis.validate_analysis_result(valid_result(score="нет данных"))
+        check("G3: invalid score rejected", False)
+    except ai_analysis.AnalysisValidationError as exc:
+        check(
+            "G3: error names the value",
+            "получено" in str(exc) and "нет данных" in str(exc),
+            str(exc),
         )
 
     # H — missing fields.

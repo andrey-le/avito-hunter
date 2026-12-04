@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import avito_db
+import app_time
 import scheduler as scheduler_module
 from scheduler import SchedulerLock
 
@@ -129,17 +130,22 @@ def create_backup(
     ).resolve()
     backups_dir.mkdir(parents=True, exist_ok=True)
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = backups_dir / f"{db_path.stem}_{stamp}.db"
-    counter = 1
-    while backup_path.exists():
-        backup_path = backups_dir / f"{db_path.stem}_{stamp}_{counter}.db"
-        counter += 1
-
     source = sqlite3.connect(str(db_path), timeout=30)
     destination = None
     try:
         source.execute("PRAGMA busy_timeout = 30000")
+        # The file name is user-visible in the storage page: use the
+        # application timezone, not the host clock.
+        try:
+            tz = avito_db.get_display_timezone(source)
+        except Exception:
+            tz = app_time.load_timezone(None)
+        stamp = app_time.now(tz).strftime("%Y%m%d_%H%M%S")
+        backup_path = backups_dir / f"{db_path.stem}_{stamp}.db"
+        counter = 1
+        while backup_path.exists():
+            backup_path = backups_dir / f"{db_path.stem}_{stamp}_{counter}.db"
+            counter += 1
         destination = sqlite3.connect(str(backup_path))
         source.backup(destination)
         # Keep the backup as a single self-contained file instead of a WAL DB.

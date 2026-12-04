@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+import app_time
 import avito_db
 
 MAX_ATTEMPTS = 5
@@ -32,6 +33,11 @@ AI_HOLD_SECONDS = 300
 MAX_MESSAGE_LENGTH = 4096
 # The project stores AI scores on a 0–100 scale (see ai_analysis.py).
 AI_SCORE_MAX = 100
+# A fallback message is sent without the AI score when the analysis is late.
+# When the analysis finally appears, the score is delivered as a follow-up
+# event so the user never loses it.
+AI_SCORE_EVENT = "ai_score"
+LATE_AI_SCORE_DAYS = 7
 
 
 def utcnow() -> str:
@@ -134,6 +140,20 @@ def format_message(event_type: str, payload: dict[str, Any]) -> str:
             f"<b>Найдено в поиске:</b> {search_name}\n"
             f"{ai_suffix}\n{link}"
         )
+    elif event_type == AI_SCORE_EVENT:
+        score = _escape(payload.get("ai_score"))
+        verdict = _escape(payload.get("verdict"))
+        summary = str(payload.get("summary") or "").strip()
+        lines = [
+            "🤖 <b>AI-оценка</b>",
+            "",
+            f"<b>Название:</b> {title}",
+            f"<b>AI:</b> {score}/{AI_SCORE_MAX} · {verdict}",
+        ]
+        if summary:
+            lines.append(f"<b>Кратко:</b> {_escape(summary)}")
+        lines.extend(["", link])
+        message = "\n".join(lines)
     elif event_type == "price_drop":
         old_price = _escape(payload.get("old_price"))
         new_price = _escape(payload.get("new_price"))
@@ -537,6 +557,85 @@ def release_held_events(
     }
 
 
+def enqueue_late_ai_scores(
+    conn: sqlite3.Connection, now: str | None = None
+) -> int:
+    """Queue the AI score for listings whose fallback message went out early.
+
+    A ``new_listing`` event released by the AI hold timeout is sent without a
+    score.  When the analysis appears later, the score is delivered as a
+    separate ``ai_score`` event so the user still receives it.  The unique
+    ``ai_score:<avito_id>`` event key makes the function idempotent.
+    """
+    if not avito_db.get_telegram_settings(conn)["notify_new"]:
+        return 0
+    now = now or utcnow()
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(days=LATE_AI_SCORE_DAYS)
+    ).isoformat(timespec="seconds")
+    rows = conn.execute(
+        "SELECT * FROM telegram_outbox "
+        "WHERE event_type = 'new_listing' AND status = 'sent' "
+        "AND sent_at IS NOT NULL AND sent_at >= ?",
+        (cutoff,),
+    ).fetchall()
+    enqueued = 0
+    for row in rows:
+        payload = _load_payload(row)
+        if (
+            not payload.get("ai_fallback")
+            or payload.get("ai_score") is not None
+        ):
+            continue
+        avito_id = str(payload.get("avito_id") or "")
+        if not avito_id:
+            continue
+        analysis = conn.execute(
+            "SELECT verdict, result_json FROM ai_analyses "
+            "WHERE listing_id = ?",
+            (avito_id,),
+        ).fetchone()
+        if analysis is None:
+            continue
+        score = _stored_ai_score(conn, avito_id)
+        if score is None:
+            continue
+        event_key = f"{AI_SCORE_EVENT}:{avito_id}"
+        if (
+            conn.execute(
+                "SELECT 1 FROM telegram_outbox WHERE event_key = ?",
+                (event_key,),
+            ).fetchone()
+            is not None
+        ):
+            continue
+        summary = ""
+        try:
+            result = json.loads(analysis["result_json"] or "{}")
+        except (TypeError, ValueError):
+            result = {}
+        if isinstance(result, dict):
+            summary = str(result.get("summary") or "").strip()[:400]
+        with conn:
+            created = enqueue_event(
+                conn,
+                AI_SCORE_EVENT,
+                event_key,
+                {
+                    "avito_id": avito_id,
+                    "title": payload.get("title"),
+                    "url": payload.get("url"),
+                    "ai_score": score,
+                    "verdict": analysis["verdict"],
+                    "summary": summary,
+                },
+                created_at=now,
+            )
+        if created:
+            enqueued += 1
+    return enqueued
+
+
 def enqueue_import_events(
     conn: sqlite3.Connection,
     announcement: dict[str, Any],
@@ -716,7 +815,9 @@ def enqueue_search_error(
     payload = {
         "search_name": search["name"],
         "error": error,
-        "time": observed_at,
+        "time": app_time.format_datetime(
+            observed_at, avito_db.get_display_timezone(conn)
+        ),
     }
     return enqueue_event(
         conn,
@@ -741,7 +842,9 @@ def enqueue_http_429(
     payload = {
         "search_name": search["name"],
         "error": error,
-        "time": observed_at,
+        "time": app_time.format_datetime(
+            observed_at, avito_db.get_display_timezone(conn)
+        ),
     }
     return enqueue_event(
         conn,
@@ -1000,6 +1103,7 @@ def process_outbox(
     recover_stuck_sending(conn)
     now = now or utcnow()
     release_held_events(conn, now)
+    enqueue_late_ai_scores(conn, now)
     rows = conn.execute(
         """
         SELECT * FROM telegram_outbox

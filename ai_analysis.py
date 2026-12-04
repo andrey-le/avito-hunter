@@ -9,6 +9,8 @@ adapter and validates the fixed JSON result.
 from __future__ import annotations
 
 import json
+import math
+import re
 from typing import Any
 
 import ai_provider
@@ -146,24 +148,61 @@ def _string_list(value: Any, field: str) -> list[str]:
     return result
 
 
-def _coerce_score(value: Any) -> int | None:
-    """Accept a whole number even when the model returns 75.0 or "75"."""
+_SCORE_SUFFIX_RE = re.compile(
+    r"^\s*(\d{1,3})\s*(?:/\s*100|%|из\s*100|балл)", re.IGNORECASE
+)
+
+
+def _score_number(value: Any) -> float | None:
+    """Parse a numeric score from an int, float or string.
+
+    A score written as "48/100", "48 %" or "48 баллов" is accepted too: the
+    model sometimes echoes the scale from the prompt.
+    """
     if isinstance(value, bool):
         return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if value.is_integer() else None
-    if isinstance(value, str):
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
         text = value.strip()
         if not text:
             return None
         try:
             number = float(text)
         except ValueError:
-            return None
-        return int(number) if number.is_integer() else None
-    return None
+            match = _SCORE_SUFFIX_RE.match(text)
+            if match is None:
+                return None
+            return float(match.group(1))
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _coerce_score(value: Any) -> int | None:
+    """Return the nearest integer score, or ``None`` when it is not numeric.
+
+    The model is asked for an integer, but a fractional answer is a harmless
+    near miss: it is rounded half up instead of rejecting the whole analysis.
+    """
+    number = _score_number(value)
+    if number is None:
+        return None
+    return int(math.floor(number + 0.5))
+
+
+def _truncate_score(value: Any) -> int | None:
+    """Return the integer part of a numeric score, or ``None``."""
+    number = _score_number(value)
+    if number is None:
+        return None
+    return int(number)
+
+
+def _short_repr(value: Any, limit: int = 40) -> str:
+    """Return a short, log-safe representation of an invalid value."""
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def validate_analysis_result(data: Any) -> dict[str, Any]:
@@ -171,9 +210,13 @@ def validate_analysis_result(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise AnalysisValidationError("Ответ AI должен быть JSON-объектом")
 
-    score = _coerce_score(data.get("score"))
+    raw_score = data.get("score")
+    score = _coerce_score(raw_score)
     if score is None:
-        raise AnalysisValidationError("score должен быть целым числом 0–100")
+        raise AnalysisValidationError(
+            "score должен быть целым числом 0–100 "
+            f"(получено: {_short_repr(raw_score)})"
+        )
     if not 0 <= score <= 100:
         raise AnalysisValidationError("score должен быть в диапазоне 0–100")
 
@@ -217,10 +260,17 @@ def validate_analysis_result(data: Any) -> dict[str, Any]:
     else:
         low, high = SCORE_BANDS[verdict]
         if not low <= score <= high:
-            raise AnalysisValidationError(
-                f"score {score} не соответствует verdict {verdict} "
-                f"(ожидается {low}–{high})"
-            )
+            # Rounding a fractional score can cross the verdict band edge
+            # (79.5 -> 80).  Keep the model's verdict and use the integer part
+            # when it stays inside the band; a real mismatch is still rejected.
+            truncated = _truncate_score(raw_score)
+            if truncated is not None and low <= truncated <= high:
+                score = truncated
+            else:
+                raise AnalysisValidationError(
+                    f"score {score} не соответствует verdict {verdict} "
+                    f"(ожидается {low}–{high})"
+                )
 
     return {
         "schema_version": ANALYSIS_SCHEMA_VERSION,

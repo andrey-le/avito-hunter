@@ -35,7 +35,9 @@ UTC_STAMP = "2026-12-02T19:19:59+00:00"
 MOSCOW_STAMP = "2026-12-02 22:19:59"
 MOSCOW_STAMP_MINUTE = "2026-12-02 22:19"
 PUBLISHED_ISO = "2026-11-30T00:00:00+05:00"
-PUBLISHED_DATE = "2026-11-29"
+# ``published_at`` is a source wall-clock value: the calendar date is kept and
+# only the offset is replaced, so the displayed date is 30 November.
+PUBLISHED_DATE = "2026-11-30"
 
 RESULTS: list[tuple[str, bool, str]] = []
 

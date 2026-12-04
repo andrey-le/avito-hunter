@@ -287,12 +287,16 @@ def collector_command(
     proxy_index: int | None = None,
     results_dir: Path | None = None,
     diagnostics_dir: Path | None = None,
+    timezone_name: str | None = None,
 ) -> list[str]:
     """Build the collector subprocess command.
 
     The collector is headless by default.  ``headless=False`` is the explicit
     diagnostic mode and is forwarded as ``--show-browser``.  The experimental
     User-Agent and manual-interaction settings are forwarded only when set.
+    ``timezone_name`` is the application timezone used to resolve relative
+    dates; it is passed explicitly so the child process never depends on the
+    host timezone.
     """
     command = [
         sys.executable,
@@ -302,6 +306,8 @@ def collector_command(
         "--db-path",
         str(db_path),
     ]
+    if timezone_name:
+        command.extend(["--timezone", str(timezone_name)])
     if not headless:
         command.append("--show-browser")
     if user_agent:
@@ -344,6 +350,9 @@ def _run_collector_impl(
         )
         storage = avito_db.get_storage_settings(conn)
         browser = avito_db.get_browser_settings(conn)
+        # Read the current setting on every run: a timezone change in the Web
+        # UI must apply to the next collection without a restart.
+        timezone_name = avito_db.get_display_timezone_name(conn)
     finally:
         conn.close()
 
@@ -368,6 +377,7 @@ def _run_collector_impl(
         proxy_index=proxy_index,
         results_dir=results_dir,
         diagnostics_dir=diagnostics_dir,
+        timezone_name=timezone_name,
     )
     log_path = collector_log_path or COLLECTOR_LOG_PATH
     log_path.parent.mkdir(parents=True, exist_ok=True)
