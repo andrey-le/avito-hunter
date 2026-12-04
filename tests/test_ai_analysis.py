@@ -101,13 +101,26 @@ def main() -> int:
     except ai_analysis.AnalysisValidationError:
         check("F: invalid verdict rejected", True)
 
-    # G — score range.
-    for score in (-1, 101, True, "85"):
+    # G — score range and whole-number coercion.
+    for score in (-1, 101, True, 75.5, "85.5", "abc"):
         try:
             ai_analysis.validate_analysis_result(valid_result(score=score))
             check(f"G: score {score!r} rejected", False)
         except ai_analysis.AnalysisValidationError:
             check(f"G: score {score!r} rejected", True)
+    for score, verdict, expected in (
+        (75.0, "interesting", 75),
+        ("85", "priority", 85),
+        ("85.0", "priority", 85),
+    ):
+        result = ai_analysis.validate_analysis_result(
+            valid_result(score=score, verdict=verdict)
+        )
+        check(
+            f"G: score {score!r} accepted as int",
+            result["score"] == expected and isinstance(result["score"], int),
+            str(result["score"]),
+        )
 
     # H — missing fields.
     for field in (

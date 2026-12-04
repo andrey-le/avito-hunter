@@ -445,7 +445,11 @@ def test_g_error_continues(stub: StubAIServer) -> None:
         check("G: only success stored", count(conn, "ai_analyses") == 1)
         settings = avito_db.get_ai_auto_settings(conn)
         check("G: error counter", settings["errors_total"] == 1, str(settings))
-        check("G: last error recorded", bool(settings["last_error"]), str(settings))
+        check(
+            "G: last error cleared after success",
+            settings["last_error"] == "",
+            str(settings),
+        )
         check(
             "G: failed listing stays pending",
             avito_db.count_ai_auto_pending(conn, SINCE) == 1,
@@ -471,11 +475,23 @@ def test_h_429_recovery(stub: StubAIServer) -> None:
         failed = make_runner(stub).run_cycle()
         check("H: 429 counted as error", failed["errors"] == 1, str(failed))
         check("H: no result stored", count(conn, "ai_analyses") == 0)
+        failed_settings = avito_db.get_ai_auto_settings(conn)
+        check(
+            "H: last error recorded",
+            bool(failed_settings["last_error"]),
+            str(failed_settings),
+        )
 
         stub.reset()
         recovered = make_runner(stub).run_cycle()
         check("H: next cycle recovers", recovered["analyzed"] == 1, str(recovered))
         check("H: result stored", count(conn, "ai_analyses") == 1)
+        recovered_settings = avito_db.get_ai_auto_settings(conn)
+        check(
+            "H: last error cleared",
+            recovered_settings["last_error"] == "",
+            str(recovered_settings),
+        )
     finally:
         conn.close()
 

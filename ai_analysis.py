@@ -146,13 +146,33 @@ def _string_list(value: Any, field: str) -> list[str]:
     return result
 
 
+def _coerce_score(value: Any) -> int | None:
+    """Accept a whole number even when the model returns 75.0 or "75"."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        return int(number) if number.is_integer() else None
+    return None
+
+
 def validate_analysis_result(data: Any) -> dict[str, Any]:
     """Validate and normalize the fixed AI analysis result."""
     if not isinstance(data, dict):
         raise AnalysisValidationError("Ответ AI должен быть JSON-объектом")
 
-    score = data.get("score")
-    if isinstance(score, bool) or not isinstance(score, int):
+    score = _coerce_score(data.get("score"))
+    if score is None:
         raise AnalysisValidationError("score должен быть целым числом 0–100")
     if not 0 <= score <= 100:
         raise AnalysisValidationError("score должен быть в диапазоне 0–100")

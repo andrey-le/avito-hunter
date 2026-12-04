@@ -2641,6 +2641,9 @@ def record_ai_auto_result(
     with conn:
         if ok:
             _bump_app_setting(conn, "ai_auto_analyzed_total", 1, now)
+            # A successful analysis means the previous error is no longer
+            # current; keep the error counter, but clear the stale message.
+            _upsert_app_setting(conn, "ai_auto_last_error", "", now)
         else:
             _bump_app_setting(conn, "ai_auto_errors_total", 1, now)
             _upsert_app_setting(
