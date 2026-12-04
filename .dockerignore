@@ -1,0 +1,30 @@
+# Version control and local tooling
+.git
+.gitignore
+.gitattributes
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.tmp
+
+# Runtime data, logs and secrets
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.lock
+*.log
+logs
+results
+diagnostics
+backups
+.env
+.env.*
+
+# Tests, docs and host-only launchers
+tests
+docs
+*.md
+start.sh
+start.bat

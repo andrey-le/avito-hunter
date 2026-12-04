@@ -569,6 +569,15 @@ def create_app(
             },
         )
 
+    @app.get("/health")
+    def health():
+        """Liveness probe for Docker and external monitoring.
+
+        It only confirms that FastAPI is serving requests: it does not touch
+        Avito, Telegram, the AI provider or the scheduler.
+        """
+        return {"status": "ok"}
+
     @app.get("/", response_class=HTMLResponse)
     def page_dashboard(request: Request):
         return render(request, "dashboard")

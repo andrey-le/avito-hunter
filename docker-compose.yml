@@ -1,0 +1,37 @@
+services:
+  avito-hunter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: avito-hunter:latest
+    container_name: avito-hunter
+    restart: unless-stopped
+    ports:
+      # Host port can be changed in .env: AVITO_PORT=8080
+      - "${AVITO_PORT:-8000}:8000"
+    environment:
+      AVITO_DATA_DIR: /data
+      # Extra app.py flags, space separated, e.g. "--no-scheduler".
+      AVITO_EXTRA_ARGS: "${AVITO_EXTRA_ARGS:-}"
+      # Optional Chromium flags, e.g. "--no-sandbox" when user namespaces are
+      # unavailable in the container.
+      AVITO_BROWSER_ARGS: "${AVITO_BROWSER_ARGS:-}"
+      TZ: "${TZ:-Europe/Moscow}"
+    volumes:
+      # All user data (SQLite, logs, results, backups, secrets) lives here.
+      - avito-hunter-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # A running collection may take up to --timeout-seconds (180 s by default).
+    stop_grace_period: 240s
+
+volumes:
+  avito-hunter-data:

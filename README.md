@@ -358,6 +358,118 @@ python scheduler.py --dry-run
 
 В обычной работе используйте `python app.py`.
 
+## Запуск через Docker
+
+Docker — необязательный способ запуска для Linux x86_64. Обычный запуск через
+`./start.sh` продолжает работать.
+
+Требования: Docker Engine и Docker Compose v2. Образ основан на
+`python:3.12-slim-bookworm`; Chromium и его системные библиотеки ставятся
+внутри образа, версия браузера соответствует установленному Playwright.
+
+### Сборка и запуск
+
+```bash
+docker compose build
+docker compose up -d
+```
+
+Приложение откроется на `http://127.0.0.1:8000`. Порт можно изменить в `.env`:
+
+```text
+AVITO_PORT=8080
+```
+
+Дополнительные аргументы `app.py` передаются через `AVITO_EXTRA_ARGS`
+(через пробел), например:
+
+```text
+AVITO_EXTRA_ARGS=--no-scheduler
+```
+
+### Просмотр логов
+
+```bash
+docker compose logs -f
+```
+
+Логи приложения также лежат в `/data/logs` внутри volume.
+
+### Остановка
+
+```bash
+docker compose down
+```
+
+`docker compose down` удаляет контейнер, но **не удаляет** постоянный volume
+`avito-hunter-data`. Данные сохраняются. Удалить их можно только явно:
+
+```bash
+docker compose down -v
+```
+
+### Обновление приложения
+
+```bash
+git pull
+docker compose build
+docker compose up -d
+```
+
+### Данные и резервное копирование
+
+Все пользовательские данные находятся в volume `/data`:
+
+```text
+/data/
+├── avito_hunter.db
+├── backups/
+├── logs/
+├── results/
+├── diagnostics/
+├── scheduler.stop
+└── avito_hunter.lock
+```
+
+Настройки, Telegram-токен, прокси и AI-профили хранятся в SQLite внутри
+`/data` и переживают пересоздание контейнера.
+
+Резервная копия (контейнер остановлен, чтобы SQLite был в согласованном
+состоянии):
+
+```bash
+docker compose stop
+docker compose run --rm --entrypoint sh avito-hunter \
+  -c "tar czf - -C /data ." > avito-hunter-data.tar.gz
+docker compose start
+```
+
+Восстановление:
+
+```bash
+docker compose down
+docker compose run --rm --entrypoint sh avito-hunter \
+  -c "tar xzf - -C /data" < avito-hunter-data.tar.gz
+docker compose up -d
+```
+
+Встроенное резервное копирование SQLite доступно и из Web UI: раздел
+«Настройки» → «Хранение и обслуживание». Копии складываются в
+`/data/backups`.
+
+### Chromium и sandbox
+
+Контейнер работает от непривилегированного пользователя, sandbox Chromium не
+отключается. Если в вашем окружении Chromium не запускается из-за ограничений
+user namespaces, задайте в `.env`:
+
+```text
+AVITO_BROWSER_ARGS=--no-sandbox
+```
+
+Это осознанное ослабление защиты; используйте его только если без него
+Chromium не стартует.
+
 ## Первичная настройка
 
 1. Создайте первый поисковый запрос на странице «Поиски».
