@@ -367,6 +367,47 @@ Docker — необязательный способ запуска для Linux
 `python:3.12-slim-bookworm`; Chromium и его системные библиотеки ставятся
 внутри образа, версия браузера соответствует установленному Playwright.
 
+### Поддерживаемые архитектуры
+
+- `linux/amd64` (x86_64);
+- `linux/arm64` (aarch64).
+
+Один `Dockerfile` и один `docker-compose.yml` используются для обеих
+архитектур: базовый образ и Chromium Playwright имеют сборки для amd64 и
+arm64, платформа в Dockerfile и Compose не фиксируется.
+
+Сборка под текущую архитектуру:
+
+```bash
+docker compose build
+```
+
+Сборка под конкретную архитектуру:
+
+```bash
+docker buildx build --platform linux/amd64 -t avito-hunter:amd64 .
+docker buildx build --platform linux/arm64 -t avito-hunter:arm64 .
+```
+
+Multi-platform сборка (нужен Buildx; для чужой архитектуры — QEMU):
+
+```bash
+docker buildx create --name avito-builder --use
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  -t <registry>/avito-hunter:latest \
+  --push .
+```
+
+На x86_64-хосте QEMU для arm64 включает Docker Desktop или:
+
+```bash
+docker run --privileged --rm tonistiigi/binfmt --install arm64
+```
+
+Сборка под эмуляцией подтверждает только то, что образ собирается. Реальную
+работу Chromium/Playwright нужно проверять на физическом ARM64-устройстве.
+
 ### Сборка и запуск
 
 ```bash

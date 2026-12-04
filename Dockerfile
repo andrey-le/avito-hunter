@@ -1,10 +1,13 @@
-# Avito Hunter — Linux x86_64 image.
+# Avito Hunter — multi-architecture image (linux/amd64, linux/arm64).
 #
-# The image contains the application, its Python dependencies and the Chromium
-# build that matches the installed Playwright package.  All user data lives in
-# the /data volume; the image itself contains no database, logs or secrets.
+# No --platform is pinned: BuildKit selects the matching base image and
+# Playwright downloads the Chromium build for the target architecture.
+# The image contains the application, its Python dependencies and Chromium;
+# all user data lives in the /data volume.
 
 FROM python:3.12-slim-bookworm
+
+ARG TARGETARCH
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -14,9 +17,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     AVITO_DATA_DIR=/data
 
 # tini reaps the collector subprocess and forwards SIGTERM to uvicorn.
+# libatomic1 is required by Chromium on arm64; Playwright's --with-deps also
+# installs it, but keeping it explicit documents the native dependency.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tini libatomic1 \
     && rm -rf /var/lib/apt/lists/*
+
+# Fail early on architectures the project does not support.
+RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+        amd64|arm64) ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
+    esac
 
 WORKDIR /app
 
