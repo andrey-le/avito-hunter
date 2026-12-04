@@ -1,0 +1,429 @@
+# База данных SQLite
+
+Назначение: описать схему SQLite, назначение таблиц, связи, индексы,
+миграции, CLI и импорт объявлений. Пользовательская инструкция — в
+[README.md](../README.md).
+
+## Общие сведения
+
+- Основная база — `avito_hunter.db` в каталоге проекта.
+- Путь можно изменить через `--db` у `app.py`, `scheduler.py`, `web_app.py`
+  и `avito_db.py`, а также через `--db-path` у сборщика.
+- SQLite встроен в Python; отдельный сервер не требуется.
+- Соединение (`avito_db.connect`) включает:
+  - `row_factory = sqlite3.Row`;
+  - `PRAGMA foreign_keys = ON`;
+  - `PRAGMA busy_timeout = 30000`;
+  - `PRAGMA journal_mode = WAL`.
+- WAL позволяет Web UI читать базу, пока сборщик пишет.
+- `avito_db.DEFAULT_DB_PATH` — `<каталог проекта>/avito_hunter.db`. Запуск из
+  другого каталога не создаёт новую базу. Явно переданный относительный путь
+  (`--db data.db`) разрешается относительно текущего рабочего каталога.
+
+## Таблицы
+
+### `listings`
+
+Текущее состояние объявления.
+
+| Колонка | Назначение |
+|---|---|
+| `avito_id` | PK, ID объявления Avito |
+| `title` | заголовок |
+| `price` | цена |
+| `url` | ссылка |
+| `location` | город |
+| `published_at` | дата публикации (ISO) |
+| `published_at_text` | исходный текст даты |
+| `published_at_precision` | точность даты |
+| `published_at_source` | источник primary-даты |
+| `published_at_confidence` | уверенность |
+| `first_seen_at` | первое обнаружение |
+| `last_seen_at` | последнее обнаружение |
+| `last_price_change_at` | последнее изменение цены |
+| `status` | статус объявления (`active` по умолчанию) |
+| `is_reserved` | резервирование (`true`/`false`/`NULL`) |
+| `reserved_at` | первое обнаружение резервирования |
+| `reserved_text` | исходная надпись о резервировании |
+| `shipping_available` | доставка (`true`/`false`/`NULL`) |
+| `ready_to_ship` | готовность к отправке (`true`/`false`/`NULL`) |
+| `shipping_text` | исходная надпись о доставке |
+| `availability_checked_at` | время проверки доступности |
+| `raw_json` | исходная запись сборщика |
+
+### `price_history`
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `avito_id` | ID объявления |
+| `price` | цена |
+| `observed_at` | время наблюдения |
+
+Начальная цена пишется при первом обнаружении; новая запись — только при
+фактическом изменении.
+
+### `listing_status_history`
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `avito_id` | ID объявления |
+| `status_type` | `reservation`, `shipping_available`, `ready_to_ship` |
+| `old_value` | прежнее значение |
+| `new_value` | новое значение |
+| `observed_at` | время наблюдения |
+| `source_text` | исходный текст |
+
+Начальные статусы новых объявлений пишутся с `old_value = NULL`;
+`scan_history.status_changes` считает только переходы уже существующих
+объявлений.
+
+### `scan_history`
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `started_at` | начало |
+| `finished_at` | завершение |
+| `status` | `running`, `success`, `failed`, `error` |
+| `cards_found` | карточек найдено |
+| `new_listings` | новых объявлений |
+| `updated_listings` | обновлено |
+| `price_changes` | изменений цены |
+| `status_changes` | изменений статусов |
+| `duplicates` | дублей |
+| `errors` | текст ошибок/предупреждений |
+| `search_id` | FK на `search_queries` (может быть `NULL`) |
+
+### `search_queries`
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `name` | название |
+| `url` | URL выдачи |
+| `enabled` | поиск включён |
+| `interval_minutes` | интервал запуска |
+| `created_at`, `updated_at` | даты |
+| `last_run_at` | последний запуск |
+| `next_run_at` | следующий запуск |
+| `last_status` | `success`/`error` |
+| `last_error` | текст ошибки |
+| `ai_profile_id` | FK на `ai_profiles`, `ON DELETE SET NULL` |
+| `telegram_enabled` | рассылка для поиска |
+| `ai_filter_enabled` | AI-фильтр |
+| `ai_min_score` | минимальный score |
+| `ai_allowed_verdicts` | разрешённые вердикты |
+| `ai_unanalyzed_policy` | `send`/`skip` |
+
+### `ai_profiles`
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `name` | название |
+| `description` | описание |
+| `prompt` | критерии анализа |
+| `enabled` | профиль включён |
+| `version` | версия (растёт при изменении `prompt`) |
+| `created_at`, `updated_at` | даты |
+
+### `ai_analyses`
+
+Одна актуальная AI-запись на объявление.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `listing_id` | UNIQUE, FK на `listings`, `ON DELETE CASCADE` |
+| `profile_id` | FK на `ai_profiles`, `ON DELETE SET NULL` |
+| `profile_version` | версия профиля на момент анализа |
+| `model` | модель |
+| `schema_version` | версия схемы результата |
+| `score` | 0–100 |
+| `verdict` | вердикт |
+| `confidence` | уверенность |
+| `result_json` | валидированный результат |
+| `analyzed_at` | время анализа |
+
+### `listing_searches`
+
+Связь объявления и поиска.
+
+| Колонка | Назначение |
+|---|---|
+| `avito_id` | FK на `listings`, `ON DELETE CASCADE` |
+| `search_id` | FK на `search_queries`, `ON DELETE CASCADE` |
+| `first_found_at` | первое нахождение |
+| `last_found_at` | последнее нахождение |
+
+PK — `(avito_id, search_id)`.
+
+### `scheduler_state`
+
+Key/value-таблица состояния планировщика.
+
+| Колонка | Назначение |
+|---|---|
+| `key` | PK |
+| `value` | значение |
+| `updated_at` | время обновления |
+
+Фактические ключи: `last_check_at`, `current_search_id`, `last_finished_at`,
+`last_error`, `started_at`, `stopped_at`.
+
+### `app_settings`
+
+Key/value-таблица обычных настроек.
+
+| Колонка | Назначение |
+|---|---|
+| `key` | PK |
+| `value` | значение |
+| `updated_at` | время обновления |
+
+Основные группы ключей:
+
+- Telegram: `telegram_bot_name`, `telegram_chat_id`, `telegram_enabled`,
+  `telegram_notify_*`, `telegram_exclude_reserved`,
+  `telegram_exclude_delivery`;
+- часовой пояс: `display_timezone`;
+- AI-провайдер: `ai_provider_name`, `ai_base_url`, `ai_model`,
+  `ai_temperature`, `ai_max_tokens`, `ai_timeout_seconds`;
+- автоматический AI-анализ: `ai_auto_enabled`, `ai_auto_max_per_cycle`,
+  `ai_auto_timeout_seconds`, `ai_auto_enabled_at`,
+  `ai_auto_analyzed_total`, `ai_auto_errors_total`, `ai_auto_last_error`,
+  `ai_auto_last_run_at`;
+- хранение: `storage_results_retention_days`, `storage_results_max_bytes`,
+  `storage_backups_retention_days`, `storage_backups_keep_last`,
+  `storage_log_max_bytes`, `storage_log_backup_count`,
+  `storage_last_maintenance_at`;
+- экспериментальный браузер: `browser_ua_override`, `browser_user_agent`,
+  `browser_visible`, `browser_manual_timeout_seconds`,
+  `browser_manual_state`, `browser_manual_reason`,
+  `browser_manual_started_at`, `browser_manual_scan_id`.
+
+### `secret_settings`
+
+Одна строка (`id = 1`):
+
+| Колонка | Назначение |
+|---|---|
+| `app_password` | пароль приложения (генерируется случайно) |
+| `kdf_salt` | соль PBKDF2 |
+| `kdf_iterations` | число итераций |
+| `format_version` | версия формата |
+| `created_at`, `updated_at` | даты |
+
+Пароль никогда не выводится в API, HTML и логи.
+
+### `telegram_secrets`
+
+| Колонка | Назначение |
+|---|---|
+| `key` | PK, логическое имя секрета |
+| `value` | конверт AES-256-GCM (`BLOB`) |
+| `updated_at` | время обновления |
+
+### `ai_secrets`
+
+Та же структура, что `telegram_secrets`; хранит API Key AI-провайдера.
+
+### `telegram_outbox`
+
+Transactional outbox уведомлений.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `event_type` | тип события |
+| `event_key` | UNIQUE, ключ дедупликации |
+| `payload_json` | данные сообщения |
+| `status` | `pending`, `held`, `sending`, `sent`, `failed` |
+| `attempts` | число попыток |
+| `created_at` | создание |
+| `next_attempt_at` | следующая попытка |
+| `sent_at` | отправлено |
+| `last_error` | последняя ошибка |
+| `telegram_message_id` | ID сообщения Telegram |
+
+### `telegram_delivery_history`
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `outbox_id` | FK на `telegram_outbox` |
+| `attempted_at` | время попытки |
+| `status` | `sent`, `failed`, `retry` |
+| `http_status` | HTTP-статус |
+| `error` | ошибка |
+| `response_json` | ответ Telegram |
+
+### `telegram_suppressed_events`
+
+| Колонка | Назначение |
+|---|---|
+| `event_key` | PK |
+| `event_type` | тип события |
+| `avito_id` | ID объявления |
+| `reason` | причина подавления |
+| `created_at` | время |
+
+Запись создаётся в той же транзакции, что и импорт объявления; событие не
+попадает в `telegram_outbox` и не отправляется.
+
+## Связи
+
+```text
+search_queries 1 ─── N listing_searches N ─── 1 listings
+search_queries 1 ─── N scan_history
+ai_profiles    1 ─── N search_queries        (ON DELETE SET NULL)
+ai_profiles    1 ─── N ai_analyses           (ON DELETE SET NULL)
+listings       1 ─── 1 ai_analyses           (ON DELETE CASCADE)
+listings       1 ─── N price_history
+listings       1 ─── N listing_status_history
+telegram_outbox 1 ── N telegram_delivery_history
+```
+
+`price_history` и `listing_status_history` не имеют FK на `listings`: история
+сохраняется независимо от текущей записи.
+
+## Индексы
+
+| Индекс | Колонки |
+|---|---|
+| `idx_listings_status` | `listings(status)` |
+| `idx_listings_reserved` | `listings(is_reserved)` |
+| `idx_listings_last_seen` | `listings(last_seen_at)` |
+| `idx_listings_first_seen` | `listings(first_seen_at)` |
+| `idx_price_history_avito` | `price_history(avito_id, observed_at)` |
+| `idx_status_history_avito` | `listing_status_history(avito_id, status_type, observed_at)` |
+| `idx_scan_history_started` | `scan_history(started_at)` |
+| `idx_scan_history_search` | `scan_history(search_id)` |
+| `idx_search_queries_enabled` | `search_queries(enabled)` |
+| `idx_listing_searches_search` | `listing_searches(search_id)` |
+| `idx_listing_searches_avito` | `listing_searches(avito_id)` |
+| `idx_telegram_outbox_status` | `telegram_outbox(status, next_attempt_at)` |
+| `idx_telegram_history_outbox` | `telegram_delivery_history(outbox_id, attempted_at)` |
+| `idx_ai_analyses_verdict` | `ai_analyses(verdict)` |
+| `idx_ai_analyses_score` | `ai_analyses(score)` |
+| `idx_ai_analyses_analyzed_at` | `ai_analyses(analyzed_at)` |
+
+## Миграции
+
+`avito_db.init_db()`:
+
+- создаёт отсутствующие таблицы и индексы;
+- добавляет недостающие столбцы в `listings`, `scan_history` и
+  `search_queries`;
+- создаёт `search_queries`, `ai_profiles`, `ai_analyses`, `listing_searches`,
+  `scheduler_state`, `app_settings`, `telegram_secrets`, `ai_secrets`,
+  `telegram_outbox`, `telegram_delivery_history`,
+  `telegram_suppressed_events`;
+- безопасно вызывается повторно.
+
+Существующие записи, история цен и статусов не удаляются. Старые объявления
+после миграции остаются без связей с поисками; фиктивные поиски не создаются.
+Новые настройки не создаются принудительно: при отсутствии они читаются как
+значения по умолчанию, поэтому миграция не меняет поведение существующей
+базы.
+
+`search_queries.ai_profile_id` и настройки Telegram-рассылки добавляются
+идемпотентно; существующие поиски получают `telegram_enabled=1`,
+`ai_filter_enabled=0`, `ai_min_score=NULL`, `ai_allowed_verdicts=NULL`,
+`ai_unanalyzed_policy='send'`.
+
+`avito_db.recover_stale_scans()` при старте приложения закрывает зависшие
+записи `scan_history` со статусом `running`.
+
+## CLI базы
+
+```powershell
+python avito_db.py --db avito_hunter.db init
+python avito_db.py --db avito_hunter.db import --json tests\fixtures\listings_40.json
+python avito_db.py --db avito_hunter.db import --json tests\fixtures\search2_20.json --search-id 2
+python avito_db.py --db avito_hunter.db report
+```
+
+Точное время публикации можно задать вручную, если оно известно со страницы
+объявления:
+
+```powershell
+python avito_db.py --db avito_hunter.db set-published-at `
+  --avito-id 8504730810 `
+  --value "2026-12-03T15:40:00+05:00" `
+  --text "вчера в 15:40"
+```
+
+Команда выставляет `published_at_precision='minute'`,
+`published_at_source='item-detail'` и `published_at_confidence='high'`.
+Последующие сканирования, которые видят только относительную дату («вчера»),
+не затирают более точное значение: `prefer_published_at()` и триггер
+`protect_published_at` сохраняют его.
+
+Сборщик импортирует объявления автоматически после успешного сбора. При
+ошибке сбора или импорта транзакция откатывается, а в `scan_history` остаётся
+запись `failed`.
+
+### Мультипоиск
+
+```powershell
+python avito_db.py --db avito_hunter.db search-add --name "Роутер на запчасти (Уфа)" --url "<UFA_URL>" --interval 45
+python avito_db.py --db avito_hunter.db search-add --name "Роутер на запчасти (все регионы)" --url "<FED_URL>" --interval 60
+```
+
+```powershell
+python avito_db.py --db avito_hunter.db search-list
+python avito_db.py --db avito_hunter.db search-show 1
+python avito_db.py --db avito_hunter.db search-disable 1
+python avito_db.py --db avito_hunter.db search-enable 1
+python avito_db.py --db avito_hunter.db search-delete 1 --yes
+```
+
+Запуск сохранённого поиска:
+
+```powershell
+python public_search_probe.py --search-id 1
+```
+
+Прямой URL работает как раньше и **не** создаёт поиск автоматически:
+
+```powershell
+python public_search_probe.py "<URL>"
+```
+
+При удалении поиска удаляются только его связи `listing_searches`;
+объявления, `price_history`, `listing_status_history` и `scan_history`
+сохраняются. Удаление выполняющегося поиска блокируется.
+
+### Нормализация городов
+
+```powershell
+python avito_db.py --db avito_hunter.db normalize-locations --dry-run
+python avito_db.py --db avito_hunter.db normalize-locations
+```
+
+Команда создаёт резервную копию и JSON-отчёт в `backups/`. Подробности — в
+[COLLECTOR.md](COLLECTOR.md).
+
+## Импорт объявлений
+
+`avito_db.import_announcements()`:
+
+- создаёт или обновляет `listings`;
+- пишет начальную цену в `price_history` и новую запись только при изменении;
+- пишет переходы статусов в `listing_status_history`;
+- создаёт связи `listing_searches`;
+- создаёт события Telegram в той же транзакции;
+- обновляет `scan_history`.
+
+Повторный импорт не создаёт дубликаты объявлений и повторные уведомления.
+
+## Связанные документы
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — место БД в процессе.
+- [COLLECTOR.md](COLLECTOR.md) — какие данные пишет сборщик.
+- [SECURITY.md](SECURITY.md) — таблицы секретов.
+- [MAINTENANCE.md](MAINTENANCE.md) — резервные копии и очистка.
+- [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md) — история миграций.

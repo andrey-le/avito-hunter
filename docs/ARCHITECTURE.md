@@ -1,0 +1,222 @@
+# Архитектура Avito Hunter
+
+Назначение: описать, из каких процессов и модулей состоит приложение, как они
+запускаются и взаимодействуют. Это технический документ для сопровождения и
+разработки; пользовательская инструкция — в [README.md](../README.md).
+
+## Общая схема
+
+Avito Hunter — одно Python-приложение с локальным Web UI. В одном процессе
+работают FastAPI/uvicorn и встроенный планировщик; сборщик Avito запускается
+отдельным дочерним процессом. SQLite — единственное постоянное хранилище.
+AI-провайдер и Telegram — необязательные внешние интеграции.
+
+```mermaid
+flowchart TD
+    U[Пользователь] -->|браузер| W[Web UI<br/>FastAPI + uvicorn]
+    W -->|читает и пишет| DB[(SQLite)]
+    W -->|очередь и статус| S[Scheduler<br/>поток в том же процессе]
+    S -->|читает расписание| DB
+    S -->|запускает дочерний процесс| C[Collector<br/>Chromium + Playwright]
+    C -->|публичная выдача| A[Avito]
+    C -->|импорт объявлений| DB
+    S -->|после сбора| AI[AI Provider<br/>OpenAI Compatible API]
+    AI -->|результат анализа| DB
+    S -->|очередь уведомлений| T[Telegram Bot API]
+    T -->|история доставки| DB
+```
+
+## Компоненты
+
+| Компонент | Файл | Роль |
+|---|---|---|
+| Точка входа | `app.py` | Запускает Web UI и встроенный планировщик, разбирает CLI |
+| Web UI | `web_app.py` | FastAPI-приложение, HTML-страницы, JSON API, lifespan |
+| Планировщик | `scheduler.py` | Цикл очереди, запуск сборщика, логирование, блокировка |
+| Менеджер планировщика | `scheduler_manager.py` | Владеет потоком, lock, stop/wake, завершением дерева процессов |
+| Сборщик | `public_search_probe.py` | Chromium/Playwright, извлечение карточек, импорт в SQLite |
+| Слой БД | `avito_db.py` | Схема, миграции, запросы, настройки, CLI |
+| AI-провайдер | `ai_provider.py` | HTTP-клиент OpenAI Compatible API |
+| AI-схема | `ai_analysis.py` | Промпт, JSON-схема, валидация результата |
+| AI-сервис | `ai_analysis_service.py` | Ручной анализ, выбор профиля, блокировки, сохранение |
+| Авто-AI | `ai_auto_analysis.py` | Фоновый поток автоматического анализа |
+| Telegram | `telegram_notifier.py` | Outbox, фильтры, отправка, история |
+| Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
+| Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
+
+## Жизненный цикл
+
+### Запуск `python app.py`
+
+1. `app.py` разбирает аргументы и настраивает логирование в `scheduler.log`.
+2. Если не указан `--no-scheduler`, создаётся `SchedulerManager`. Он проверяет
+   `<db>.lock`; если lock уже занят, приложение завершается с кодом `2`.
+3. `web_app.create_app()` создаёт FastAPI-приложение.
+4. В lifespan приложения:
+   - `avito_db.init_db()` создаёт или мигрирует схему;
+   - `avito_db.recover_stale_scans()` закрывает зависшие записи `running`;
+   - выполняется обслуживание хранилища (`maintenance.run_storage_maintenance`);
+   - `SchedulerManager.start()` захватывает lock и запускает поток.
+5. `uvicorn.run()` запускает HTTP-сервер в основном потоке с одним worker.
+6. При Ctrl+C или SIGTERM uvicorn завершает lifespan: `SchedulerManager.stop()`
+   останавливает поток, при необходимости завершает дерево процессов сборщика
+   и освобождает lock.
+
+### Режимы запуска
+
+| Команда | Что запускается |
+|---|---|
+| `python app.py` | Web UI + встроенный Scheduler |
+| `python app.py --no-scheduler` | только Web UI |
+| `python app.py --show-browser` | Web UI + Scheduler, сборщик с видимым окном |
+| `python web_app.py` | только Web UI (совместимый режим) |
+| `python scheduler.py` | standalone-планировщик без Web UI |
+| `python scheduler.py --once` | один проход очереди и выход |
+
+`web_app.py` и `scheduler.py` сохранены для диагностики и обратной
+совместимости. В обычной работе используется `app.py`.
+
+## Процессы и потоки
+
+| Поток/процесс | Где создаётся | Назначение |
+|---|---|---|
+| Основной поток | `app.py` | uvicorn, HTTP-запросы, lifespan |
+| `scheduler` | `SchedulerManager.start()` | цикл очереди, сбор, Telegram outbox |
+| `avito-ai-auto` | `AutoAnalysisRunner.start()` | автоматический AI-анализ после сбора |
+| Дочерний процесс сборщика | `CollectorRunner` | `public_search_probe.py` с Chromium |
+
+Сборщик — единственный компонент, который открывает браузер. Web UI никогда не
+запускает Playwright внутри HTTP-запроса. AI-анализ также не выполняется в
+процессе сборщика: он запускается после записи результатов в SQLite.
+
+## Взаимодействие Web UI, Scheduler и Collector
+
+### Ручной запуск поиска
+
+`POST /api/searches/{id}/run`:
+
+1. Проверяет, что поиск существует и включён.
+2. Если этот поиск уже выполняется, возвращает `409`.
+3. Ставит `next_run_at` на текущее время (`schedule_search_now`).
+4. Если встроенный планировщик работает, вызывает `manager.wake()` и
+   возвращает `queued` или `already_queued`.
+5. Если планировщик не работает, запускает отдельный `scheduler.py --once`
+   и возвращает `started`.
+
+Повторные нажатия не создают второй экземпляр Playwright: lock
+`<db>.lock` удерживается одним процессом.
+
+### Очередь
+
+Планировщик выбирает включённые поиски, у которых
+`next_run_at IS NULL OR next_run_at <= now`, и сортирует их по
+`COALESCE(next_run_at, created_at)`. Поиски выполняются строго
+последовательно; параллельных браузеров нет.
+
+После успеха:
+
+- `last_run_at` = время завершения;
+- `last_status = success`;
+- `last_error = NULL`;
+- `next_run_at = завершение + interval_minutes`.
+
+После ошибки:
+
+- `last_run_at` = время завершения;
+- `last_status = error`;
+- `last_error` = описание ошибки;
+- `next_run_at = завершение + interval_minutes`;
+- автоматических повторов нет.
+
+### Блокировка
+
+Файл `<db>.lock` (для production — `avito_hunter.lock`) защищает от второго
+планировщика. На Windows используется `msvcrt.locking`, на POSIX —
+`fcntl.flock`. Блокировка снимается ОС при аварийном завершении процесса; при
+штатном выходе освобождается явно.
+
+### Остановка
+
+- `SchedulerManager.stop()` ждёт текущий сбор до `--timeout-seconds`
+  (по умолчанию 180 с).
+- Если сбор не завершился, завершается дерево процессов сборщика
+  (`taskkill /T /F` на Windows, process group на POSIX).
+- После остановки потока обновляется `scheduler_state` и освобождается lock.
+- `scheduler.stop` удаляется при старте нового планировщика, поэтому старый
+  stop-файл после аварии не блокирует запуск.
+- Повторный `POST /api/scheduler/stop` идемпотентен.
+
+### Устойчивость
+
+- SQLite работает в WAL-режиме с `busy_timeout=30000`, поэтому чтение Web UI
+  не блокирует запись сборщика.
+- `scheduler_state` показывает `running`, `stopped` или `unknown`; при
+  остановленном планировщике устаревший `current_search_id` не выдаётся как
+  активный.
+- При аварии runner очищает `current_search_id`, поиск помечается `error`.
+- `maintenance.py` использует `manager.run_guard`, а не повторно захватывает
+  `SchedulerLock`.
+- `init_db()` выполняется один раз при старте приложения, а не на каждом
+  HTTP-запросе.
+
+## Планировщик и Telegram
+
+После сбора и при пустой очереди планировщик вызывает
+`telegram_notifier.process_outbox()`. Отправка последовательная, без
+параллельных отправителей. При недоступности Telegram сбор завершается
+успешно, уведомление остаётся в очереди.
+
+Если включён автоматический AI-анализ, после сбора вызывается
+`AutoAnalysisRunner.trigger()`. Анализ идёт в отдельном потоке и не блокирует
+следующий сбор.
+
+## Часовой пояс отображения
+
+- В SQLite все временные метки хранятся в UTC, кроме `published_at`, который
+  приходит с Avito со своим смещением.
+- Настройка `display_timezone` (по умолчанию `Europe/Moscow`) влияет только на
+  отображение в Web UI.
+- Преобразование выполняется один раз на сервере через `zoneinfo.ZoneInfo`;
+  API возвращает ISO-8601 со смещением.
+- Клиентский `fmtDate()` только форматирует уже преобразованную строку.
+- Настройка не влияет на `next_run_at`, интервалы и сравнение времени
+  Scheduler.
+
+## Web API (обзор)
+
+Полный список обработчиков — в `web_app.py`. Основные группы:
+
+| Группа | Endpoints |
+|---|---|
+| Страницы | `/`, `/searches`, `/listings`, `/listings/{id}`, `/scheduler`, `/history`, `/settings`, `/ai-profiles` |
+| Статистика | `/api/stats` |
+| Поиски | `/api/searches`, `/api/searches/{id}`, `/enable`, `/disable`, `/run` |
+| Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history` |
+| AI | `/api/settings/ai`, `/api/settings/ai/auto`, `/api/ai/profiles`, `/api/listings/{id}/ai-analysis`, `/api/ai/stats` |
+| Telegram | `/api/settings/telegram`, `/api/telegram/status`, `/history`, `/check`, `/test`, `/outbox/{id}/retry` |
+| Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |
+| Обслуживание | `/api/maintenance/status`, `/prune`, `/cleanup`, `/api/settings/storage` |
+| Браузер (эксперим.) | `/api/settings/browser`, `/api/browser/manual`, `/api/browser/diagnostics` |
+
+Секреты (Bot Token, API Key) никогда не возвращаются через API: вместо
+значения передаётся только признак `configured`/`status`.
+
+## Логи
+
+| Файл | Кто пишет | Содержимое |
+|---|---|---|
+| `scheduler.log` | приложение или standalone-планировщик | запуск/остановка, очередь, сбор, ошибки, `next_run_at` |
+| `scheduler_collector.log` | планировщик (stdout дочернего процесса) | сырой вывод `public_search_probe.py` |
+
+Ротация описана в [MAINTENANCE.md](MAINTENANCE.md).
+
+## Связанные документы
+
+- [COLLECTOR.md](COLLECTOR.md) — сбор и разметка Avito.
+- [AI.md](AI.md) — AI-провайдер, профили, анализ.
+- [TELEGRAM.md](TELEGRAM.md) — уведомления и outbox.
+- [DATABASE.md](DATABASE.md) — схема SQLite.
+- [SECURITY.md](SECURITY.md) — секреты.
+- [MAINTENANCE.md](MAINTENANCE.md) — резервные копии и ротация.
+- [TESTING.md](TESTING.md) — тесты.
+- [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md) — история этапов.
