@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time as _time
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -294,6 +295,39 @@ def configure_stdout() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (OSError, ValueError):
                 pass
+
+
+def _is_writable_dir(path: str | Path) -> bool:
+    try:
+        probe = Path(path) / f".avito-write-test-{os.getpid()}"
+        probe.write_text("x", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def ensure_writable_temp_dir() -> Path | None:
+    """Playwright needs a writable temp dir; fall back to ``.tmp``.
+
+    Some Windows configurations deny writes to the user's ``%TEMP%`` for the
+    Python process.  Playwright then fails with ``EPERM ... mkdtemp`` before
+    Chromium starts.  A project-local ``.tmp`` directory is gitignored and
+    writable, so use it for the browser artifacts.
+    """
+    system_temp = (
+        os.environ.get("TEMP")
+        or os.environ.get("TMP")
+        or tempfile.gettempdir()
+    )
+    if _is_writable_dir(system_temp):
+        return None
+    fallback = PROJECT_ROOT / ".tmp"
+    fallback.mkdir(parents=True, exist_ok=True)
+    os.environ["TEMP"] = str(fallback)
+    os.environ["TMP"] = str(fallback)
+    os.environ["TMPDIR"] = str(fallback)
+    return fallback
 
 
 def find_browser() -> str | None:
@@ -1796,6 +1830,7 @@ def collect_detail_publication(
     finally:
         conn.close()
 
+    ensure_writable_temp_dir()
     with sync_playwright() as pw:
         browser = None
         try:
@@ -1933,6 +1968,7 @@ def collect_detail_publication(
 
 def main() -> int:
     configure_stdout()
+    ensure_writable_temp_dir()
 
     parser = argparse.ArgumentParser(
         description="Собрать до трёх страниц публичной выдачи Avito с сортировкой по дате."

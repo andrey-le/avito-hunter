@@ -40,8 +40,11 @@ export AVITO_BROWSER_PATH="/usr/bin/chromium"   # Linux/macOS
 set AVITO_BROWSER_PATH=C:\path\to\chrome.exe     # Windows (cmd)
 ```
 
-### Дополнительные аргументы Chromium
+Если `%TEMP%` недоступен для записи (некоторые конфигурации Windows),
+сборщик автоматически использует `.tmp` в корне проекта для артефактов
+Playwright. Это предотвращает `EPERM ... mkdtemp` при запуске Chromium.
 
+### Дополнительные аргументы Chromium
 Переменная `AVITO_BROWSER_ARGS` передаёт аргументы через запятую:
 
 ```bash
