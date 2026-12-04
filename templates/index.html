@@ -377,240 +377,325 @@
 {% endif %}
 
 {% if active_page == 'settings' %}
-<section>
-  <div class="panel narrow">
-    <h2>Telegram</h2>
-    <p class="muted">Уведомления пока не отправляются. Сохраняются только настройки.</p>
-    <form id="telegram-form">
-      <label>Название бота<input id="telegram-bot-name" placeholder="@AvitoHunterBot" maxlength="200"></label>
-      <label>Chat ID<input id="telegram-chat-id" maxlength="100"></label>
-      <label>Bot Token
-        <div class="token-row">
-          <input id="telegram-token" type="password" autocomplete="new-password" maxlength="500" placeholder="Не настроено">
-          <button type="button" class="btn secondary" id="toggle-token">Показать</button>
-        </div>
-      </label>
-      <label class="checkbox"><input id="telegram-enabled" type="checkbox"> Telegram-уведомления включены</label>
-      <div class="toggle-grid">
-        <label class="checkbox"><input id="telegram-notify-new" type="checkbox"> Новые объявления</label>
-        <label class="checkbox"><input id="telegram-notify-price-drop" type="checkbox"> Снижение цены</label>
-        <label class="checkbox"><input id="telegram-notify-reserved" type="checkbox"> Резервирование</label>
-        <label class="checkbox"><input id="telegram-notify-errors" type="checkbox"> Ошибки поиска</label>
-        <label class="checkbox"><input id="telegram-notify-429" type="checkbox"> HTTP 429</label>
-      </div>
-      <div class="panel">
-        <h2>Фильтрация уведомлений</h2>
-        <p class="muted">Применяется только к уведомлениям о новых объявлениях. Объявления сохраняются в базе и остаются в Web UI. Неизвестный статус не считается положительным.</p>
-        <div class="toggle-grid">
-          <label class="checkbox"><input id="telegram-exclude-reserved" type="checkbox"> Не отправлять зарезервированные</label>
-          <label class="checkbox"><input id="telegram-exclude-delivery" type="checkbox"> Не отправлять, если нет доставки</label>
-        </div>
-      </div>
-      <p class="muted" id="telegram-status">Не настроено</p>
-      <p class="muted" id="telegram-connection"></p>
-      <div class="actions">
-        <button type="submit" class="btn">Сохранить</button>
-        <button type="button" class="btn secondary" id="telegram-check">Проверить подключение</button>
-        <button type="button" class="btn secondary" id="telegram-test">Тестовое сообщение</button>
-        <button type="button" class="btn danger" id="telegram-clear">Очистить</button>
-      </div>
-    </form>
-    <div class="panel">
-      <h2>Очередь Telegram</h2>
-      <div id="telegram-queue" class="stats-grid"></div>
-      <p class="muted" id="telegram-last-error"></p>
+<section class="settings-page">
+  <div class="settings-summary" id="settings-summary">
+    <div class="settings-summary-item">
+      <span class="label">AI-провайдер</span>
+      <span class="value" id="settings-ai-state">—</span>
+    </div>
+    <div class="settings-summary-item">
+      <span class="label">Telegram</span>
+      <span class="value" id="settings-telegram-state">—</span>
     </div>
   </div>
 
-  <div class="panel narrow" id="ai-settings">
-    <h2>AI-провайдер</h2>
-    <p class="muted">
-      OpenAI Compatible API. Один активный провайдер. API Key хранится в SQLite
-      в зашифрованном виде и не возвращается в интерфейс.
-    </p>
-    <form id="ai-form">
-      <label>Provider name<input id="ai-provider-name" maxlength="200" placeholder="AI Provider"></label>
-      <label>Base URL<input id="ai-base-url" maxlength="2000" placeholder="https://api.example.com/v1"></label>
-      <label>API Key
-        <div class="token-row">
-          <input id="ai-api-key" type="password" autocomplete="new-password" maxlength="2000" placeholder="Не настроено">
-          <button type="button" class="btn secondary" id="toggle-ai-key">Показать</button>
+  <div class="settings-layout">
+    <nav class="settings-nav" aria-label="Разделы настроек">
+      <a class="settings-nav-item active" href="#settings-general" data-section="general">Общие</a>
+      <a class="settings-nav-item" href="#settings-collection" data-section="collection">Сбор и планировщик</a>
+      <a class="settings-nav-item" href="#settings-ai-provider" data-section="ai-provider">AI-провайдер</a>
+      <a class="settings-nav-item" href="#settings-ai-analysis" data-section="ai-analysis">AI-анализ</a>
+      <a class="settings-nav-item" href="#settings-telegram" data-section="telegram">Telegram</a>
+      <a class="settings-nav-item" href="#settings-storage" data-section="storage">Хранение и ротация</a>
+      <a class="settings-nav-item" href="#settings-maintenance" data-section="maintenance">Обслуживание базы</a>
+      <a class="settings-nav-item" href="#settings-experimental" data-section="experimental">Экспериментальные</a>
+    </nav>
+    <select class="settings-nav-select" id="settings-section-select" aria-label="Раздел настроек">
+      <option value="general">Общие</option>
+      <option value="collection">Сбор и планировщик</option>
+      <option value="ai-provider">AI-провайдер</option>
+      <option value="ai-analysis">AI-анализ</option>
+      <option value="telegram">Telegram</option>
+      <option value="storage">Хранение и ротация</option>
+      <option value="maintenance">Обслуживание базы</option>
+      <option value="experimental">Экспериментальные</option>
+    </select>
+
+    <div class="settings-content">
+      <section class="settings-section" id="settings-general" data-section="general">
+        <div class="settings-section-head">
+          <h2>Общие</h2>
+          <p class="muted">Часовой пояс и базовые параметры отображения.</p>
         </div>
-      </label>
-      <label>Model
-        <input id="ai-model" list="ai-model-options" maxlength="200" placeholder="model-name">
-        <datalist id="ai-model-options"></datalist>
-      </label>
-      <div class="ai-params">
-        <label>Temperature<input id="ai-temperature" type="number" min="0" max="2" step="0.1" value="0.1"></label>
-        <label>Max tokens<input id="ai-max-tokens" type="number" min="1" max="200000" value="4096"></label>
-        <label>Timeout, сек<input id="ai-timeout" type="number" min="1" max="600" value="120"></label>
-      </div>
-      <p class="muted" id="ai-status">Не настроено</p>
-      <p class="muted" id="ai-connection"></p>
-      <p class="muted" id="ai-models-status"></p>
-      <div class="actions">
-        <button type="submit" class="btn">Сохранить</button>
-        <button type="button" class="btn secondary" id="ai-check">Проверить подключение</button>
-        <button type="button" class="btn secondary" id="ai-models">Получить модели</button>
-        <button type="button" class="btn danger" id="ai-clear-key">Удалить ключ</button>
-      </div>
-    </form>
-
-    <div class="ai-auto-block">
-      <h3>Автоматический анализ новых объявлений</h3>
-      <p class="muted">
-        Анализируются только объявления, впервые найденные после включения.
-        Ручной анализ и повторный анализ работают независимо.
-      </p>
-      <form id="ai-auto-form">
-        <label class="checkbox">
-          <input id="ai-auto-enabled" type="checkbox">
-          Включить автоматический анализ
-        </label>
-        <div class="ai-params">
-          <label>Объявлений за цикл<input id="ai-auto-max-per-cycle" type="number" min="1" max="50" value="5"></label>
-          <label>Таймаут анализа, сек<input id="ai-auto-timeout" type="number" min="10" max="600" value="120"></label>
+        <div class="panel narrow" id="timezone-settings">
+          <h3>Часовой пояс</h3>
+          <p class="muted">
+            Все даты и время в Web UI отображаются в выбранном часовом поясе.
+            В SQLite время хранится в UTC; настройка влияет только на отображение
+            и не меняет работу планировщика.
+          </p>
+          <form id="timezone-form">
+            <label>Часовой пояс
+              <select id="timezone-select"></select>
+            </label>
+            <p class="muted" id="timezone-current">Загрузка…</p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+            </div>
+          </form>
         </div>
-        <p class="muted" id="ai-auto-status">Автоматический анализ выключен</p>
-        <div class="actions">
-          <button type="submit" class="btn">Сохранить</button>
+      </section>
+
+      <section class="settings-section" id="settings-collection" data-section="collection">
+        <div class="settings-section-head">
+          <h2>Сбор и планировщик</h2>
+          <p class="muted">
+            Расписание задаётся для каждого поиска отдельно; глобальные параметры
+            запуска — на странице планировщика.
+          </p>
         </div>
-      </form>
+        <div class="panel narrow">
+          <div class="settings-links">
+            <a class="btn secondary" href="/searches">Поиски и расписание</a>
+            <a class="btn secondary" href="/scheduler">Планировщик</a>
+          </div>
+          <p class="muted">
+            Экспериментальные параметры браузера, влияющие на сбор, находятся в
+            разделе «Экспериментальные».
+          </p>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-ai-provider" data-section="ai-provider">
+        <div class="settings-section-head">
+          <h2>AI-провайдер</h2>
+          <p class="muted">
+            OpenAI Compatible API. Один активный провайдер. API Key хранится в
+            SQLite в зашифрованном виде и не возвращается в интерфейс.
+          </p>
+        </div>
+        <div class="panel narrow" id="ai-settings">
+          <form id="ai-form">
+            <label>Provider name<input id="ai-provider-name" maxlength="200" placeholder="AI Provider"></label>
+            <label>Base URL<input id="ai-base-url" maxlength="2000" placeholder="https://api.example.com/v1"></label>
+            <label>API Key
+              <div class="token-row">
+                <input id="ai-api-key" type="password" autocomplete="new-password" maxlength="2000" placeholder="Не настроено">
+                <button type="button" class="btn secondary" id="toggle-ai-key">Показать</button>
+              </div>
+            </label>
+            <label>Model
+              <input id="ai-model" list="ai-model-options" maxlength="200" placeholder="model-name">
+              <datalist id="ai-model-options"></datalist>
+            </label>
+            <div class="ai-params">
+              <label>Temperature<input id="ai-temperature" type="number" min="0" max="2" step="0.1" value="0.1"></label>
+              <label>Max tokens<input id="ai-max-tokens" type="number" min="1" max="200000" value="4096"></label>
+              <label>Timeout, сек<input id="ai-timeout" type="number" min="1" max="600" value="120"></label>
+            </div>
+            <p class="muted" id="ai-status">Не настроено</p>
+            <p class="muted" id="ai-connection"></p>
+            <p class="muted" id="ai-models-status"></p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+              <button type="button" class="btn secondary" id="ai-check">Проверить подключение</button>
+              <button type="button" class="btn secondary" id="ai-models">Получить модели</button>
+              <button type="button" class="btn danger" id="ai-clear-key">Удалить ключ</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-ai-analysis" data-section="ai-analysis">
+        <div class="settings-section-head">
+          <h2>AI-анализ</h2>
+          <p class="muted">
+            Автоматический анализ новых объявлений. Политика «без анализа»
+            задаётся для каждого поиска на странице «Поиски».
+          </p>
+        </div>
+        <div class="panel narrow">
+          <form id="ai-auto-form">
+            <label class="checkbox">
+              <input id="ai-auto-enabled" type="checkbox">
+              Включить автоматический анализ
+            </label>
+            <div class="ai-params">
+              <label>Объявлений за цикл<input id="ai-auto-max-per-cycle" type="number" min="1" max="50" value="5"></label>
+              <label>Таймаут анализа, сек<input id="ai-auto-timeout" type="number" min="10" max="600" value="120"></label>
+            </div>
+            <p class="muted" id="ai-auto-status">Автоматический анализ выключен</p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-telegram" data-section="telegram">
+        <div class="settings-section-head">
+          <h2>Telegram</h2>
+          <p class="muted">Подключение бота, уведомления и фильтрация.</p>
+        </div>
+        <div class="panel narrow">
+          <form id="telegram-form">
+            <label>Название бота<input id="telegram-bot-name" placeholder="@AvitoHunterBot" maxlength="200"></label>
+            <label>Chat ID<input id="telegram-chat-id" maxlength="100"></label>
+            <label>Bot Token
+              <div class="token-row">
+                <input id="telegram-token" type="password" autocomplete="new-password" maxlength="500" placeholder="Не настроено">
+                <button type="button" class="btn secondary" id="toggle-token">Показать</button>
+              </div>
+            </label>
+            <label class="checkbox"><input id="telegram-enabled" type="checkbox"> Telegram-уведомления включены</label>
+            <div class="toggle-grid">
+              <label class="checkbox"><input id="telegram-notify-new" type="checkbox"> Новые объявления</label>
+              <label class="checkbox"><input id="telegram-notify-price-drop" type="checkbox"> Снижение цены</label>
+              <label class="checkbox"><input id="telegram-notify-reserved" type="checkbox"> Резервирование</label>
+              <label class="checkbox"><input id="telegram-notify-errors" type="checkbox"> Ошибки поиска</label>
+              <label class="checkbox"><input id="telegram-notify-429" type="checkbox"> HTTP 429</label>
+            </div>
+            <div class="panel">
+              <h3>Фильтрация уведомлений</h3>
+              <p class="muted">Применяется только к уведомлениям о новых объявлениях. Объявления сохраняются в базе и остаются в Web UI. Неизвестный статус не считается положительным.</p>
+              <div class="toggle-grid">
+                <label class="checkbox"><input id="telegram-exclude-reserved" type="checkbox"> Не отправлять зарезервированные</label>
+                <label class="checkbox"><input id="telegram-exclude-delivery" type="checkbox"> Не отправлять, если нет доставки</label>
+              </div>
+            </div>
+            <p class="muted" id="telegram-status">Не настроено</p>
+            <p class="muted" id="telegram-connection"></p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+              <button type="button" class="btn secondary" id="telegram-check">Проверить подключение</button>
+              <button type="button" class="btn secondary" id="telegram-test">Тестовое сообщение</button>
+              <button type="button" class="btn danger" id="telegram-clear">Очистить</button>
+            </div>
+          </form>
+          <div class="panel">
+            <h3>Очередь Telegram</h3>
+            <div id="telegram-queue" class="stats-grid"></div>
+            <p class="muted" id="telegram-last-error"></p>
+          </div>
+        </div>
+        <div class="panel telegram-history-panel">
+          <h3>История Telegram</h3>
+          <div class="telegram-history-scroll">
+            <table class="telegram-history-table">
+              <colgroup>
+                <col class="col-id">
+                <col class="col-created">
+                <col class="col-type">
+                <col class="col-object">
+                <col class="col-status">
+                <col class="col-attempts">
+                <col class="col-sent">
+                <col class="col-error">
+                <col class="col-text">
+                <col class="col-action">
+              </colgroup>
+              <thead>
+                <tr><th>ID</th><th>Создано</th><th>Тип</th><th>Объект</th><th>Статус</th><th>Попытки</th><th>Отправлено</th><th>Ошибка</th><th>Текст</th><th></th></tr>
+              </thead>
+              <tbody id="telegram-history-table"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-storage" data-section="storage">
+        <div class="settings-section-head">
+          <h2>Хранение и ротация</h2>
+          <p class="muted">
+            Ограничивает рост логов, каталога results/ и резервных копий.
+            Настройки логов применяются сразу, очистка results/ и backups/ —
+            при следующем обслуживании.
+          </p>
+        </div>
+        <div class="panel narrow" id="storage-settings">
+          <form id="storage-form">
+            <div class="storage-params">
+              <label>Размер лог-файла, МБ<input id="storage-log-mb" type="number" min="1" max="1024" step="1" value="5"></label>
+              <label>Архивных лог-файлов<input id="storage-log-count" type="number" min="1" max="50" step="1" value="5"></label>
+            </div>
+            <div class="storage-params">
+              <label>Хранить results/, дней<input id="storage-results-days" type="number" min="0" max="3650" step="1" value="7"></label>
+              <label>Максимум results/, ГБ<input id="storage-results-gb" type="number" min="0" max="1024" step="0.1" value="5"></label>
+            </div>
+            <div class="storage-params">
+              <label>Хранить резервные копии, дней<input id="storage-backups-days" type="number" min="0" max="3650" step="1" value="30"></label>
+              <label>Минимум корректных копий<input id="storage-backups-keep" type="number" min="1" max="100" step="1" value="3"></label>
+            </div>
+            <p class="muted" id="storage-status">Загрузка настроек…</p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+              <button type="button" class="btn secondary" id="storage-refresh">Обновить</button>
+            </div>
+          </form>
+          <div id="storage-state" class="stats-grid storage-stats"></div>
+          <p class="muted" id="storage-last-maintenance"></p>
+          <div class="actions">
+            <button type="button" class="btn secondary" id="storage-prune">Выполнить обслуживание</button>
+          </div>
+          <div id="storage-result" class="cleanup-result hidden"></div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-maintenance" data-section="maintenance">
+        <div class="settings-section-head">
+          <h2>Обслуживание базы</h2>
+          <p class="muted">
+            Удаляет накопленные объявления, историю цен и статусов, связи с
+            поисками, историю запусков, очередь Telegram и отметки о подавленных
+            уведомлениях. Поисковые запросы, настройки приложения и
+            Telegram-подключение сохраняются.
+          </p>
+        </div>
+        <div class="panel narrow" id="db-maintenance">
+          <p class="muted" id="maintenance-status">Загрузка состояния…</p>
+          <p class="muted" id="maintenance-last-backup"></p>
+          <div class="actions">
+            <button type="button" class="btn danger" id="db-cleanup">Очистить базу</button>
+            <button type="button" class="btn secondary" id="db-maintenance-refresh">Обновить</button>
+          </div>
+          <div id="cleanup-result" class="cleanup-result hidden"></div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-experimental" data-section="experimental">
+        <div class="settings-section-head">
+          <h2>Экспериментальные</h2>
+          <p class="muted">
+            Эти параметры изменяют поведение браузера и могут повлиять на
+            совместимость и стабильность сбора. Используйте их для диагностики и
+            тестирования.
+          </p>
+        </div>
+        <div class="panel narrow" id="browser-experimental">
+          <form id="browser-form">
+            <label class="checkbox">
+              <input id="browser-ua-override" type="checkbox">
+              Переопределять User-Agent браузера
+            </label>
+            <div id="browser-ua-fields" class="hidden">
+              <label>Вариант
+                <select id="browser-ua-preset">
+                  <option value="standard">Стандартный Chromium (по умолчанию браузера)</option>
+                  <option value="custom">Своя строка</option>
+                </select>
+              </label>
+              <label id="browser-ua-custom-row" class="hidden">User-Agent
+                <input id="browser-ua-value" maxlength="1024" placeholder="Mozilla/5.0 ...">
+              </label>
+            </div>
+            <label class="checkbox">
+              <input id="browser-visible" type="checkbox">
+              Показывать окно браузера при автоматическом сборе
+            </label>
+            <p class="muted">
+              Видимый режим требует графический дисплей. При CAPTCHA сбор
+              приостанавливается и ждёт кнопок «Продолжить»/«Отменить сбор» на
+              странице «Планировщик».
+            </p>
+            <p class="muted" id="browser-status">Загрузка…</p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+            </div>
+          </form>
+          <p class="muted" id="browser-diagnostics"></p>
+        </div>
+      </section>
     </div>
-  </div>
-
-  <div class="panel telegram-history-panel">
-    <h2>История Telegram</h2>
-    <div class="telegram-history-scroll">
-      <table class="telegram-history-table">
-        <colgroup>
-          <col class="col-id">
-          <col class="col-created">
-          <col class="col-type">
-          <col class="col-object">
-          <col class="col-status">
-          <col class="col-attempts">
-          <col class="col-sent">
-          <col class="col-error">
-          <col class="col-text">
-          <col class="col-action">
-        </colgroup>
-        <thead>
-          <tr><th>ID</th><th>Создано</th><th>Тип</th><th>Объект</th><th>Статус</th><th>Попытки</th><th>Отправлено</th><th>Ошибка</th><th>Текст</th><th></th></tr>
-        </thead>
-        <tbody id="telegram-history-table"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="panel narrow" id="timezone-settings">
-    <h2>Часовой пояс</h2>
-    <p class="muted">
-      Все даты и время в Web UI отображаются в выбранном часовом поясе.
-      В SQLite время хранится в UTC; настройка влияет только на отображение
-      и не меняет работу планировщика.
-    </p>
-    <form id="timezone-form">
-      <label>Часовой пояс
-        <select id="timezone-select"></select>
-      </label>
-      <p class="muted" id="timezone-current">Загрузка…</p>
-      <div class="actions">
-        <button type="submit" class="btn">Сохранить</button>
-      </div>
-    </form>
-  </div>
-
-  <div class="panel narrow" id="db-maintenance">
-    <h2>Обслуживание базы данных</h2>
-    <p class="muted">
-      Удаляет накопленные объявления, историю цен и статусов, связи с поисками,
-      историю запусков, очередь Telegram и отметки о подавленных уведомлениях.
-      Поисковые запросы, настройки приложения и Telegram-подключение
-      сохраняются.
-    </p>
-    <p class="muted" id="maintenance-status">Загрузка состояния…</p>
-    <p class="muted" id="maintenance-last-backup"></p>
-    <div class="actions">
-      <button type="button" class="btn danger" id="db-cleanup">Очистить базу</button>
-      <button type="button" class="btn secondary" id="db-maintenance-refresh">Обновить</button>
-    </div>
-    <div id="cleanup-result" class="cleanup-result hidden"></div>
-  </div>
-
-  <div class="panel narrow" id="storage-settings">
-    <h2>Хранение и ротация</h2>
-    <p class="muted">
-      Ограничивает рост логов, каталога results/ и резервных копий.
-      Настройки логов применяются сразу, очистка results/ и backups/ —
-      при следующем обслуживании.
-    </p>
-    <form id="storage-form">
-      <div class="storage-params">
-        <label>Размер лог-файла, МБ<input id="storage-log-mb" type="number" min="1" max="1024" step="1" value="5"></label>
-        <label>Архивных лог-файлов<input id="storage-log-count" type="number" min="1" max="50" step="1" value="5"></label>
-      </div>
-      <div class="storage-params">
-        <label>Хранить results/, дней<input id="storage-results-days" type="number" min="0" max="3650" step="1" value="7"></label>
-        <label>Максимум results/, ГБ<input id="storage-results-gb" type="number" min="0" max="1024" step="0.1" value="5"></label>
-      </div>
-      <div class="storage-params">
-        <label>Хранить резервные копии, дней<input id="storage-backups-days" type="number" min="0" max="3650" step="1" value="30"></label>
-        <label>Минимум корректных копий<input id="storage-backups-keep" type="number" min="1" max="100" step="1" value="3"></label>
-      </div>
-      <p class="muted" id="storage-status">Загрузка настроек…</p>
-      <div class="actions">
-        <button type="submit" class="btn">Сохранить</button>
-        <button type="button" class="btn secondary" id="storage-refresh">Обновить</button>
-      </div>
-    </form>
-    <div id="storage-state" class="stats-grid storage-stats"></div>
-    <p class="muted" id="storage-last-maintenance"></p>
-    <div class="actions">
-      <button type="button" class="btn secondary" id="storage-prune">Выполнить обслуживание</button>
-    </div>
-    <div id="storage-result" class="cleanup-result hidden"></div>
-  </div>
-
-  <div class="panel narrow" id="browser-experimental">
-    <h2>Экспериментальные настройки</h2>
-    <p class="muted">
-      Эти параметры изменяют поведение браузера и могут повлиять на
-      совместимость и стабильность сбора. Используйте их для диагностики и
-      тестирования.
-    </p>
-    <form id="browser-form">
-      <label class="checkbox">
-        <input id="browser-ua-override" type="checkbox">
-        Переопределять User-Agent браузера
-      </label>
-      <div id="browser-ua-fields" class="hidden">
-        <label>Вариант
-          <select id="browser-ua-preset">
-            <option value="standard">Стандартный Chromium (по умолчанию браузера)</option>
-            <option value="custom">Своя строка</option>
-          </select>
-        </label>
-        <label id="browser-ua-custom-row" class="hidden">User-Agent
-          <input id="browser-ua-value" maxlength="1024" placeholder="Mozilla/5.0 ...">
-        </label>
-      </div>
-      <label class="checkbox">
-        <input id="browser-visible" type="checkbox">
-        Показывать окно браузера при автоматическом сборе
-      </label>
-      <p class="muted">
-        Видимый режим требует графический дисплей. При CAPTCHA сбор
-        приостанавливается и ждёт кнопок «Продолжить»/«Отменить сбор» на
-        странице «Планировщик».
-      </p>
-      <p class="muted" id="browser-status">Загрузка…</p>
-      <div class="actions">
-        <button type="submit" class="btn">Сохранить</button>
-      </div>
-    </form>
-    <p class="muted" id="browser-diagnostics"></p>
   </div>
 </section>
 

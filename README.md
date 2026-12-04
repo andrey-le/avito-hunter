@@ -839,6 +839,35 @@ Telegram — не отдельный маршрут, а блок внутри `/
   жёлтый;
 - серверная пагинация сохранена; пустое состояние — «Запусков пока нет».
 
+### Настройки (UI-6)
+
+`/settings` разбита на секции с навигацией слева (на мобильных — компактный
+селектор). Все секции остаются на странице, навигация прокручивает к нужному
+блоку; формы не пересоздаются, поэтому несохранённые значения не теряются.
+Сверху — компактный статус AI-провайдера и Telegram.
+
+Секции:
+
+- **Общие** — часовой пояс.
+- **Сбор и планировщик** — ссылки на расписание поисков и планировщик;
+  глобальных параметров расписания на этой странице нет.
+- **AI-провайдер** — provider name, Base URL, API Key (только состояние),
+  model, temperature, max tokens, timeout; сохранить, проверить подключение,
+  получить модели, удалить ключ.
+- **AI-анализ** — автоматический анализ, объявлений за цикл, таймаут;
+  политика «без анализа» задаётся для каждого поиска.
+- **Telegram** — бот, Chat ID, токен (только состояние), уведомления,
+  фильтры, проверка/тест/очистка, очередь и история.
+- **Хранение и ротация** — лимиты логов, results/ и backups/, статистика,
+  ручное обслуживание с подтверждением.
+- **Обслуживание базы** — очистка с подтверждением, резервная копия,
+  результат.
+- **Экспериментальные** — User-Agent, видимость браузера, диагностика.
+
+Секреты не выводятся: API Key и Bot Token показываются только как
+«Сохранён/Не настроен»; в HTML и JS их значений нет. Все существующие API,
+валидация и подтверждения сохранены.
+
 ### Статусы объявлений
 
 В Web UI используется одна компактная колонка «Статус» с цветовой точкой и
@@ -1473,6 +1502,7 @@ python tests\test_ui_ai_score.py
 python tests\test_ui_theme.py
 python tests\test_ui_shell.py
 python tests\test_ui_pages.py
+python tests\test_settings_page.py
 python tests\test_headless.py
 python tests\test_telegram_history_ui.py
 python tests\test_ai_provider.py
@@ -1495,7 +1525,7 @@ python tests\test_storage_maintenance.py
 python tests\test_storage_ui.py
 ```
 
-Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI-2 каркас A–L: 143/143 passed. Dashboard UI-3 A–P: 92/92 passed. Объявления UI-4 A–P: 122/122 passed. UI-5 страницы A–N: 76/76 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
+Проверки A–H и миграция: 42/42 passed. Проверки I–Q (мультипоиск): 78/78 passed. Проверки планировщика A–L: 38/38 passed. Проверки Web API A–Q: 69/69 passed. Интеграционный аудит устойчивости: 34/34 passed. Telegram outbox A–T: 35/35 passed. Обслуживание базы A–I: 83/83 passed. Ссылки на главной A–D: 31/31 passed. Dashboard events A–F: 21/21 passed. Dashboard events UI A–C: 8/8 passed. Страница поисков A–D: 63/63 passed. Icon actions A–F: 27/27 passed. Планировщик UI A–C: 12/12 passed. SchedulerManager A–K: 38/38 passed. Integrated lifecycle A–M: 45/45 passed. Статусы объявлений A–H: 44/44 passed. Фильтрация Telegram A–O: 61/61 passed. Часовой пояс A–P: 84/84 passed. UI smoke Stage 8 (Playwright, временная БД): 30/30 passed. UI-1 темы A–K: 66/66 passed. UI-2 каркас A–L: 143/143 passed. Dashboard UI-3 A–P: 92/92 passed. Объявления UI-4 A–P: 122/122 passed. UI-5 страницы A–N: 76/76 passed. Настройки UI-6 A–P: 79/79 passed. UI AI score A–F: 65/65 passed. Headless A–L: 39/39 passed. Компактная история Telegram A–H: 22/22 passed. AI adapter A–T: 45/45 passed. AI Web API A–L: 70/70 passed. AI UI A–H: 22/22 passed. AI profiles A–O: 47/47 passed. AI analysis schema A–R: 52/52 passed. AI profiles Web API A–N: 72/72 passed. AI profiles UI A–H: 14/14 passed. AI analyses A–M: 41/41 passed. AI analysis service A–N: 27/27 passed. AI analyses Web API A–P: 46/46 passed. AI analyses UI A–H: 21/21 passed. Per-search Telegram A–R: 37/37 passed. Per-search Telegram Web API A–H: 38/38 passed. Per-search Telegram UI A–D: 15/15 passed. Автоматический AI-анализ A–T: 112/112 passed. Секреты A–U: 132/132 passed. Хранение и ротация A–R: 87/87 passed. UI хранения A–J: 104/104 passed. Названия городов A–J: 126/126 passed. AI-балл в Telegram A–P: 75/75 passed. Тесты используют отдельные временные БД, fake runner, mock HTTP и подмену процессов; реальные запросы к Avito, Telegram и AI-провайдерам не выполняются.
 
 Фикстуры:
 
@@ -1977,6 +2007,7 @@ python tests\test_ui_ai_score.py
 python tests\test_ui_theme.py
 python tests\test_ui_shell.py
 python tests\test_ui_pages.py
+python tests\test_settings_page.py
 python tests\test_headless.py
 python tests\test_telegram_history_ui.py
 python tests\test_ai_provider.py

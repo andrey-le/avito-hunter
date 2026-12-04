@@ -1327,8 +1327,92 @@ async function loadScans(pageNumber = 1) {
   renderPagination("#scans-pagination", data, loadScans);
 }
 
+let settingsAIData = null;
+let settingsTelegramData = null;
+
+function renderSettingsSummary() {
+  const ai = $("#settings-ai-state");
+  const telegram = $("#settings-telegram-state");
+  if (ai) {
+    const configured = Boolean(
+      settingsAIData &&
+        settingsAIData.base_url &&
+        settingsAIData.model &&
+        settingsAIData.api_key_configured
+    );
+    ai.textContent = configured ? "Настроен" : "Не настроен";
+    ai.className = `value ${configured ? "ok" : "muted"}`;
+  }
+  if (telegram) {
+    const configured = Boolean(
+      settingsTelegramData &&
+        settingsTelegramData.token_configured &&
+        settingsTelegramData.chat_id
+    );
+    telegram.textContent = configured ? "Настроен" : "Не настроен";
+    telegram.className = `value ${configured ? "ok" : "muted"}`;
+  }
+}
+
+let settingsNavLockUntil = 0;
+
+function showSettingsSection(section) {
+  const target = document.getElementById(`settings-${section}`);
+  if (!target) return;
+  // Keep the clicked item active while the smooth scroll is in progress; the
+  // IntersectionObserver would otherwise briefly highlight a passing section.
+  settingsNavLockUntil = Date.now() + 700;
+  target.scrollIntoView({ behavior: "smooth", block: "start" });
+  $$(".settings-nav-item").forEach((item) => {
+    item.classList.toggle("active", item.dataset.section === section);
+  });
+  const select = $("#settings-section-select");
+  if (select) select.value = section;
+  if (history.replaceState) {
+    history.replaceState(null, "", `#settings-${section}`);
+  }
+}
+
+function initSettingsNav() {
+  const sections = $$(".settings-section");
+  if (!sections.length) return;
+  $$(".settings-nav-item").forEach((item) => {
+    item.addEventListener("click", (event) => {
+      event.preventDefault();
+      showSettingsSection(item.dataset.section);
+    });
+  });
+  $("#settings-section-select")?.addEventListener("change", (event) => {
+    showSettingsSection(event.target.value);
+  });
+  if ("IntersectionObserver" in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (Date.now() < settingsNavLockUntil) return;
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (!visible) return;
+        const section = visible.target.dataset.section;
+        $$(".settings-nav-item").forEach((item) => {
+          item.classList.toggle("active", item.dataset.section === section);
+        });
+        const select = $("#settings-section-select");
+        if (select) select.value = section;
+      },
+      { rootMargin: "-20% 0px -60% 0px", threshold: [0, 0.25, 0.5] }
+    );
+    sections.forEach((section) => observer.observe(section));
+  }
+  const hash = location.hash.replace("#settings-", "");
+  if (hash && document.getElementById(`settings-${hash}`)) {
+    showSettingsSection(hash);
+  }
+}
+
 async function loadTelegram() {
   const data = await api("/api/settings/telegram");
+  settingsTelegramData = data;
   $("#telegram-bot-name").value = data.bot_name || "";
   $("#telegram-chat-id").value = data.chat_id || "";
   $("#telegram-token").value = "";
@@ -1347,6 +1431,7 @@ async function loadTelegram() {
   $("#telegram-notify-429").checked = Boolean(data.notify_429);
   $("#telegram-exclude-reserved").checked = Boolean(data.exclude_reserved);
   $("#telegram-exclude-delivery").checked = Boolean(data.exclude_delivery);
+  renderSettingsSummary();
   await loadTelegramStatus();
   await loadTelegramHistory();
 }
@@ -1516,6 +1601,7 @@ function aiPayload() {
 
 async function loadAI() {
   const data = await api("/api/settings/ai");
+  settingsAIData = data;
   $("#ai-provider-name").value = data.provider_name || "";
   $("#ai-base-url").value = data.base_url || "";
   $("#ai-model").value = data.model || "";
@@ -1534,6 +1620,7 @@ async function loadAI() {
   );
   $("#ai-connection").textContent = "";
   $("#ai-models-status").textContent = "";
+  renderSettingsSummary();
 }
 
 async function saveAISettings() {
@@ -1541,6 +1628,7 @@ async function saveAISettings() {
     method: "PUT",
     body: JSON.stringify(aiPayload()),
   });
+  settingsAIData = data;
   $("#ai-api-key").value = "";
   $("#ai-api-key").placeholder = data.api_key_configured
     ? "Сохранён (не отображается)"
@@ -1551,6 +1639,7 @@ async function saveAISettings() {
     "API Key сохранён",
     "API Key не настроен"
   );
+  renderSettingsSummary();
   return data;
 }
 
@@ -2339,7 +2428,7 @@ async function init() {
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") { await loadScheduler(); await loadManualState(); }
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadMaintenance(); }
+    if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadMaintenance(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {
