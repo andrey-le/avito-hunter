@@ -420,9 +420,18 @@ def main() -> int:
     )
 
     # M — all user-facing pages use fmtDate.
-    check("M: dashboard uses fmtDate", "fmtDate(x.first_seen_at)" in js)
-    check("M: listings use fmtDate", "fmtDate(x.first_seen_at)" in js)
-    check("M: detail uses fmtDate", "fmtDate(l.first_seen_at)" in js)
+    check(
+        "M: dashboard uses fmtDateMinute",
+        "fmtDateMinute(x.first_seen_at)" in js,
+    )
+    check(
+        "M: listings use fmtDateMinute",
+        "fmtDateMinute(x.first_seen_at)" in js,
+    )
+    check(
+        "M: detail uses fmtDateMinute",
+        "fmtDateMinute(l.first_seen_at)" in js,
+    )
     check("M: scans use fmtDate", "fmtDate(x.started_at)" in js)
     check("M: searches use fmtDate", "fmtDate(s.last_run_at)" in js)
     check("M: scheduler uses fmtDate", "fmtDate(state.last_check_at)" in js)
