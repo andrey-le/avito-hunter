@@ -232,6 +232,15 @@ function fmtDate(value) {
   return escapeHtml(text);
 }
 
+function fmtDateMinute(value) {
+  // Discovery and publication times are shown without seconds.
+  if (!value) return "—";
+  const text = String(value);
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+  if (match) return escapeHtml(`${match[1]} ${match[2]}`);
+  return escapeHtml(text);
+}
+
 function fmtDateOnly(value) {
   // Publication dates are often stored with day precision (00:00:00).  Show
   // them as a date, not as a misleading midnight timestamp.
@@ -249,7 +258,7 @@ function fmtPublishedDate(item) {
   if (item.published_at) {
     const precision = String(item.published_at_precision || "").toLowerCase();
     if (precision && precision !== "day") {
-      return fmtDate(item.published_at);
+      return fmtDateMinute(item.published_at);
     }
     return fmtDateOnly(item.published_at);
   }
@@ -679,7 +688,7 @@ function renderDashboardActivity(data) {
               : `<span class="badge unknown">новое</span>`;
     const meta = item.hasDate
       ? item.detail
-      : `${fmtDate(item.at)} · ${escapeHtml(item.detail)}`;
+      : `${item.kind === "new" ? fmtDateMinute(item.at) : fmtDate(item.at)} · ${escapeHtml(item.detail)}`;
     return `<div class="event dashboard-event">
       <div class="dashboard-event-title">${badge} ${item.status || ""} ${item.ai || ""} ${escapeHtml(item.title)}</div>
       <div class="meta">${meta}${item.link ? ` · ${item.link}` : ""}</div>
@@ -704,7 +713,7 @@ function renderDashboardListings(data) {
         <span class="dashboard-listing-price">${fmt(x.price)} ₽</span>
       </div>
       <div class="meta">
-        ${fmt(x.location)} · обнаружено ${fmtDate(x.first_seen_at)}
+        ${fmt(x.location)} · обнаружено ${fmtDateMinute(x.first_seen_at)}
         · опубликовано ${publishedDate(x)}
         ${search ? ` · ${fmt(search)}` : ""}
         · ${avitoLink(x.url)}
@@ -1078,7 +1087,7 @@ async function loadListings(pageNumber = 1) {
         </td>
         <td data-label="Город" class="listing-city-cell">${fmt(x.location)}</td>
         <td data-label="Поиск" class="listing-search-cell">${fmt(x.search_names)}</td>
-        <td data-label="Обнаружено" class="listing-date-cell">${fmtDate(x.first_seen_at)}</td>
+        <td data-label="Обнаружено" class="listing-date-cell">${fmtDateMinute(x.first_seen_at)}</td>
         <td data-label="AI" class="listing-ai-cell">${aiScoreBadge(x)}</td>
         <td data-label="Действия" class="listing-actions-cell">
           <div class="icon-actions">
@@ -1141,8 +1150,8 @@ async function loadListingDetail() {
           <div class="item"><div class="label">Город</div>${fmt(l.location)}</div>
           <div class="item"><div class="label">Публикация</div>${fmtPublishedDate(l)}${l.published_at_text ? ` · ${fmt(l.published_at_text)}` : ""}</div>
           <div class="item"><div class="label">Источник даты</div>${fmt(l.published_at_source)} / ${fmt(l.published_at_confidence)}</div>
-          <div class="item"><div class="label">Первое обнаружение</div>${fmtDate(l.first_seen_at)}</div>
-          <div class="item"><div class="label">Последнее обнаружение</div>${fmtDate(l.last_seen_at)}</div>
+          <div class="item"><div class="label">Первое обнаружение</div>${fmtDateMinute(l.first_seen_at)}</div>
+          <div class="item"><div class="label">Последнее обнаружение</div>${fmtDateMinute(l.last_seen_at)}</div>
           <div class="item"><div class="label">Резерв</div>${triBadge(l.is_reserved, "зарезервировано", "нет")}</div>
           <div class="item"><div class="label">Доставка</div>${triBadge(l.shipping_available)}</div>
           <div class="item"><div class="label">Готов к отправке</div>${triBadge(l.ready_to_ship)}</div>

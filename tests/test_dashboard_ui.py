@@ -221,7 +221,7 @@ def main() -> int:
     )
     check(
         "D: dashboard uses discovery date",
-        "fmtDate(x.first_seen_at)" in js,
+        "fmtDateMinute(x.first_seen_at)" in js,
     )
     check(
         "D: publishedDate falls back to visible text",

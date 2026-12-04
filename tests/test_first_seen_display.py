@@ -172,12 +172,12 @@ def test_c_listings_ui(browser) -> None:
         by_title[cells[1].split("\n")[0]] = cells
     check(
         "C: discovery time shown",
-        by_title["Объявление fs-1"][4] == "2026-12-02 17:37:25",
+        by_title["Объявление fs-1"][4] == "2026-12-02 17:37",
         str(by_title["Объявление fs-1"]),
     )
     check(
         "C: second discovery time shown",
-        by_title["Объявление fs-2"][4] == "2026-12-03 12:15:00",
+        by_title["Объявление fs-2"][4] == "2026-12-03 12:15",
         str(by_title["Объявление fs-2"]),
     )
     check(
@@ -187,7 +187,7 @@ def test_c_listings_ui(browser) -> None:
     )
     check(
         "C: real midnight kept",
-        by_title["Объявление fs-4"][4] == "2026-12-04 03:00:00",
+        by_title["Объявление fs-4"][4] == "2026-12-04 03:00",
         str(by_title["Объявление fs-4"]),
     )
     check(
@@ -198,7 +198,7 @@ def test_c_listings_ui(browser) -> None:
     )
     check(
         "C: hour-precision publication keeps time",
-        "опубл. 2026-12-01 12:37:25" in by_title["Объявление fs-5"][1],
+        "опубл. 2026-12-01 12:37" in by_title["Объявление fs-5"][1],
         str(by_title["Объявление fs-5"]),
     )
     context.close()
@@ -213,7 +213,7 @@ def test_d_detail_ui(browser) -> None:
     text = page.inner_text("#listing-detail")
     check(
         "D: detail discovery time",
-        "2026-12-02 17:37:25" in text,
+        "2026-12-02 17:37" in text,
         text[:500],
     )
     check(
@@ -226,7 +226,7 @@ def test_d_detail_ui(browser) -> None:
     text = page.inner_text("#listing-detail")
     check(
         "D: detail hour-precision publication time",
-        "2026-12-01 12:37:25" in text,
+        "2026-12-01 12:37" in text,
         text[:500],
     )
     context.close()
@@ -282,14 +282,15 @@ def test_f_no_artificial_midnight() -> None:
 def test_g_js_helpers() -> None:
     js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     check("G: fmtDate helper", "function fmtDate(value)" in js)
+    check("G: fmtDateMinute helper", "function fmtDateMinute(value)" in js)
     check("G: fmtDateOnly helper", "function fmtDateOnly(value)" in js)
     check(
-        "G: listings use fmtDate(first_seen_at)",
-        "fmtDate(x.first_seen_at)" in js,
+        "G: listings use fmtDateMinute(first_seen_at)",
+        "fmtDateMinute(x.first_seen_at)" in js,
     )
     check(
-        "G: detail uses fmtDate(first_seen_at)",
-        "fmtDate(l.first_seen_at)" in js,
+        "G: detail uses fmtDateMinute(first_seen_at)",
+        "fmtDateMinute(l.first_seen_at)" in js,
     )
     check(
         "G: publication uses fmtPublishedDate",

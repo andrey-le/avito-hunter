@@ -33,6 +33,7 @@ SHOTS = ROOT / "results"
 PORT = 8765
 UTC_STAMP = "2026-12-02T19:19:59+00:00"
 MOSCOW_STAMP = "2026-12-02 22:19:59"
+MOSCOW_STAMP_MINUTE = "2026-12-02 22:19"
 PUBLISHED_ISO = "2026-11-30T00:00:00+05:00"
 PUBLISHED_DATE = "2026-11-29"
 
@@ -204,7 +205,7 @@ def main() -> int:
             )
             check(
                 "dashboard: discovery time shown",
-                MOSCOW_STAMP in dashboard_text,
+                MOSCOW_STAMP_MINUTE in dashboard_text,
                 dashboard_text[:300],
             )
             check(
@@ -231,7 +232,7 @@ def main() -> int:
             )
             check(
                 "listings: Moscow time",
-                MOSCOW_STAMP in page.inner_text("#listings-table"),
+                MOSCOW_STAMP_MINUTE in page.inner_text("#listings-table"),
                 page.inner_text("#listings-table")[:300],
             )
             listings_text = page.inner_text("#listings-table")
@@ -268,7 +269,7 @@ def main() -> int:
             )
             check(
                 "detail: Moscow time",
-                MOSCOW_STAMP in page.inner_text("#listing-detail"),
+                MOSCOW_STAMP_MINUTE in page.inner_text("#listing-detail"),
                 page.inner_text("#listing-detail")[:300],
             )
             detail_text = page.inner_text("#listing-detail")
