@@ -1535,6 +1535,9 @@ async function loadTelegramStatus() {
     statCard("Всего", q.total),
   ].join("");
   $("#telegram-last-error").textContent = q.last_error ? `Последняя ошибка: ${q.last_error}` : "";
+  $("#telegram-last-filtered").textContent = q.last_filtered
+    ? `Последнее подавление AI-фильтром: ${q.last_filtered}`
+    : "";
 }
 
 async function loadTelegramHistory() {

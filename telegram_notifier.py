@@ -778,9 +778,28 @@ def get_outbox_stats(conn: sqlite3.Connection) -> dict[str, Any]:
             "SELECT status, COUNT(*) AS count FROM telegram_outbox GROUP BY status"
         ).fetchall()
     }
+    failed_count = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM telegram_outbox "
+            "WHERE status = 'failed' "
+            "AND (last_error IS NULL OR last_error NOT LIKE 'ai_filtered:%')"
+        ).fetchone()[0]
+    )
+    filtered_count = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM telegram_outbox "
+            "WHERE status = 'failed' AND last_error LIKE 'ai_filtered:%'"
+        ).fetchone()[0]
+    )
     last_error_row = conn.execute(
         "SELECT last_error FROM telegram_outbox "
         "WHERE last_error IS NOT NULL AND last_error != '' "
+        "AND last_error NOT LIKE 'ai_filtered:%' "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    last_filtered_row = conn.execute(
+        "SELECT last_error FROM telegram_outbox "
+        "WHERE last_error LIKE 'ai_filtered:%' "
         "ORDER BY id DESC LIMIT 1"
     ).fetchone()
     return {
@@ -788,10 +807,14 @@ def get_outbox_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "held": counts.get("held", 0),
         "sending": counts.get("sending", 0),
         "sent": counts.get("sent", 0),
-        "failed": counts.get("failed", 0),
+        "failed": failed_count,
+        "filtered": filtered_count,
         "total": sum(counts.values()),
         "suppressed": avito_db.get_suppressed_count(conn),
         "last_error": last_error_row["last_error"] if last_error_row else None,
+        "last_filtered": (
+            last_filtered_row["last_error"] if last_filtered_row else None
+        ),
     }
 
 

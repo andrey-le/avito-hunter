@@ -476,6 +476,19 @@ def test_l_filters_unchanged() -> None:
             row["last_error"] == "ai_filtered:ai_score_low",
             str(dict(row)),
         )
+        stats = telegram_notifier.get_outbox_stats(conn)
+        check("L: filtered counted", stats["filtered"] == 1, str(stats))
+        check("L: failed excludes filtered", stats["failed"] == 0, str(stats))
+        check(
+            "L: last_error excludes filtered",
+            stats["last_error"] is None,
+            str(stats),
+        )
+        check(
+            "L: last_filtered",
+            stats["last_filtered"] == "ai_filtered:ai_score_low",
+            str(stats),
+        )
 
         import_listing(conn, search_id, "high-1")
         add_analysis(conn, profile_id, "high-1", 80, "priority")
