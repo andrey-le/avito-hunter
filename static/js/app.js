@@ -657,8 +657,11 @@ function dashboardActivity(data) {
       link: x.url ? avitoLink(x.url) : "",
     });
   });
-  items.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
-  items.sort((a, b) => a.priority - b.priority);
+  items.sort((a, b) => {
+    const byTime = String(b.at || "").localeCompare(String(a.at || ""));
+    if (byTime !== 0) return byTime;
+    return a.priority - b.priority;
+  });
   return items.slice(0, 8);
 }
 

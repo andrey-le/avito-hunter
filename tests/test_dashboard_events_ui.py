@@ -142,7 +142,7 @@ def main() -> int:
             page.goto(f"http://127.0.0.1:{PORT}/", wait_until="networkidle")
             page.wait_for_selector("#events-scan-events .event")
 
-            # A — errors first, then completions; newest first inside a group.
+            # A — newest first; errors first only for equal timestamps.
             texts = page.locator("#events-scan-events .event").all_inner_texts()
             order = [
                 f"Запуск #{text.split('Запуск #')[1].split(':')[0]}"
@@ -152,11 +152,11 @@ def main() -> int:
                 "A: combined order",
                 order == [
                     "Запуск #4",
-                    "Запуск #2",
-                    "Запуск #6",
                     "Запуск #3",
+                    "Запуск #2",
                     "Запуск #1",
                     "Запуск #5",
+                    "Запуск #6",
                 ],
                 str(order),
             )
