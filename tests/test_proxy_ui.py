@@ -62,6 +62,27 @@ def prepare_db(directory: Path) -> Path:
             "switched",
         ),
     )
+    # Enough rows to make the log scroll inside its four-row window.
+    for index in range(2, 9):
+        conn.execute(
+            """
+            INSERT INTO proxy_events(
+                created_at, search_id, search_name, proxy, result, error,
+                switched, next_proxy, final_result
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"2026-12-04T12:0{index}:00+00:00",
+                1,
+                "UI test",
+                f"http://proxy{index}.example.com:8080",
+                "ok",
+                None,
+                0,
+                None,
+                "ok",
+            ),
+        )
     conn.commit()
     conn.close()
     return db_path
@@ -130,6 +151,47 @@ def main() -> int:
                     "A: events rendered",
                     "HTTP 429" in page.inner_text("#proxy-events"),
                     page.inner_text("#proxy-events")[:300],
+                )
+                metrics = page.evaluate(
+                    """() => {
+                      const el = document.querySelector('#proxy-events');
+                      const style = getComputedStyle(el);
+                      const head = el.querySelector('thead th');
+                      return {
+                        overflowY: style.overflowY,
+                        clientHeight: el.clientHeight,
+                        scrollHeight: el.scrollHeight,
+                        rows: el.querySelectorAll('tbody tr').length,
+                        headerPosition: head
+                          ? getComputedStyle(head).position
+                          : null,
+                      };
+                    }"""
+                )
+                check(
+                    "A: log scrolls",
+                    metrics["overflowY"] in ("auto", "scroll"),
+                    str(metrics),
+                )
+                check(
+                    "A: log limited to four rows",
+                    150 <= metrics["clientHeight"] <= 220,
+                    str(metrics),
+                )
+                check(
+                    "A: log content overflows",
+                    metrics["scrollHeight"] > metrics["clientHeight"],
+                    str(metrics),
+                )
+                check(
+                    "A: eight events rendered",
+                    metrics["rows"] == 8,
+                    str(metrics),
+                )
+                check(
+                    "A: sticky header",
+                    metrics["headerPosition"] == "sticky",
+                    str(metrics),
                 )
 
                 page.select_option("#proxy-mode", "auto")

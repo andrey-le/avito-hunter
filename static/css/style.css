@@ -1062,6 +1062,22 @@ textarea { resize: vertical; }
   resize: vertical;
 }
 
+/* The proxy log keeps four rows visible and scrolls inside the panel. */
+#proxy-events {
+  --proxy-log-row-height: 40px;
+  --proxy-log-header-height: 36px;
+  max-height: calc(
+    var(--proxy-log-row-height) * 4 + var(--proxy-log-header-height)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#proxy-events thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
 .ai-profiles-table { min-width: 980px; }
 .ai-profiles-table td.prompt-cell {
   max-width: 320px;
