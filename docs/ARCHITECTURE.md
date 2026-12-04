@@ -191,7 +191,7 @@ flowchart TD
 | Страницы | `/`, `/searches`, `/listings`, `/listings/{id}`, `/scheduler`, `/history`, `/settings`, `/ai-profiles` |
 | Статистика | `/api/stats` |
 | Поиски | `/api/searches`, `/api/searches/{id}`, `/enable`, `/disable`, `/run` |
-| Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history` |
+| Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history`, `/refresh-publication` |
 | AI | `/api/settings/ai`, `/api/settings/ai/auto`, `/api/ai/profiles`, `/api/listings/{id}/ai-analysis`, `/api/ai/stats` |
 | Telegram | `/api/settings/telegram`, `/api/telegram/status`, `/history`, `/check`, `/test`, `/outbox/{id}/retry` |
 | Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |

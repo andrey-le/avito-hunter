@@ -51,19 +51,26 @@ def remove_db(path: Path) -> None:
         item.unlink(missing_ok=True)
 
 
-def add_listing(conn, avito_id, first_seen_at, published_at=None):
+def add_listing(
+    conn,
+    avito_id,
+    first_seen_at,
+    published_at=None,
+    published_at_precision=None,
+):
     with conn:
         conn.execute(
             "INSERT INTO listings("
             "avito_id, title, price, url, location, published_at, "
-            "first_seen_at, last_seen_at, status, is_reserved, "
-            "shipping_available) VALUES(?, ?, 1000, ?, 'Москва', ?, ?, ?, "
-            "'active', 0, 1)",
+            "published_at_precision, first_seen_at, last_seen_at, status, "
+            "is_reserved, shipping_available) VALUES(?, ?, 1000, ?, 'Москва', "
+            "?, ?, ?, ?, 'active', 0, 1)",
             (
                 avito_id,
                 f"Объявление {avito_id}",
                 f"https://www.avito.ru/item/{avito_id}",
                 published_at,
+                published_at_precision,
                 first_seen_at,
                 first_seen_at,
             ),
@@ -81,11 +88,20 @@ def prepare_db() -> None:
             "fs-1",
             "2026-12-02T14:37:25+00:00",
             "2026-12-01T00:00:00+05:00",
+            "day",
         )
         add_listing(conn, "fs-2", "2026-12-03T09:15:00+00:00")
         # Historical record without a time part: must not invent 00:00:00.
         add_listing(conn, "fs-3", "2026-12-02")
         add_listing(conn, "fs-4", "2026-12-04T00:00:00+00:00")
+        # Hour precision carries a real publication time and must keep it.
+        add_listing(
+            conn,
+            "fs-5",
+            "2026-12-02T10:00:00+00:00",
+            "2026-12-01T14:37:25+05:00",
+            "hour",
+        )
     finally:
         conn.close()
 
@@ -180,6 +196,11 @@ def test_c_listings_ui(browser) -> None:
         and "00:00:00" not in by_title["Объявление fs-1"][1],
         str(by_title["Объявление fs-1"]),
     )
+    check(
+        "C: hour-precision publication keeps time",
+        "опубл. 2026-12-01 12:37:25" in by_title["Объявление fs-5"][1],
+        str(by_title["Объявление fs-5"]),
+    )
     context.close()
 
 
@@ -198,6 +219,14 @@ def test_d_detail_ui(browser) -> None:
     check(
         "D: detail publication date",
         "2026-11-30" in text and "2026-11-30 00:00:00" not in text,
+        text[:500],
+    )
+    page.goto(BASE + "/listings/fs-5", wait_until="networkidle")
+    page.wait_for_selector("#listing-detail .panel")
+    text = page.inner_text("#listing-detail")
+    check(
+        "D: detail hour-precision publication time",
+        "2026-12-01 12:37:25" in text,
         text[:500],
     )
     context.close()
@@ -263,9 +292,12 @@ def test_g_js_helpers() -> None:
         "fmtDate(l.first_seen_at)" in js,
     )
     check(
-        "G: publication uses fmtDateOnly",
-        "fmtDateOnly(x.published_at)" in js
-        and "fmtDateOnly(l.published_at)" in js,
+        "G: publication uses fmtPublishedDate",
+        "fmtPublishedDate(x)" in js and "fmtPublishedDate(l)" in js,
+    )
+    check(
+        "G: day precision uses fmtDateOnly",
+        "fmtDateOnly(item.published_at)" in js,
     )
 
 
@@ -275,7 +307,7 @@ def test_h_no_regression() -> None:
     response = client.get("/api/listings", params={"page_size": 100})
     check("H: listings 200", response.status_code == 200, response.text[:200])
     items = response.json()["items"]
-    check("H: four listings", len(items) == 4, str(len(items)))
+    check("H: five listings", len(items) == 5, str(len(items)))
     check(
         "H: first_seen_at present",
         all(item.get("first_seen_at") for item in items),

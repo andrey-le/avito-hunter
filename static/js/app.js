@@ -242,14 +242,26 @@ function fmtDateOnly(value) {
   return escapeHtml(text);
 }
 
+function fmtPublishedDate(item) {
+  // Publication dates with day precision are stored as 00:00:00; show them as
+  // a date.  Hour/minute precision carries a real time, so keep it.
+  if (!item) return "—";
+  if (item.published_at) {
+    const precision = String(item.published_at_precision || "").toLowerCase();
+    if (precision && precision !== "day") {
+      return fmtDate(item.published_at);
+    }
+    return fmtDateOnly(item.published_at);
+  }
+  if (item.published_at_text) return fmt(item.published_at_text);
+  return "—";
+}
+
 function publishedDate(item) {
   // The dashboard shows when the listing was published, not when it was
   // first discovered.  Fall back to Avito's visible relative text, then to a
   // dash; never silently substitute first_seen_at.
-  if (!item) return "—";
-  if (item.published_at) return fmtDateOnly(item.published_at);
-  if (item.published_at_text) return fmt(item.published_at_text);
-  return "—";
+  return fmtPublishedDate(item);
 }
 
 function avitoUrl(url) {
@@ -1055,7 +1067,7 @@ async function loadListings(pageNumber = 1) {
     const detailUrl = `/listings/${encodeURIComponent(x.avito_id)}`;
     const avito = x.url ? avitoUrl(x.url) : "";
     const published = x.published_at
-      ? ` · опубл. ${fmtDateOnly(x.published_at)}`
+      ? ` · опубл. ${fmtPublishedDate(x)}`
       : "";
     return `
       <tr>
@@ -1127,7 +1139,7 @@ async function loadListingDetail() {
           <div class="item"><div class="label">Статус</div>${listingStatusDot(l.status)}</div>
           <div class="item"><div class="label">Цена</div>${fmt(l.price)}</div>
           <div class="item"><div class="label">Город</div>${fmt(l.location)}</div>
-          <div class="item"><div class="label">Публикация</div>${fmtDateOnly(l.published_at)} (${fmt(l.published_at_precision)})</div>
+          <div class="item"><div class="label">Публикация</div>${fmtPublishedDate(l)}${l.published_at_text ? ` · ${fmt(l.published_at_text)}` : ""}</div>
           <div class="item"><div class="label">Источник даты</div>${fmt(l.published_at_source)} / ${fmt(l.published_at_confidence)}</div>
           <div class="item"><div class="label">Первое обнаружение</div>${fmtDate(l.first_seen_at)}</div>
           <div class="item"><div class="label">Последнее обнаружение</div>${fmtDate(l.last_seen_at)}</div>
@@ -1135,6 +1147,9 @@ async function loadListingDetail() {
           <div class="item"><div class="label">Доставка</div>${triBadge(l.shipping_available)}</div>
           <div class="item"><div class="label">Готов к отправке</div>${triBadge(l.ready_to_ship)}</div>
           <div class="item"><div class="label">Ссылка</div><a href="${escapeHtml(avitoUrl(l.url))}" target="_blank" rel="noopener">Открыть Avito</a></div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn secondary small" id="refresh-publication">Обновить время публикации</button>
         </div>
         <p class="muted">Поиски: ${fmt(l.search_names)}</p>
       </div>
@@ -1149,8 +1164,31 @@ async function loadListingDetail() {
       <div class="panel"><h2>Поисковые запросы</h2>${renderHistoryTable(data.searches, ["search_id", "search_name", "first_found_at", "last_found_at"])}</div>
     `;
     $("#ai-analyze-button")?.addEventListener("click", () => runListingAIAnalysis(l.avito_id));
+    $("#refresh-publication")?.addEventListener("click", () => refreshPublication(l.avito_id));
   } catch (error) {
     root.innerHTML = `<p class="muted">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+async function refreshPublication(avitoId) {
+  const button = $("#refresh-publication");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Обновляю…";
+  }
+  try {
+    await api(`/api/listings/${encodeURIComponent(avitoId)}/refresh-publication`, {
+      method: "POST",
+    });
+    await loadListingDetail();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    const current = $("#refresh-publication");
+    if (current) {
+      current.disabled = false;
+      current.textContent = "Обновить время публикации";
+    }
   }
 }
 

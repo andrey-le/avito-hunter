@@ -462,6 +462,37 @@ def init_db(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_ai_analyses_analyzed_at "
             "ON ai_analyses(analyzed_at)"
         )
+        # A later scan that only sees a relative date ("вчера") must not
+        # replace an exact publication time ("вчера в 15:40").  The trigger
+        # restores the more precise values after such an update while keeping
+        # all other columns (price, status, description) fresh.
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS protect_published_at
+            AFTER UPDATE OF published_at ON listings
+            FOR EACH ROW
+            WHEN (
+              CASE lower(COALESCE(OLD.published_at_precision, ''))
+                WHEN 'minute' THEN 5 WHEN 'hour' THEN 4 WHEN 'day' THEN 3
+                WHEN 'week' THEN 2 WHEN 'month' THEN 1 WHEN 'year' THEN 0
+                ELSE -1 END
+            ) > (
+              CASE lower(COALESCE(NEW.published_at_precision, ''))
+                WHEN 'minute' THEN 5 WHEN 'hour' THEN 4 WHEN 'day' THEN 3
+                WHEN 'week' THEN 2 WHEN 'month' THEN 1 WHEN 'year' THEN 0
+                ELSE -1 END
+            )
+            BEGIN
+              UPDATE listings
+              SET published_at = OLD.published_at,
+                  published_at_text = OLD.published_at_text,
+                  published_at_precision = OLD.published_at_precision,
+                  published_at_source = OLD.published_at_source,
+                  published_at_confidence = OLD.published_at_confidence
+              WHERE avito_id = NEW.avito_id;
+            END
+            """
+        )
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -478,6 +509,106 @@ def normalize_bool(value: Any) -> bool | None:
         if normalized in ("false", "0", "no", "нет"):
             return False
     return None
+
+
+# Publication timestamps can arrive with different precision.  A later scan
+# that only sees "вчера" must not replace an exact "вчера в 15:40" value.
+_PUBLISHED_PRECISION_RANK: dict[str, int] = {
+    "minute": 5,
+    "hour": 4,
+    "day": 3,
+    "week": 2,
+    "month": 1,
+    "year": 0,
+}
+
+
+def published_precision_rank(value: Any) -> int:
+    return _PUBLISHED_PRECISION_RANK.get(str(value or "").strip().lower(), -1)
+
+
+def prefer_published_at(
+    existing: Any, common: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep a more precise publication timestamp from an earlier scan."""
+    if existing is None:
+        return common
+    old_rank = published_precision_rank(existing["published_at_precision"])
+    new_rank = published_precision_rank(common.get("published_at_precision"))
+    if old_rank <= new_rank:
+        return common
+    return {
+        **common,
+        "published_at": existing["published_at"],
+        "published_at_text": existing["published_at_text"],
+        "published_at_precision": existing["published_at_precision"],
+        "published_at_source": existing["published_at_source"],
+        "published_at_confidence": existing["published_at_confidence"],
+    }
+
+
+def set_listing_published_at(
+    conn: sqlite3.Connection,
+    avito_id: str,
+    value: str,
+    text: str | None = None,
+) -> dict[str, Any] | None:
+    """Set an exact publication timestamp for one listing.
+
+    Used by the ``set-published-at`` CLI command and by manual corrections.
+    The value must be an ISO-8601 timestamp with a timezone offset.
+    """
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("published_at must include a timezone offset")
+    iso = parsed.isoformat(timespec="seconds")
+    row = conn.execute(
+        "SELECT raw_json FROM listings WHERE avito_id = ?", (avito_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        raw = json.loads(row["raw_json"] or "{}")
+    except (TypeError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    effective_text = text or raw.get("published_at_text")
+    raw["published_at"] = iso
+    raw["published_at_text"] = effective_text
+    raw["published_at_precision"] = "minute"
+    raw["published_at_source"] = "item-detail"
+    raw["published_at_confidence"] = "high"
+    candidates = raw.get("date_candidates")
+    if isinstance(candidates, list) and candidates:
+        candidates[0]["published_at"] = iso
+        candidates[0]["text"] = effective_text or candidates[0].get("text")
+        candidates[0]["precision"] = "minute"
+        candidates[0]["source"] = "item-detail"
+        candidates[0]["confidence"] = "high"
+    with conn:
+        conn.execute(
+            """
+            UPDATE listings
+            SET published_at = ?, published_at_text = ?,
+                published_at_precision = ?, published_at_source = ?,
+                published_at_confidence = ?, raw_json = ?
+            WHERE avito_id = ?
+            """,
+            (
+                iso,
+                effective_text,
+                "minute",
+                "item-detail",
+                "high",
+                json.dumps(raw, ensure_ascii=False),
+                avito_id,
+            ),
+        )
+    updated = conn.execute(
+        "SELECT * FROM listings WHERE avito_id = ?", (avito_id,)
+    ).fetchone()
+    return dict(updated) if updated is not None else None
 
 
 # Avito's link title uses the prepositional case ("в Москве"), while the image
@@ -1771,6 +1902,7 @@ def import_announcements(
                 "availability_checked_at": observed_at,
                 "raw_json": raw_json,
             }
+            common = prefer_published_at(existing, common)
 
             if existing is None:
                 reserved_at = observed_at if is_reserved is True else None
@@ -2918,6 +3050,7 @@ def get_recent_events(
             rows(
                 "SELECT l.avito_id, l.title, l.price, l.location, "
                 "l.published_at, l.published_at_text, "
+                "l.published_at_precision, "
                 "l.first_seen_at, l.url, l.is_reserved, l.shipping_available, "
                 "a.score AS ai_score, a.verdict AS ai_verdict "
                 "FROM listings l "
@@ -3323,10 +3456,40 @@ def main() -> int:
         "--yes", action="store_true", help="Подтвердить удаление"
     )
 
+    published_parser = subparsers.add_parser(
+        "set-published-at",
+        help="Задать точное время публикации объявления",
+    )
+    published_parser.add_argument("--avito-id", required=True)
+    published_parser.add_argument(
+        "--value",
+        required=True,
+        help="ISO-8601 с часовым поясом, например 2026-12-03T15:40:00+05:00",
+    )
+    published_parser.add_argument(
+        "--text", help="Исходный текст Avito, например «вчера в 15:40»"
+    )
+
     args = parser.parse_args()
     conn = connect(args.db)
     try:
         init_db(conn)
+        if args.command == "set-published-at":
+            try:
+                updated = set_listing_published_at(
+                    conn, args.avito_id, args.value, args.text
+                )
+            except ValueError as exc:
+                print(f"Ошибка: {exc}", file=sys.stderr)
+                return 2
+            if updated is None:
+                print("Объявление не найдено", file=sys.stderr)
+                return 1
+            print(
+                f"{updated['avito_id']}: {updated['published_at']} "
+                f"({updated['published_at_precision']})"
+            )
+            return 0
         if args.command == "init":
             print(f"База готова: {Path(args.db).resolve()}")
             return 0

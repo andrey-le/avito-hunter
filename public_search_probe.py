@@ -443,6 +443,58 @@ def parse_published_at(
     return None, None
 
 
+# The listing detail page shows the exact publication time in a footer line:
+#   № 8504730810 · вчера в 15:40 · 76 просмотров (+10 сегодня)
+DETAIL_FOOTER_RE = re.compile(
+    r"№\s*(?P<id>\d+)\s*[·•]\s*(?P<date>[^·•]+?)\s*[·•]\s*"
+    r"(?P<views>[\d\s]+)\s*просмотр",
+    re.IGNORECASE,
+)
+DETAIL_TIME_RE = re.compile(
+    r"^(?P<date>.+?)(?:\s+в\s+|,\s*)(?P<hour>\d{1,2}):(?P<minute>\d{2})$",
+    re.IGNORECASE,
+)
+
+
+def parse_detail_publication(
+    text: str, reference: datetime
+) -> dict[str, Any] | None:
+    """Extract the exact publication time from a listing detail page.
+
+    The footer line looks like ``№ 8504730810 · вчера в 15:40 · 76 просмотров``.
+    The date part is parsed by :func:`parse_published_at`; the time is then
+    applied to that date.  Returns ``None`` when the line is absent or the
+    date/time cannot be parsed.
+    """
+    if not text:
+        return None
+    footer = DETAIL_FOOTER_RE.search(text)
+    if footer is None:
+        return None
+    date_text = re.sub(r"\s+", " ", footer.group("date")).strip()
+    time_match = DETAIL_TIME_RE.match(date_text)
+    if time_match is None:
+        return None
+    date_part = time_match.group("date").strip()
+    hour = int(time_match.group("hour"))
+    minute = int(time_match.group("minute"))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    iso, _precision = parse_published_at(date_part, reference)
+    if not iso:
+        return None
+    parsed = datetime.fromisoformat(iso)
+    parsed = parsed.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return {
+        "avito_id": footer.group("id"),
+        "published_at": parsed.isoformat(timespec="seconds"),
+        "published_at_text": date_text,
+        "published_at_precision": "minute",
+        "published_at_source": "item-detail",
+        "published_at_confidence": "high",
+    }
+
+
 def parse_title_count(title: str | None) -> int | None:
     """Extract the listing count from the document title, not from a badge."""
     if not title:
@@ -1572,6 +1624,213 @@ def copy_diagnostics(
             shutil.copyfile(path, diagnostics_dir / path.name)
 
 
+def _save_detail_publication(
+    db_path: Path, avito_id: str, parsed: dict[str, Any]
+) -> dict[str, Any] | None:
+    conn = avito_db.connect(db_path)
+    try:
+        return avito_db.set_listing_published_at(
+            conn,
+            avito_id,
+            parsed["published_at"],
+            parsed["published_at_text"],
+        )
+    finally:
+        conn.close()
+
+
+def _wait_for_detail_publication(
+    page: Any,
+    db_path: Path,
+    avito_id: str,
+    timeout_seconds: int,
+) -> dict[str, Any] | None:
+    """Poll a visible page until the publication footer appears."""
+    deadline = _time.monotonic() + max(1, int(timeout_seconds))
+    while _time.monotonic() < deadline:
+        page.wait_for_timeout(1000)
+        try:
+            body = page.inner_text("body")
+        except PlaywrightError:
+            continue
+        parsed = parse_detail_publication(body, datetime.now().astimezone())
+        if parsed is None:
+            continue
+        updated = _save_detail_publication(db_path, avito_id, parsed)
+        if updated is not None:
+            return {"ok": True, "parsed": parsed, "listing": updated}
+    return None
+
+
+def collect_detail_publication(
+    avito_id: str,
+    db_path: Path,
+    headless: bool = True,
+    browser_path: str | None = None,
+    timeout_ms: int = 45000,
+    wait_ms: int = 5000,
+    user_agent: str | None = None,
+    manual_timeout_seconds: int = 600,
+) -> dict[str, Any]:
+    """Open one listing detail page and store its exact publication time.
+
+    The search card only shows a relative date ("вчера").  The detail page
+    footer contains the exact time ("вчера в 15:40").  This function fetches
+    that page, parses the footer and updates the listing.  In visible mode a
+    blocked page is left open so the user can solve the check; the function
+    polls for the footer until ``manual_timeout_seconds`` expires.
+    """
+    conn = avito_db.connect(db_path)
+    try:
+        listing = avito_db.get_listing(conn, avito_id)
+        if listing is None:
+            return {
+                "ok": False,
+                "error_code": "listing_not_found",
+                "error": "Объявление не найдено",
+            }
+        url = listing["url"]
+        if not url:
+            return {
+                "ok": False,
+                "error_code": "url_missing",
+                "error": "У объявления нет ссылки",
+            }
+    finally:
+        conn.close()
+
+    with sync_playwright() as pw:
+        browser = None
+        try:
+            browser = pw.chromium.launch(
+                **browser_launch_kwargs(headless, browser_path)
+            )
+            context_kwargs: dict[str, Any] = {
+                "viewport": {"width": 1440, "height": 900}
+            }
+            if user_agent:
+                context_kwargs["user_agent"] = user_agent
+            context = browser.new_context(**context_kwargs)
+            page = context.new_page()
+            page.set_default_timeout(timeout_ms)
+            response = page.goto(
+                url, wait_until="domcontentloaded", timeout=timeout_ms
+            )
+            status = response.status if response is not None else None
+            blocked = status in (401, 403, 429, 439)
+            if blocked and headless:
+                return {
+                    "ok": False,
+                    "error_code": "http_blocked",
+                    "http_status": status,
+                    "error": (
+                        f"HTTP {status}: Avito ограничил доступ к странице "
+                        "объявления"
+                    ),
+                }
+            if blocked and not headless:
+                print(
+                    "Avito ограничил доступ. Решите проверку в окне браузера; "
+                    f"ожидание до {manual_timeout_seconds} с.",
+                    flush=True,
+                )
+                waited = _wait_for_detail_publication(
+                    page, db_path, avito_id, manual_timeout_seconds
+                )
+                if waited is not None:
+                    waited["http_status"] = status
+                    return waited
+                return {
+                    "ok": False,
+                    "error_code": "http_blocked",
+                    "http_status": status,
+                    "error": (
+                        "Avito ограничил доступ к странице объявления; "
+                        "ручное вмешательство не помогло"
+                    ),
+                }
+            try:
+                page.wait_for_load_state("networkidle", timeout=timeout_ms)
+            except PlaywrightTimeoutError:
+                pass
+            page.wait_for_timeout(wait_ms)
+            body = page.inner_text("body")
+            lowered = re.sub(r"\s+", " ", body.lower())
+            if any(
+                marker in lowered
+                for marker in (
+                    "доступ ограничен",
+                    "проблема с ip",
+                    "страница не загрузилась из-за проблем",
+                )
+            ):
+                if not headless:
+                    waited = _wait_for_detail_publication(
+                        page, db_path, avito_id, manual_timeout_seconds
+                    )
+                    if waited is not None:
+                        waited["http_status"] = status
+                        return waited
+                return {
+                    "ok": False,
+                    "error_code": "http_blocked",
+                    "http_status": status,
+                    "error": (
+                        "Avito ограничил доступ к странице объявления "
+                        "(IP-блокировка)"
+                    ),
+                }
+            parsed = parse_detail_publication(
+                body, datetime.now().astimezone()
+            )
+            if parsed is None:
+                if not headless:
+                    waited = _wait_for_detail_publication(
+                        page, db_path, avito_id, manual_timeout_seconds
+                    )
+                    if waited is not None:
+                        waited["http_status"] = status
+                        return waited
+                return {
+                    "ok": False,
+                    "error_code": "publication_not_found",
+                    "http_status": status,
+                    "error": (
+                        "На странице объявления не найдена строка с датой "
+                        "публикации"
+                    ),
+                    "body_excerpt": body[:500],
+                }
+            updated = _save_detail_publication(db_path, avito_id, parsed)
+            if updated is None:
+                return {
+                    "ok": False,
+                    "error_code": "listing_not_found",
+                    "error": "Объявление не найдено",
+                }
+            return {
+                "ok": True,
+                "http_status": status,
+                "parsed": parsed,
+                "listing": updated,
+            }
+        except PlaywrightTimeoutError as exc:
+            return {
+                "ok": False,
+                "error_code": "timeout",
+                "error": f"Таймаут: {exc}",
+            }
+        except PlaywrightError as exc:
+            return {
+                "ok": False,
+                "error_code": "playwright_error",
+                "error": str(exc),
+            }
+        finally:
+            if browser is not None:
+                browser.close()
+
+
 def main() -> int:
     configure_stdout()
 
@@ -1646,7 +1905,45 @@ def main() -> int:
         default=10,
         help="Сколько объявлений печатать в консоль",
     )
+    parser.add_argument(
+        "--detail-avito-id",
+        help=(
+            "Обновить точное время публикации по странице объявления "
+            "(вместо сбора поисковой выдачи)"
+        ),
+    )
     args = parser.parse_args()
+
+    if args.detail_avito_id:
+        db_path = Path(args.db_path).resolve()
+        headless = not args.show_browser
+        if not headless and not visible_mode_supported():
+            print(
+                "Ошибка: видимый режим требует графический дисплей "
+                "(DISPLAY или WAYLAND_DISPLAY). Запустите с графической "
+                "сессией или отключите видимый режим.",
+                file=sys.stderr,
+            )
+            return 7
+        result = collect_detail_publication(
+            args.detail_avito_id,
+            db_path,
+            headless=headless,
+            browser_path=args.browser_path or find_browser(),
+            timeout_ms=args.timeout_ms,
+            wait_ms=args.wait_ms,
+            user_agent=args.user_agent or None,
+            manual_timeout_seconds=args.manual_timeout_seconds,
+        )
+        if result.get("ok"):
+            listing = result["listing"]
+            print(
+                "Время публикации: "
+                f"{listing['published_at']} ({listing['published_at_text']})"
+            )
+            return 0
+        print(f"Ошибка: {result.get('error')}", file=sys.stderr)
+        return 2 if result.get("error_code") == "http_blocked" else 5
 
     if bool(args.url) == bool(args.search_id):
         parser.error("Укажите либо URL, либо --search-id (ровно одно).")
