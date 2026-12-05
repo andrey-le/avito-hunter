@@ -158,6 +158,32 @@ python -m pip install -r requirements.txt
 python -m playwright install chromium
 ```
 
+#### Если PowerShell запрещает выполнение `Activate.ps1`
+
+При политике выполнения `Restricted` или `AllSigned` активация виртуального
+окружения завершается ошибкой:
+
+```text
+.\.venv\Scripts\Activate.ps1 : File C:\...\Activate.ps1 cannot be loaded
+because running scripts is disabled on this system.
+```
+
+Разрешите выполнение скриптов только для текущего окна PowerShell и повторите
+активацию:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\.venv\Scripts\Activate.ps1
+```
+
+**Важно:**
+
+- `-Scope Process` ограничивает изменение текущим процессом PowerShell.
+- Системная политика выполнения скриптов не изменяется.
+- После закрытия окна PowerShell временное разрешение перестаёт действовать.
+- Повторно создавать виртуальное окружение или устанавливать зависимости не
+  требуется.
+
 #### Если установка зависимостей завершается ошибкой PermissionError
 
 В некоторых конфигурациях Windows pip может не иметь возможности записывать
