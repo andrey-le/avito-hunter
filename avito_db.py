@@ -1693,7 +1693,14 @@ def update_search_run(
     started_at: str | None = None,
     finished_at: str | None = None,
     interval_minutes: int | None = None,
+    pause_minutes: int | None = None,
 ) -> bool:
+    """Update the schedule after a run.
+
+    ``pause_minutes`` delays the next run of this search (used after a CAPTCHA
+    block).  The pause never shortens the normal interval: the effective delay
+    is ``max(interval, pause_minutes)``.
+    """
     search = get_search(conn, search_id)
     if search is None:
         return False
@@ -1704,10 +1711,13 @@ def update_search_run(
         if interval_minutes is not None
         else int(search["interval_minutes"]),
     )
+    delay_minutes = interval
+    if pause_minutes is not None and int(pause_minutes) > 0:
+        delay_minutes = max(interval, int(pause_minutes))
     next_run_at = None
     try:
         finished_dt = datetime.fromisoformat(finished_at)
-        base = finished_dt + timedelta(minutes=interval)
+        base = finished_dt + timedelta(minutes=delay_minutes)
         floor = finished_dt + timedelta(seconds=1)
         next_run_at = _apply_schedule_jitter(conn, base, floor)
     except ValueError:
@@ -2716,6 +2726,10 @@ BROWSER_UA_OVERRIDE_DEFAULT = False
 BROWSER_USER_AGENT_DEFAULT = ""
 BROWSER_VISIBLE_DEFAULT = False
 BROWSER_MANUAL_TIMEOUT_DEFAULT = 600
+# Pause before the next run of a search that hit a CAPTCHA (stage TG-1 follow-up).
+# 0 disables the pause and keeps the normal interval.
+BROWSER_CAPTCHA_PAUSE_DEFAULT = 0
+BROWSER_CAPTCHA_PAUSE_MAX = 1440
 
 # Proxy settings (stage NET-1).
 PROXY_MODE_DEFAULT = "direct"
@@ -3021,6 +3035,11 @@ def get_browser_settings(conn: sqlite3.Connection) -> dict[str, Any]:
             "browser_manual_timeout_seconds",
             BROWSER_MANUAL_TIMEOUT_DEFAULT,
         ),
+        "captcha_pause_minutes": _setting_int(
+            conn,
+            "browser_captcha_pause_minutes",
+            BROWSER_CAPTCHA_PAUSE_DEFAULT,
+        ),
     }
 
 
@@ -3030,6 +3049,7 @@ def set_browser_settings(
     user_agent: str | None = None,
     visible: bool | None = None,
     manual_timeout_seconds: int | None = None,
+    captcha_pause_minutes: int | None = None,
 ) -> dict[str, Any]:
     """Validate and persist the experimental browser settings."""
     current = get_browser_settings(conn)
@@ -3051,6 +3071,14 @@ def set_browser_settings(
                 "manual_timeout_seconds must be between 30 and 3600"
             )
         current["manual_timeout_seconds"] = number
+    if captcha_pause_minutes is not None:
+        number = int(captcha_pause_minutes)
+        if not 0 <= number <= BROWSER_CAPTCHA_PAUSE_MAX:
+            raise ValueError(
+                "captcha_pause_minutes must be between 0 and "
+                f"{BROWSER_CAPTCHA_PAUSE_MAX}"
+            )
+        current["captcha_pause_minutes"] = number
     now = utcnow()
     with conn:
         _upsert_app_setting(
@@ -3069,6 +3097,12 @@ def set_browser_settings(
             conn,
             "browser_manual_timeout_seconds",
             str(current["manual_timeout_seconds"]),
+            now,
+        )
+        _upsert_app_setting(
+            conn,
+            "browser_captcha_pause_minutes",
+            str(current["captcha_pause_minutes"]),
             now,
         )
     return get_browser_settings(conn)

@@ -777,6 +777,14 @@
               приостанавливается и ждёт кнопок «Продолжить»/«Отменить сбор» на
               странице «Планировщик».
             </p>
+            <label>Пауза при CAPTCHA, минут
+              <input id="browser-captcha-pause" type="number" min="0" max="1440" step="1" value="0">
+            </label>
+            <p class="muted">
+              Если Avito показал CAPTCHA, следующий запуск этого поиска будет
+              отложен на указанное время, но не меньше обычного интервала.
+              0 — не применять паузу.
+            </p>
             <p class="muted" id="browser-status">Загрузка…</p>
             <div class="actions">
               <button type="submit" class="btn">Сохранить</button>

@@ -2715,6 +2715,7 @@ async function loadBrowserSettings() {
     const data = await api("/api/settings/browser");
     $("#browser-ua-override").checked = Boolean(data.ua_override);
     $("#browser-visible").checked = Boolean(data.visible);
+    $("#browser-captcha-pause").value = Number(data.captcha_pause_minutes || 0);
     const ua = data.user_agent || "";
     $("#browser-ua-preset").value = ua ? "custom" : "standard";
     $("#browser-ua-value").value = ua;
@@ -2740,6 +2741,7 @@ async function saveBrowserSettings(event) {
         ua_override: $("#browser-ua-override").checked,
         user_agent: userAgent,
         visible: $("#browser-visible").checked,
+        captcha_pause_minutes: Number($("#browser-captcha-pause").value || 0),
       }),
     });
     if (status) status.textContent = "Настройки сохранены.";

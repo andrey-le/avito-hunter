@@ -30,6 +30,7 @@ from typing import Any, Callable
 import ai_auto_analysis
 import app_paths
 import avito_db
+import block_detection
 import log_context
 import proxy_manager
 import telegram_notifier
@@ -1229,6 +1230,18 @@ class Scheduler:
             if error:
                 error = proxy_manager.sanitize_proxy_text(error)
 
+        # A CAPTCHA block pauses this search instead of retrying at the normal
+        # interval.  The pause is configured in the experimental settings and
+        # never shortens the interval (see avito_db.update_search_run).
+        captcha_pause: int | None = None
+        if not success and collector.returncode == 2:
+            if block_detection.classify_block(error) == "captcha":
+                pause = int(
+                    avito_db.get_browser_settings(conn)["captcha_pause_minutes"]
+                )
+                if pause > 0:
+                    captcha_pause = pause
+
         avito_db.update_search_run(
             conn,
             search_id,
@@ -1236,6 +1249,7 @@ class Scheduler:
             error=error,
             started_at=started_at,
             finished_at=finished_at,
+            pause_minutes=captcha_pause,
         )
         avito_db.set_scheduler_state(conn, "current_search_id", "")
         avito_db.set_scheduler_state(conn, "last_finished_at", finished_at)
@@ -1261,6 +1275,12 @@ class Scheduler:
             run_logger.error("telegram notification error: %s", exc)
         updated = avito_db.get_search(conn, search_id)
         next_run_at = updated["next_run_at"] if updated else None
+        if captcha_pause:
+            run_logger.info(
+                "captcha pause applied minutes=%s next_run_at=%s",
+                captcha_pause,
+                next_run_at,
+            )
         cards_found = int(scan_row["cards_found"]) if scan_row else 0
         new_listings = int(scan_row["new_listings"]) if scan_row else 0
         try:

@@ -216,6 +216,7 @@ class BrowserSettingsUpdate(BaseModel):
     user_agent: str | None = Field(default=None, max_length=1024)
     visible: bool | None = None
     manual_timeout_seconds: int | None = Field(default=None, ge=30, le=3600)
+    captcha_pause_minutes: int | None = Field(default=None, ge=0, le=1440)
 
 
 class BackupExportRequest(BaseModel):
@@ -1637,6 +1638,7 @@ def create_app(
                 user_agent=payload.user_agent,
                 visible=payload.visible,
                 manual_timeout_seconds=payload.manual_timeout_seconds,
+                captcha_pause_minutes=payload.captcha_pause_minutes,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

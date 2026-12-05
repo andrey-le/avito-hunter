@@ -40,6 +40,7 @@ import avito_db
 import app_time
 import log_context
 import proxy_manager
+from block_detection import classify_block
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -97,18 +98,8 @@ AUTH_PHRASES = (
 )
 # Used only to classify a block for the manual-interaction status.  They do
 # not change the collection algorithm and are not a bypass mechanism.
-IP_BLOCK_PHRASES = (
-    "запросы, поступающие с вашего ip",
-    "доступ ограничен",
-    "доступ заблокирован",
-    "ваш ip",
-)
-CAPTCHA_PHRASES = (
-    "подтвердите, что вы не робот",
-    "captcha",
-    "проверка браузера",
-    "firewall",
-)
+# The classifier lives in ``block_detection`` so the scheduler can use it
+# without importing Playwright.
 
 EXTRACT_JS = r"""
 () => {
@@ -810,25 +801,6 @@ def detect_block(page: Any, http_status: int | None) -> str | None:
             if phrase in text:
                 return f"Похоже, требуется авторизация: «{phrase}»"
     return None
-
-
-def classify_block(reason: str | None) -> str:
-    """Classify a block reason for the manual-interaction status.
-
-    ``ip_block`` is reported separately from ``captcha`` and a generic
-    ``interactive_check``.  This is diagnostics only: the collector never
-    tries to bypass a block, change the IP or solve a CAPTCHA.
-    """
-    if not reason:
-        return ""
-    lowered = reason.lower()
-    if "http 403" in lowered or "http 429" in lowered:
-        return "ip_block"
-    if any(phrase in lowered for phrase in IP_BLOCK_PHRASES):
-        return "ip_block"
-    if any(phrase in lowered for phrase in CAPTCHA_PHRASES):
-        return "captcha"
-    return "interactive_check"
 
 
 def visible_mode_supported() -> bool:
