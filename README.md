@@ -135,16 +135,19 @@ flowchart LR
 
 ## Установка
 
-Репозиторий проекта:
+Репозиторий проекта (приватный, доступ по SSH):
 
 ```text
-https://github.com/andrey-le/avito-hunter.git
+git@github.com:andrey-le/avito-hunter.git
 ```
+
+Если SSH-ключ ещё не добавлен в GitHub, настройте его и проверьте доступ:
+`ssh -T git@github.com`.
 
 ### Windows PowerShell
 
 ```powershell
-git clone https://github.com/andrey-le/avito-hunter.git
+git clone git@github.com:andrey-le/avito-hunter.git
 cd avito-hunter
 
 py -3.13 -m venv .venv
@@ -191,7 +194,7 @@ python -m pip check
 ### Linux
 
 ```bash
-git clone https://github.com/andrey-le/avito-hunter.git
+git clone git@github.com:andrey-le/avito-hunter.git
 cd avito-hunter
 
 python3 -m venv .venv
@@ -209,7 +212,7 @@ python -m playwright install --with-deps chromium
 ### macOS
 
 ```bash
-git clone https://github.com/andrey-le/avito-hunter.git
+git clone git@github.com:andrey-le/avito-hunter.git
 cd avito-hunter
 
 python3 -m venv .venv
