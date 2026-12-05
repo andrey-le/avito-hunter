@@ -2712,8 +2712,23 @@ function bindCommon() {
   });
   $("#toggle-token")?.addEventListener("click", () => {
     const input = $("#telegram-token");
+    if (!input.value) {
+      // The saved token is never returned by the API; only a newly typed
+      // value can be revealed.
+      toast(
+        "Сохранённый токен не отображается. Введите новый токен, чтобы показать его."
+      );
+      return;
+    }
     input.type = input.type === "password" ? "text" : "password";
     $("#toggle-token").textContent = input.type === "password" ? "Показать" : "Скрыть";
+  });
+  $("#telegram-token")?.addEventListener("input", () => {
+    const input = $("#telegram-token");
+    if (!input.value) {
+      input.type = "password";
+      $("#toggle-token").textContent = "Показать";
+    }
   });
 }
 

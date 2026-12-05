@@ -240,6 +240,28 @@ def test_c_ui_sections(browser) -> None:
         "Сохранён" in page.get_attribute("#telegram-token", "placeholder"),
         str(page.get_attribute("#telegram-token", "placeholder")),
     )
+    page.fill("#telegram-token", "999:typed-token")
+    page.click("#toggle-token")
+    check(
+        "C: typed token revealed",
+        page.get_attribute("#telegram-token", "type") == "text"
+        and page.input_value("#telegram-token") == "999:typed-token",
+        page.get_attribute("#telegram-token", "type"),
+    )
+    page.click("#toggle-token")
+    check(
+        "C: typed token hidden again",
+        page.get_attribute("#telegram-token", "type") == "password",
+        page.get_attribute("#telegram-token", "type"),
+    )
+    page.fill("#telegram-token", "")
+    page.click("#toggle-token")
+    check(
+        "C: saved token is not revealed",
+        page.get_attribute("#telegram-token", "type") == "password"
+        and "не отображается" in page.inner_text("#toast"),
+        page.inner_text("#toast"),
+    )
     check("C: no JS errors", not errors, str(errors[:3]))
     context.close()
 
