@@ -1035,6 +1035,35 @@ def test_t_ui_markup(stub: StubAIServer) -> None:
         conn.close()
 
 
+def test_u_stop_timeout_no_second_worker(stub: StubAIServer) -> None:
+    runner = make_runner(stub)
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def slow_cycle() -> None:
+        calls.append(1)
+        started.set()
+        release.wait(5)
+
+    runner.run_cycle = slow_cycle  # type: ignore[method-assign]
+    runner.start()
+    runner.trigger()
+    check("U: cycle started", started.wait(5))
+    runner.stop(timeout=0.1)
+    check("U: thread still alive", runner.is_running)
+    runner.start()
+    runner.trigger()
+    time.sleep(0.2)
+    check("U: no second worker", len(calls) == 1, str(len(calls)))
+    release.set()
+    deadline = time.time() + 5
+    while time.time() < deadline and runner.is_running:
+        time.sleep(0.05)
+    check("U: worker exited", not runner.is_running)
+    check("U: one cycle", len(calls) == 1, str(len(calls)))
+
+
 def main() -> int:
     # The service logs every AI failure on purpose; keep the test output clean.
     ai_logger = logging.getLogger("avito_ai")
@@ -1065,6 +1094,7 @@ def main() -> int:
         test_r_worker_thread(stub)
         test_s_scheduler_trigger(stub)
         test_t_ui_markup(stub)
+        test_u_stop_timeout_no_second_worker(stub)
     finally:
         stub.stop()
         remove_db(DB_PATH)

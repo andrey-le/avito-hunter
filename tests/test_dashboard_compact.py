@@ -28,6 +28,7 @@ for stream in (sys.stdout, sys.stderr):
 
 import avito_db  # noqa: E402
 import web_app  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 PORT = 8799
@@ -39,7 +40,7 @@ def check(name: str, condition: bool, details: str = "") -> None:
 
 
 def prepare_db() -> Path:
-    directory = Path(tempfile.mkdtemp(prefix="dash_compact_"))
+    directory = temp_dir("dash_compact_")
     db_path = directory / "avito_hunter.db"
     conn = avito_db.connect(db_path)
     try:

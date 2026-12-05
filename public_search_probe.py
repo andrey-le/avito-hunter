@@ -758,7 +758,13 @@ def response_record(response: Any) -> dict[str, Any]:
 
 
 def detect_block(page: Any, http_status: int | None) -> str | None:
-    """Return a reason when the page is clearly not a public listing."""
+    """Return a reason when the page is clearly not a public listing.
+
+    HTTP 439 is intentionally not treated as a block here: Avito returns it as
+    an intermediate document response and the final document status is checked
+    separately (``http_439_interpretation``).  The old detail-page mode that
+    classified 439 differently was removed together with the detail fetches.
+    """
     if http_status in (401, 403, 429):
         return f"HTTP {http_status} — доступ ограничен"
 
@@ -872,6 +878,11 @@ def handle_manual_pause(
     try:
         context.storage_state(path=str(state_path))
     except PlaywrightError:
+        pass
+    # A stale action from a previous scan must not be applied to this one.
+    try:
+        action_file.unlink(missing_ok=True)
+    except OSError:
         pass
     if db_conn is not None:
         try:

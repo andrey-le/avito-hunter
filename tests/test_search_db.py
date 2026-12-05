@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,7 +105,44 @@ def multi_count(conn: sqlite3.Connection) -> int:
     )
 
 
+def test_synthetic_migration() -> None:
+    """A legacy scan_history without search_id is migrated deterministically."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "legacy.db"
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE scan_history ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, started_at DATETIME, "
+            "finished_at DATETIME, status TEXT, cards_found INTEGER, "
+            "new_listings INTEGER, updated_listings INTEGER, "
+            "price_changes INTEGER, status_changes INTEGER, "
+            "duplicates INTEGER, errors TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO scan_history(started_at, status) "
+            "VALUES('2026-01-01T00:00:00+00:00', 'success')"
+        )
+        conn.commit()
+        conn.close()
+        conn = avito_db.connect(path)
+        try:
+            avito_db.init_db(conn)
+            columns = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(scan_history)")
+            }
+            check("Q2: search_id added", "search_id" in columns, str(columns))
+            check(
+                "Q2: legacy row preserved",
+                conn.execute("SELECT COUNT(*) FROM scan_history").fetchone()[0]
+                == 1,
+            )
+        finally:
+            conn.close()
+
+
 def main() -> int:
+    test_synthetic_migration()
     conn = fresh_db()
     ufa = load_json(UFA_JSON)
     search2 = load_json(SEARCH2_JSON)

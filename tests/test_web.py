@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -331,6 +334,32 @@ def main() -> int:
     conn.close()
     check("O: token not plaintext in DB", token.encode() not in blob)
     check("O: secret roundtrip", decrypted == token)
+    # Always capture the application log during a token save, even when the
+    # production log files do not exist on a clean checkout.
+    log_dir = Path(tempfile.mkdtemp(prefix="web_log_"))
+    log_file = log_dir / "test.log"
+    handler = logging.FileHandler(log_file, encoding="utf-8")
+    handler.setLevel(logging.DEBUG)
+    root_logger = logging.getLogger()
+    root_logger.addHandler(handler)
+    try:
+        client.put(
+            "/api/settings/telegram",
+            json={
+                "bot_name": "@TestBot",
+                "chat_id": "12345",
+                "bot_token": token,
+            },
+        )
+    finally:
+        handler.flush()
+        handler.close()
+        root_logger.removeHandler(handler)
+    check(
+        "O: token not in captured log",
+        token not in log_file.read_text(encoding="utf-8", errors="replace"),
+    )
+    shutil.rmtree(log_dir, ignore_errors=True)
     for log_path in (ROOT / "scheduler.log", ROOT / "scheduler_collector.log"):
         if log_path.exists():
             check(

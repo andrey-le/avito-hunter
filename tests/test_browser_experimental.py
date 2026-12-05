@@ -35,6 +35,7 @@ import avito_db  # noqa: E402
 import public_search_probe  # noqa: E402
 import scheduler  # noqa: E402
 import web_app  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 PORT = 8795
@@ -43,10 +44,6 @@ PORT = 8795
 def check(name: str, condition: bool, details: str = "") -> None:
     RESULTS.append((name, bool(condition), details))
     print(("PASS" if condition else "FAIL"), name, details)
-
-
-def temp_dir(prefix: str = "cp31_") -> Path:
-    return Path(tempfile.mkdtemp(prefix=prefix))
 
 
 def make_app(directory: Path):
@@ -362,6 +359,8 @@ def test_j_pause() -> None:
 
     context = FakeContext()
     outcome: dict[str, str] = {}
+    # A stale action from a previous scan must be ignored.
+    action_file.write_text("continue", encoding="utf-8")
 
     def run() -> None:
         worker_conn = avito_db.connect(db_path)
@@ -393,6 +392,11 @@ def test_j_pause() -> None:
         check("J: reason", state.get("reason") == "captcha", str(state))
         check("J: scan id", state.get("scan_id") == 7, str(state))
         check("J: state saved", context.saved == str(state_path), str(context.saved))
+        check(
+            "J: stale action cleared",
+            not action_file.exists(),
+            str(action_file),
+        )
         action_file.write_text("continue", encoding="utf-8")
         thread.join(10)
         check("J: action", outcome.get("action") == "continue", str(outcome))

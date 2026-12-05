@@ -25,6 +25,7 @@ import maintenance  # noqa: E402
 import scheduler  # noqa: E402
 import web_app  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -32,10 +33,6 @@ RESULTS: list[tuple[str, bool, str]] = []
 def check(name: str, condition: bool, details: str = "") -> None:
     RESULTS.append((name, bool(condition), details))
     print(("PASS" if condition else "FAIL"), name, details)
-
-
-def temp_dir(prefix: str = "cp2_") -> Path:
-    return Path(tempfile.mkdtemp(prefix=prefix))
 
 
 def set_mtime(path: Path, days_ago: float) -> None:

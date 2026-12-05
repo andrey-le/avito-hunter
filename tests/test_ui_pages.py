@@ -549,6 +549,35 @@ def test_n_secrets(browser) -> None:
     context.close()
 
 
+def test_o_url_schemes(browser) -> None:
+    prepare_db()
+    context = browser.new_context(viewport={"width": 1440, "height": 1000})
+    page = context.new_page()
+    goto(page, "/searches")
+    page.wait_for_selector("#searches-table")
+    check(
+        "O: javascript rejected",
+        page.evaluate("avitoUrl('javascript:alert(1)')") == "",
+        str(page.evaluate("avitoUrl('javascript:alert(1)')")),
+    )
+    check(
+        "O: data rejected",
+        page.evaluate("avitoUrl('data:text/html,<b>x</b>')") == "",
+        str(page.evaluate("avitoUrl('data:text/html,<b>x</b>')")),
+    )
+    check(
+        "O: https kept",
+        page.evaluate("avitoUrl('https://example.test/1')")
+        == "https://example.test/1",
+    )
+    check(
+        "O: relative prefixed",
+        page.evaluate("avitoUrl('/item/1')")
+        == "https://www.avito.ru/item/1",
+    )
+    context.close()
+
+
 def main() -> int:
     test_a_searches_api()
     test_b_scans_api()
@@ -582,6 +611,7 @@ def main() -> int:
                 test_l_responsive(browser)
                 test_m_no_js_errors(browser)
                 test_n_secrets(browser)
+                test_o_url_schemes(browser)
             finally:
                 browser.close()
     finally:

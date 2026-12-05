@@ -34,6 +34,7 @@ for stream in (sys.stdout, sys.stderr):
 import avito_db  # noqa: E402
 import scheduler  # noqa: E402
 import web_app  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 PORT = 8793
@@ -42,10 +43,6 @@ PORT = 8793
 def check(name: str, condition: bool, details: str = "") -> None:
     RESULTS.append((name, bool(condition), details))
     print(("PASS" if condition else "FAIL"), name, details)
-
-
-def temp_dir(prefix: str = "cp21_") -> Path:
-    return Path(tempfile.mkdtemp(prefix=prefix))
 
 
 def set_mtime(path: Path, days_ago: float) -> None:

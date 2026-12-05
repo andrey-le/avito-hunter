@@ -34,6 +34,7 @@ for stream in (sys.stdout, sys.stderr):
 import avito_db  # noqa: E402
 import public_search_probe  # noqa: E402
 import web_app  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 DB_PATH = ROOT / "tests" / "_xhr_429.db"
 PORT = 8792
@@ -203,7 +204,7 @@ EMPTY_PAGE = """
 
 def test_b_collector_xhr_429_success() -> None:
     server = start_collector_server(CARD_PAGE)
-    results_dir = Path(tempfile.mkdtemp(prefix="xhr429_ok_"))
+    results_dir = temp_dir("xhr429_ok_")
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -251,7 +252,7 @@ def test_b_collector_xhr_429_success() -> None:
 
 def test_c_collector_xhr_429_no_cards() -> None:
     server = start_collector_server(EMPTY_PAGE)
-    results_dir = Path(tempfile.mkdtemp(prefix="xhr429_empty_"))
+    results_dir = temp_dir("xhr429_empty_")
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -300,7 +301,7 @@ def test_c_collector_xhr_429_no_cards() -> None:
 
 def test_d_collector_document_429() -> None:
     server = start_collector_server("<html><body>blocked</body></html>")
-    results_dir = Path(tempfile.mkdtemp(prefix="xhr429_blocked_"))
+    results_dir = temp_dir("xhr429_blocked_")
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)

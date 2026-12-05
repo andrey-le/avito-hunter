@@ -28,6 +28,7 @@ for stream in (sys.stdout, sys.stderr):
 import avito_db  # noqa: E402
 import secret_store  # noqa: E402
 import telegram_notifier  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -55,7 +56,7 @@ class FakeClient:
 
 
 def setup(notify_new: bool = True):
-    directory = Path(tempfile.mkdtemp(prefix="tg_ai_score_"))
+    directory = temp_dir("tg_ai_score_")
     db_path = directory / "avito_hunter.db"
     conn = avito_db.connect(db_path)
     avito_db.init_db(conn)

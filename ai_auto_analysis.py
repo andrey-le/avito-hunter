@@ -66,6 +66,7 @@ class AutoAnalysisRunner:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        self._thread = None
         self._stop.clear()
         self._thread = threading.Thread(
             target=self._run, name="avito-ai-auto", daemon=True
@@ -76,9 +77,12 @@ class AutoAnalysisRunner:
         self._stop.set()
         self._wake.set()
         thread = self._thread
-        self._thread = None
         if thread is not None:
             thread.join(timeout=max(0.0, float(timeout)))
+            # Keep the reference while the thread is still finishing a slow
+            # provider call: start() must not create a second worker.
+            if not thread.is_alive():
+                self._thread = None
 
     def trigger(self) -> None:
         """Ask the worker to run a cycle as soon as possible."""

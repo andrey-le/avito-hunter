@@ -280,7 +280,10 @@ function publishedDate(item) {
 
 function avitoUrl(url) {
   if (!url) return "";
-  return String(url).startsWith("/") ? `https://www.avito.ru${url}` : String(url);
+  const value = String(url).trim();
+  if (value.startsWith("/")) return `https://www.avito.ru${value}`;
+  if (/^https?:\/\//i.test(value)) return value;
+  return "";
 }
 
 function formatBytes(value) {
@@ -695,7 +698,7 @@ function renderDashboardActivity(data) {
               ? `<span class="badge warn">резерв</span>`
               : `<span class="badge unknown">новое</span>`;
     const meta = item.hasDate
-      ? item.detail
+      ? escapeHtml(item.detail)
       : `${item.kind === "new" ? fmtDateMinute(item.at) : fmtDate(item.at)} · ${escapeHtml(item.detail)}`;
     return `<div class="event dashboard-event">
       <div class="dashboard-event-title">${badge} ${item.status || ""} ${item.ai || ""} ${escapeHtml(item.title)}</div>
@@ -809,13 +812,14 @@ async function loadSearches() {
       const aiFilter = s.ai_filter_enabled
         ? '<span class="badge info">AI-фильтр</span>'
         : "";
+      const safeUrl = s.url ? avitoUrl(s.url) : "";
       return `
       <tr>
         <td data-label="Поиск">
           <a href="#" data-action="edit" data-id="${s.id}">${fmt(s.name)}</a>
           <div class="muted">#${s.id} · ${fmt(s.listing_count ?? 0)} объявлений</div>
         </td>
-        <td class="url-cell" data-label="URL">${s.url ? `<a href="${escapeHtml(avitoUrl(s.url))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.url)}">${fmt(s.url)}</a>` : "—"}</td>
+        <td class="url-cell" data-label="URL">${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.url)}">${fmt(s.url)}</a>` : fmt(s.url || "—")}</td>
         <td data-label="Интервал">${s.interval_minutes} мин</td>
         <td data-label="Вкл.">${s.enabled ? '<span class="badge ok">вкл</span>' : '<span class="badge unknown">выкл</span>'}</td>
         <td data-label="Запуски"><div class="muted">Последний: ${fmtDate(s.last_run_at)}</div><div class="muted">Следующий: ${fmtDate(s.next_run_at)}</div></td>
@@ -1163,7 +1167,7 @@ async function loadListingDetail() {
           <div class="item"><div class="label">Резерв</div>${triBadge(l.is_reserved, "зарезервировано", "нет")}</div>
           <div class="item"><div class="label">Доставка</div>${triBadge(l.shipping_available)}</div>
           <div class="item"><div class="label">Готов к отправке</div>${triBadge(l.ready_to_ship)}</div>
-          <div class="item"><div class="label">Ссылка</div><a href="${escapeHtml(avitoUrl(l.url))}" target="_blank" rel="noopener">Открыть Avito</a></div>
+          <div class="item"><div class="label">Ссылка</div>${avitoUrl(l.url) ? `<a href="${escapeHtml(avitoUrl(l.url))}" target="_blank" rel="noopener">Открыть Avito</a>` : "—"}</div>
         </div>
         <p class="muted">Поиски: ${fmt(l.search_names)}</p>
       </div>
@@ -2391,22 +2395,67 @@ async function loadStorageSettings() {
   }
 }
 
+function storageValue(selector, label, { required = false, min = 0 } = {}) {
+  const input = $(selector);
+  const raw = input ? input.value.trim() : "";
+  if (!raw) {
+    if (required) throw new Error(`Укажите «${label}»`);
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min) {
+    throw new Error(`Некорректное значение «${label}»`);
+  }
+  return value;
+}
+
 async function saveStorageSettings(event) {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
   const status = $("#storage-status");
   if (button) button.disabled = true;
   try {
+    const payload = {};
+    const logMb = storageValue("#storage-log-mb", "Размер лог-файла", {
+      required: true,
+      min: 1,
+    });
+    payload.log_max_bytes = Math.round(logMb * 1024 * 1024);
+    payload.log_backup_count = storageValue(
+      "#storage-log-count",
+      "Архивных лог-файлов",
+      { required: true, min: 1 }
+    );
+    const resultsDays = storageValue(
+      "#storage-results-days",
+      "Хранить results/, дней",
+      { min: 1 }
+    );
+    if (resultsDays !== undefined) payload.results_retention_days = resultsDays;
+    const resultsGb = storageValue(
+      "#storage-results-gb",
+      "Максимум results/, ГБ",
+      { min: 0.1 }
+    );
+    if (resultsGb !== undefined) {
+      payload.results_max_bytes = Math.round(resultsGb * 1024 ** 3);
+    }
+    const backupsDays = storageValue(
+      "#storage-backups-days",
+      "Хранить резервные копии, дней",
+      { min: 1 }
+    );
+    if (backupsDays !== undefined) {
+      payload.backups_retention_days = backupsDays;
+    }
+    payload.backups_keep_last = storageValue(
+      "#storage-backups-keep",
+      "Минимум корректных копий",
+      { required: true, min: 1 }
+    );
     const data = await api("/api/settings/storage", {
       method: "PUT",
-      body: JSON.stringify({
-        log_max_bytes: Math.round(Number($("#storage-log-mb").value || 5) * 1024 * 1024),
-        log_backup_count: Number($("#storage-log-count").value || 5),
-        results_retention_days: Number($("#storage-results-days").value || 0),
-        results_max_bytes: Math.round(Number($("#storage-results-gb").value || 0) * 1024 ** 3),
-        backups_retention_days: Number($("#storage-backups-days").value || 0),
-        backups_keep_last: Number($("#storage-backups-keep").value || 3),
-      }),
+      body: JSON.stringify(payload),
     });
     if (status) status.textContent = "Настройки сохранены.";
     toast("Настройки хранения сохранены");

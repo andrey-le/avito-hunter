@@ -709,6 +709,7 @@ class Scheduler:
         )
         self.delay_seconds = max(0, int(delay_seconds))
         self.poll_seconds = max(1, int(poll_seconds))
+        self.timeout_seconds = max(1, int(timeout_seconds))
         self.logger = logger or logging.getLogger("avito_scheduler")
         self.auto_analysis = auto_analysis or ai_auto_analysis.AutoAnalysisRunner(
             db_path=self.db_path, logger=self.logger
@@ -736,7 +737,13 @@ class Scheduler:
     def _connect(self):
         conn = avito_db.connect(self.db_path)
         avito_db.init_db(conn)
-        avito_db.recover_stale_scans(conn)
+        browser = avito_db.get_browser_settings(conn)
+        avito_db.recover_stale_scans(
+            conn,
+            older_than_minutes=avito_db.stale_scan_minutes(
+                self.timeout_seconds, browser["manual_timeout_seconds"]
+            ),
+        )
         return conn
 
     def due_searches(self, conn: Any, now: str | None = None) -> list[Any]:

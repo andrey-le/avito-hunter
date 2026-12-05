@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 import avito_db  # noqa: E402
 import public_search_probe  # noqa: E402
 import web_app  # noqa: E402
+from _tempdirs import temp_dir  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -32,7 +33,7 @@ def check(name: str, condition: bool, details: str = "") -> None:
 
 
 def temp_db() -> Path:
-    directory = Path(tempfile.mkdtemp(prefix="cp_loc_"))
+    directory = temp_dir("cp_loc_")
     return directory / "avito_hunter.db"
 
 

@@ -137,6 +137,16 @@ def goto(page, path: str) -> None:
     page.goto(BASE + path, wait_until="networkidle")
 
 
+def save_and_wait(page, selector: str, url_part: str) -> None:
+    """Click a submit button and wait for the settings request to finish."""
+    with page.expect_response(
+        lambda response: url_part in response.url
+        and response.request.method in ("PUT", "POST")
+    ) as response_info:
+        page.click(selector)
+    response_info.value
+
+
 def test_a_sections() -> None:
     prepare_db()
     client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
@@ -340,8 +350,7 @@ def test_f_save_ai(browser) -> None:
     page.fill("#ai-provider-name", "Saved provider")
     page.fill("#ai-base-url", "http://127.0.0.1:9090/v1")
     page.fill("#ai-model", "saved-model")
-    page.click("#ai-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#ai-form button[type=submit]", "/api/settings/ai")
     conn = avito_db.connect(DB_PATH)
     try:
         settings = avito_db.get_ai_settings(conn)
@@ -366,8 +375,7 @@ def test_g_save_ai_auto(browser) -> None:
     page.wait_for_selector("#ai-auto-form")
     page.fill("#ai-auto-max-per-cycle", "7")
     page.fill("#ai-auto-timeout", "90")
-    page.click("#ai-auto-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#ai-auto-form button[type=submit]", "/api/settings/ai/auto")
     conn = avito_db.connect(DB_PATH)
     try:
         settings = avito_db.get_ai_auto_settings(conn)
@@ -386,8 +394,7 @@ def test_h_save_telegram(browser) -> None:
     page.wait_for_selector("#telegram-form")
     page.fill("#telegram-bot-name", "@SavedBot")
     page.fill("#telegram-chat-id", "999")
-    page.click("#telegram-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#telegram-form button[type=submit]", "/api/settings/telegram")
     conn = avito_db.connect(DB_PATH)
     try:
         settings = avito_db.get_telegram_settings(conn)
@@ -406,8 +413,7 @@ def test_i_save_timezone(browser) -> None:
     goto(page, "/settings")
     page.wait_for_selector("#timezone-select")
     page.select_option("#timezone-select", "Asia/Yekaterinburg")
-    page.click("#timezone-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#timezone-form button[type=submit]", "/api/settings/timezone")
     conn = avito_db.connect(DB_PATH)
     try:
         timezone = avito_db.get_display_timezone_name(conn)
@@ -425,8 +431,7 @@ def test_j_save_storage(browser) -> None:
     page.wait_for_selector("#storage-form")
     page.fill("#storage-log-mb", "8")
     page.fill("#storage-log-count", "4")
-    page.click("#storage-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#storage-form button[type=submit]", "/api/settings/storage")
     conn = avito_db.connect(DB_PATH)
     try:
         settings = avito_db.get_storage_settings(conn)
@@ -450,8 +455,7 @@ def test_k_save_browser(browser) -> None:
     page.check("#browser-ua-override")
     page.select_option("#browser-ua-preset", "custom")
     page.fill("#browser-ua-value", "Mozilla/5.0 Test")
-    page.click("#browser-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#browser-form button[type=submit]", "/api/settings/browser")
     conn = avito_db.connect(DB_PATH)
     try:
         settings = avito_db.get_browser_settings(conn)
@@ -481,15 +485,13 @@ def test_l_validation(browser) -> None:
     page.route("**/api/settings/storage", fail_put)
     goto(page, "/settings")
     page.wait_for_selector("#ai-form")
-    page.click("#ai-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#ai-form button[type=submit]", "/api/settings/ai")
     check(
         "L: AI validation toast",
         "test validation error" in page.inner_text("#toast"),
         page.inner_text("#toast"),
     )
-    page.click("#storage-form button[type=submit]")
-    page.wait_for_timeout(300)
+    save_and_wait(page, "#storage-form button[type=submit]", "/api/settings/storage")
     check(
         "L: storage validation status",
         "Ошибка" in page.inner_text("#storage-status"),

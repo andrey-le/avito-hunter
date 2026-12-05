@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import re
 import sqlite3
@@ -1822,32 +1823,57 @@ def finish_scan(
         )
 
 
+def stale_scan_minutes(
+    timeout_seconds: int, manual_timeout_seconds: int = 0
+) -> int:
+    """Return a stale-scan cutoff that covers a full manual collection.
+
+    A visible collection may wait ``timeout_seconds`` plus the manual pause;
+    the cutoff adds a five-minute grace period on top.
+    """
+    total = max(0, int(timeout_seconds)) + max(0, int(manual_timeout_seconds))
+    return max(10, int(math.ceil(total / 60)) + 5)
+
+
 def recover_stale_scans(
-    conn: sqlite3.Connection, older_than_minutes: int = 10
+    conn: sqlite3.Connection,
+    older_than_minutes: int = 10,
+    active_search_id: int | None = None,
 ) -> int:
     """Mark abandoned ``running`` scans as failed.
 
     A collector killed without a clean shutdown (SIGKILL, ``taskkill``, an
     application shutdown timeout) leaves a ``running`` row that blocks search
     deletion and database cleanup.  Only rows older than the cutoff are
-    touched, so an active scan is never affected.
+    touched, so an active scan is never affected.  The scan of the search that
+    the scheduler is currently running is skipped explicitly.
     """
     cutoff = (
         datetime.now(timezone.utc)
         - timedelta(minutes=max(1, int(older_than_minutes)))
     ).isoformat(timespec="seconds")
     now = utcnow()
+    if active_search_id is None:
+        state = get_scheduler_state(conn)
+        raw_active = state.get("current_search_id")
+        try:
+            active_search_id = int(raw_active) if raw_active else None
+        except (TypeError, ValueError):
+            active_search_id = None
     with conn:
         cursor = conn.execute(
             "UPDATE scan_history SET status = 'failed', finished_at = ?, "
             "errors = ? WHERE status = 'running' AND finished_at IS NULL "
-            "AND started_at < ?",
+            "AND started_at < ? "
+            "AND (? IS NULL OR search_id IS NULL OR search_id != ?)",
             (
                 now,
                 json.dumps(
                     ["interrupted: stale running scan"], ensure_ascii=False
                 ),
                 cutoff,
+                active_search_id,
+                active_search_id,
             ),
         )
     return cursor.rowcount
@@ -2207,10 +2233,10 @@ def import_announcements(
                 WHERE avito_id = ?
                 """,
                 (
-                    common["title"],
+                    common["title"] or existing["title"],
                     price if price is not None else old_price,
-                    common["url"],
-                    common["location"],
+                    common["url"] or existing["url"],
+                    common["location"] or existing["location"],
                     common["published_at"],
                     common["published_at_text"],
                     common["published_at_precision"],

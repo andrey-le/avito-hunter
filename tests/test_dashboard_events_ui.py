@@ -84,7 +84,10 @@ def prepare_db() -> None:
         "2026-12-02T11:00:00+00:00",
         "2026-12-02T11:02:00+00:00",
         "failed",
-        errors=["boom"],
+        errors=[
+            "boom",
+            '<img src=x onerror="window.__xss=1">',
+        ],
     )
     add_scan(
         conn,
@@ -201,6 +204,23 @@ def main() -> int:
             check(
                 "C: no old scans container",
                 page.locator("#events-scans").count() == 0,
+            )
+
+            # D — scan errors are rendered as text, not as HTML.
+            check(
+                "D: no injected element",
+                page.locator("#events-scan-events img").count() == 0,
+                str(page.locator("#events-scan-events img").count()),
+            )
+            check(
+                "D: payload is text",
+                "<img" in by_id["Запуск #2"],
+                by_id["Запуск #2"],
+            )
+            check(
+                "D: no script execution",
+                page.evaluate("window.__xss") is None,
+                str(page.evaluate("window.__xss")),
             )
 
             browser.close()

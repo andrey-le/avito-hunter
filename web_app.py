@@ -363,7 +363,9 @@ def create_app(
         backup_dir = paths.backup_dir
         effective_stop_file = paths.stop_file
     else:
-        scheduler_log_path = SCHEDULER_LOG
+        scheduler_log_path = (
+            Path(log_path).resolve() if log_path is not None else SCHEDULER_LOG
+        )
         collector_log_path = scheduler_module.COLLECTOR_LOG_PATH
         results_dir = resolved_db.parent / "results"
         diagnostics_dir = results_dir / "diagnostics"
@@ -397,7 +399,13 @@ def create_app(
         conn = avito_db.connect(resolved_db)
         try:
             avito_db.init_db(conn)
-            avito_db.recover_stale_scans(conn)
+            browser = avito_db.get_browser_settings(conn)
+            avito_db.recover_stale_scans(
+                conn,
+                older_than_minutes=avito_db.stale_scan_minutes(
+                    timeout_seconds, browser["manual_timeout_seconds"]
+                ),
+            )
             storage = avito_db.get_storage_settings(conn)
         finally:
             conn.close()
