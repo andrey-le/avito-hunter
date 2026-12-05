@@ -1265,6 +1265,31 @@ function renderHistoryTable(rows, columns) {
   return `<div class="table-wrap"><table><thead><tr>${columns.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${columns.map((c) => `<td>${c.endsWith("_at") ? fmtDate(row[c]) : fmt(row[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
+// Distance in pixels within which the log counts as scrolled to its tail.
+const SCHEDULER_LOG_TAIL_SLACK = 24;
+
+function schedulerLogAtTail(log) {
+  if (!log) return true;
+  return log.scrollHeight - log.scrollTop - log.clientHeight <= SCHEDULER_LOG_TAIL_SLACK;
+}
+
+function syncSchedulerLogTailButton() {
+  const log = $("#scheduler-log");
+  const button = $("#scheduler-log-tail");
+  if (!log || !button) return;
+  button.disabled = schedulerLogAtTail(log);
+}
+
+function scrollSchedulerLogToTail() {
+  const log = $("#scheduler-log");
+  if (!log) return;
+  const reduceMotion = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    : false;
+  log.scrollTo({ top: log.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
+  syncSchedulerLogTailButton();
+}
+
 async function loadScheduler() {
   const data = await api("/api/scheduler/status");
   const state = data.state || {};
@@ -1284,7 +1309,15 @@ async function loadScheduler() {
     ? data.last_errors.map((e) => eventItem(`Запуск #${e.id}: ${fmt(e.status)}`, fmt(e.errors))).join("")
     : `<p class="muted">Ошибок нет</p>`;
   const log = await api("/api/scheduler/log");
-  $("#scheduler-log").textContent = log.lines.join("\n") || "Лог пуст";
+  const logEl = $("#scheduler-log");
+  if (logEl) {
+    // Keep the reader's position: follow new lines only when already at the tail.
+    const wasAtTail = schedulerLogAtTail(logEl);
+    const previousScrollTop = logEl.scrollTop;
+    logEl.textContent = log.lines.join("\n") || "Лог пуст";
+    logEl.scrollTop = wasAtTail ? logEl.scrollHeight : previousScrollTop;
+    syncSchedulerLogTailButton();
+  }
   renderManualState(data.manual);
 }
 
@@ -2870,6 +2903,8 @@ function bindCommon() {
   $("#refresh-listings")?.addEventListener("click", () => loadListings(listingPage).catch((e) => toast(e.message, true)));
   $("#refresh-scans")?.addEventListener("click", () => loadScans(scanPage).catch((e) => toast(e.message, true)));
   $("#scheduler-refresh")?.addEventListener("click", () => loadScheduler().catch((e) => toast(e.message, true)));
+  $("#scheduler-log-tail")?.addEventListener("click", scrollSchedulerLogToTail);
+  $("#scheduler-log")?.addEventListener("scroll", syncSchedulerLogTailButton, { passive: true });
   $("#scheduler-start")?.addEventListener("click", async () => {
     try { await api("/api/scheduler/start", { method: "POST" }); toast("Планировщик запускается"); await loadScheduler(); }
     catch (error) { toast(error.message, true); }
