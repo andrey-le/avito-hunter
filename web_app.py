@@ -164,6 +164,11 @@ class TelegramSettingsUpdate(BaseModel):
     notify_429: bool = False
     exclude_reserved: bool = False
     exclude_delivery: bool = False
+    # Telegram transport (stage TG-1).  ``None`` keeps the stored value.
+    proxy_mode: str | None = None
+    proxy_selection: str | None = None
+    proxy_selected: str | None = Field(default=None, max_length=2048)
+    proxy_require_check: bool | None = None
 
 
 class TimezoneUpdate(BaseModel):
@@ -1179,14 +1184,14 @@ def create_app(
 
     @app.get("/api/settings/telegram")
     def api_get_telegram(conn=Depends(get_conn)):
-        return avito_db.get_telegram_settings(conn)
+        return localize(avito_db.get_telegram_settings(conn), conn)
 
     @app.put("/api/settings/telegram")
     def api_set_telegram(
         payload: TelegramSettingsUpdate, conn=Depends(get_conn)
     ):
         try:
-            return avito_db.set_telegram_settings(
+            saved = avito_db.set_telegram_settings(
                 conn,
                 bot_name=payload.bot_name,
                 chat_id=payload.chat_id,
@@ -1200,16 +1205,23 @@ def create_app(
                 notify_429=payload.notify_429,
                 exclude_reserved=payload.exclude_reserved,
                 exclude_delivery=payload.exclude_delivery,
+                proxy_mode=payload.proxy_mode,
+                proxy_selection=payload.proxy_selection,
+                proxy_selected=payload.proxy_selected,
+                proxy_require_check=payload.proxy_require_check,
             )
         except secret_store.SecretStoreError as exc:
             raise secret_error(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return localize(saved, conn)
 
     @app.delete("/api/settings/telegram")
     def api_clear_telegram(conn=Depends(get_conn)):
         avito_db.clear_telegram_settings(conn)
-        return avito_db.get_telegram_settings(conn)
+        return localize(avito_db.get_telegram_settings(conn), conn)
 
     @app.get("/api/settings/timezone")
     def api_get_timezone(conn=Depends(get_conn)):
@@ -1529,7 +1541,27 @@ def create_app(
             raise secret_error(exc) from exc
         if not token:
             raise HTTPException(status_code=400, detail="Bot Token не настроен")
-        return telegram_notifier.check_connection(token)
+        settings = avito_db.get_telegram_settings(conn)
+        transport = telegram_notifier.build_transport(conn, token=token)
+        try:
+            result = telegram_notifier.check_connection(
+                token, transport=transport
+            )
+        finally:
+            transport.close()
+        avito_db.set_telegram_check_result(
+            conn,
+            ok=bool(result.get("ok")),
+            error=result.get("error"),
+            error_type=result.get("error_type"),
+            route=result.get("route"),
+            elapsed_ms=int(result.get("elapsed_ms") or 0),
+        )
+        updated = avito_db.get_telegram_settings(conn)
+        result["mode"] = settings["proxy_mode"]
+        result["selection"] = settings["proxy_selection"]
+        result["last_check_at"] = localize(updated["last_check_at"], conn)
+        return result
 
     @app.post("/api/telegram/test")
     def api_telegram_test(conn=Depends(get_conn)):
@@ -1542,7 +1574,16 @@ def create_app(
             raise HTTPException(status_code=400, detail="Bot Token не настроен")
         if not settings["chat_id"]:
             raise HTTPException(status_code=400, detail="Chat ID не настроен")
-        return telegram_notifier.send_test_message(token, settings["chat_id"])
+        transport = telegram_notifier.build_transport(conn, token=token)
+        try:
+            result = telegram_notifier.send_test_message(
+                token, settings["chat_id"], transport=transport
+            )
+        finally:
+            transport.close()
+        result["mode"] = settings["proxy_mode"]
+        result["selection"] = settings["proxy_selection"]
+        return result
 
     @app.post("/api/telegram/outbox/{outbox_id}/retry")
     def api_telegram_retry(outbox_id: int, conn=Depends(get_conn)):
@@ -1720,9 +1761,20 @@ def create_app(
                 status_code=422,
                 detail="Слишком много прокси для проверки (максимум 50)",
             )
-        return {
-            "results": proxy_manager.check_proxy_list(entries, timeout)
-        }
+        results = proxy_manager.check_proxy_list(entries, timeout)
+        avito_db.set_proxy_check_results(
+            conn,
+            [
+                {
+                    "raw": entries[item["index"]].raw,
+                    "ok": item.get("ok"),
+                    "status": item.get("status"),
+                }
+                for item in results
+                if 0 <= int(item.get("index", -1)) < len(entries)
+            ],
+        )
+        return {"results": results}
 
     @app.post("/api/settings/proxy/check-one")
     def api_check_one_proxy(
@@ -1743,6 +1795,16 @@ def create_app(
         )
         result["index"] = payload.index
         result["display"] = entries[payload.index].display
+        avito_db.set_proxy_check_results(
+            conn,
+            [
+                {
+                    "raw": entries[payload.index].raw,
+                    "ok": result.get("ok"),
+                    "status": result.get("status"),
+                }
+            ],
+        )
         return result
 
     @app.get("/api/settings/proxy/events")

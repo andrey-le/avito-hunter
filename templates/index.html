@@ -562,7 +562,35 @@
                 <label class="checkbox"><input id="telegram-exclude-delivery" type="checkbox"> Не отправлять, если нет доставки</label>
               </div>
             </div>
+            <div class="settings-subsection">
+              <h3>Подключение через прокси</h3>
+              <p class="muted">
+                Используются прокси из раздела «Прокси» в настройках. Отдельный
+                список для Telegram не создаётся, учётные данные не дублируются.
+              </p>
+              <div class="settings-form-grid">
+                <label>Режим подключения
+                  <select id="telegram-proxy-mode">
+                    <option value="auto">Автоматически: напрямую, иначе прокси</option>
+                    <option value="direct">Только напрямую</option>
+                    <option value="proxy">Только через прокси</option>
+                  </select>
+                </label>
+                <label id="telegram-proxy-selection-row">Выбор прокси
+                  <select id="telegram-proxy-selection">
+                    <option value="auto">Автоматически</option>
+                    <option value="manual">Конкретный прокси</option>
+                  </select>
+                </label>
+              </div>
+              <label id="telegram-proxy-selected-row">Прокси
+                <select id="telegram-proxy-selected"></select>
+              </label>
+              <label class="checkbox"><input id="telegram-proxy-require-check" type="checkbox"> Использовать только проверенные прокси</label>
+              <p class="muted" id="telegram-proxy-hint"></p>
+            </div>
             <p class="muted" id="telegram-status">Не настроено</p>
+            <p class="muted" id="telegram-transport-status"></p>
             <p class="muted" id="telegram-connection"></p>
             <div class="actions">
               <button type="submit" class="btn">Сохранить</button>

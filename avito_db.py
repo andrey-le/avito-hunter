@@ -21,6 +21,7 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 import app_time
+import proxy_manager
 import secret_store
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
@@ -2459,6 +2460,13 @@ def _secret_status(conn: sqlite3.Connection, name: str) -> str:
     return "ok" if value is not None else "missing"
 
 
+# Telegram transport over the existing proxy list (stage TG-1).
+TELEGRAM_PROXY_MODES = ("auto", "direct", "proxy")
+TELEGRAM_PROXY_SELECTIONS = ("auto", "manual")
+TELEGRAM_PROXY_MODE_DEFAULT = "auto"
+TELEGRAM_PROXY_SELECTION_DEFAULT = "auto"
+
+
 def get_telegram_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     status = _secret_status(conn, secret_store.TELEGRAM_TOKEN)
     configured = status == "ok"
@@ -2482,6 +2490,34 @@ def get_telegram_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "exclude_delivery": _setting_bool(
             conn, "telegram_exclude_delivery"
         ),
+        # Telegram transport (stage TG-1).  The proxy itself is never stored
+        # here: ``proxy_selected`` only references an entry of the existing
+        # proxy list, exactly like ``proxy_selected`` for the collector.
+        "proxy_mode": get_app_setting(conn, "telegram_proxy_mode")
+        or TELEGRAM_PROXY_MODE_DEFAULT,
+        "proxy_selection": get_app_setting(conn, "telegram_proxy_selection")
+        or TELEGRAM_PROXY_SELECTION_DEFAULT,
+        "proxy_selected": get_app_setting(conn, "telegram_proxy_selected")
+        or "",
+        "proxy_require_check": _setting_bool(
+            conn, "telegram_proxy_require_check"
+        ),
+        "last_check_at": get_app_setting(conn, "telegram_last_check_at")
+        or "",
+        "last_check_ok": _setting_bool(conn, "telegram_last_check_ok"),
+        "last_check_error": get_app_setting(
+            conn, "telegram_last_check_error"
+        )
+        or "",
+        "last_check_error_type": get_app_setting(
+            conn, "telegram_last_check_error_type"
+        )
+        or "",
+        "last_check_route": get_app_setting(
+            conn, "telegram_last_check_route"
+        )
+        or "",
+        "last_check_ms": _setting_int(conn, "telegram_last_check_ms", 0),
     }
 
 
@@ -2503,8 +2539,20 @@ def set_telegram_settings(
     notify_429: bool = False,
     exclude_reserved: bool = False,
     exclude_delivery: bool = False,
+    proxy_mode: str | None = None,
+    proxy_selection: str | None = None,
+    proxy_selected: str | None = None,
+    proxy_require_check: bool | None = None,
 ) -> dict[str, Any]:
     secret_store.ensure_initialized(conn)
+    current = get_telegram_settings(conn)
+    if proxy_mode is not None and proxy_mode not in TELEGRAM_PROXY_MODES:
+        raise ValueError("unknown telegram proxy mode")
+    if (
+        proxy_selection is not None
+        and proxy_selection not in TELEGRAM_PROXY_SELECTIONS
+    ):
+        raise ValueError("unknown telegram proxy selection")
     now = utcnow()
     values = {
         "telegram_bot_name": bot_name,
@@ -2517,6 +2565,30 @@ def set_telegram_settings(
         "telegram_notify_429": "1" if notify_429 else "0",
         "telegram_exclude_reserved": "1" if exclude_reserved else "0",
         "telegram_exclude_delivery": "1" if exclude_delivery else "0",
+        # ``None`` keeps the stored value so older API clients that do not
+        # know about the transport settings cannot reset them by accident.
+        "telegram_proxy_mode": (
+            proxy_mode if proxy_mode is not None else current["proxy_mode"]
+        ),
+        "telegram_proxy_selection": (
+            proxy_selection
+            if proxy_selection is not None
+            else current["proxy_selection"]
+        ),
+        "telegram_proxy_selected": (
+            str(proxy_selected)[:2048]
+            if proxy_selected is not None
+            else current["proxy_selected"]
+        ),
+        "telegram_proxy_require_check": (
+            "1"
+            if (
+                proxy_require_check
+                if proxy_require_check is not None
+                else current["proxy_require_check"]
+            )
+            else "0"
+        ),
     }
     with conn:
         for key, value in values.items():
@@ -2544,6 +2616,79 @@ def clear_telegram_settings(conn: sqlite3.Connection) -> None:
             "DELETE FROM app_settings WHERE key LIKE 'telegram_%'"
         )
         secret_store.delete_secret(conn, secret_store.TELEGRAM_TOKEN)
+
+
+def set_telegram_check_result(
+    conn: sqlite3.Connection,
+    ok: bool,
+    error: str | None = None,
+    error_type: str | None = None,
+    route: str | None = None,
+    elapsed_ms: int = 0,
+) -> None:
+    """Remember the outcome of the last connection check for the UI."""
+    now = utcnow()
+    values = {
+        "telegram_last_check_at": now,
+        "telegram_last_check_ok": "1" if ok else "0",
+        "telegram_last_check_error": (error or "")[:500],
+        "telegram_last_check_error_type": (error_type or "")[:100],
+        "telegram_last_check_route": (route or "")[:200],
+        "telegram_last_check_ms": str(max(0, int(elapsed_ms))),
+    }
+    with conn:
+        for key, value in values.items():
+            _upsert_app_setting(conn, key, value, now)
+
+
+# Proxy check results (stage TG-1).  Only a credential-free hash of the proxy
+# line is stored, so the database keeps no second copy of proxy credentials.
+PROXY_CHECK_RESULTS_KEY = "proxy_check_results"
+PROXY_CHECK_RESULTS_LIMIT = 200
+
+
+def get_proxy_check_results(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    raw = get_app_setting(conn, PROXY_CHECK_RESULTS_KEY)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(key): value
+        for key, value in data.items()
+        if isinstance(value, dict)
+    }
+
+
+def set_proxy_check_results(
+    conn: sqlite3.Connection, results: list[dict[str, Any]]
+) -> None:
+    """Persist the outcome of the existing proxy check for later filtering."""
+    current = get_proxy_check_results(conn)
+    now = utcnow()
+    for item in results:
+        raw = item.get("raw")
+        if not raw:
+            continue
+        current[proxy_manager.proxy_key(str(raw))] = {
+            "ok": bool(item.get("ok")),
+            "status": str(item.get("status") or ""),
+            "checked_at": now,
+        }
+    if len(current) > PROXY_CHECK_RESULTS_LIMIT:
+        ordered = sorted(
+            current.items(),
+            key=lambda item: str(item[1].get("checked_at") or ""),
+            reverse=True,
+        )
+        current = dict(ordered[:PROXY_CHECK_RESULTS_LIMIT])
+    set_app_setting(
+        conn, PROXY_CHECK_RESULTS_KEY, json.dumps(current, ensure_ascii=False)
+    )
 
 
 AI_PROVIDER_DEFAULT_NAME = "AI Provider"

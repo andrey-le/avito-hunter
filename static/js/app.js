@@ -1435,6 +1435,7 @@ async function loadScans(pageNumber = 1) {
 
 let settingsAIData = null;
 let settingsTelegramData = null;
+let telegramProxyEntries = [];
 
 function renderSettingsSummary() {
   const ai = $("#settings-ai-state");
@@ -1516,6 +1517,108 @@ function initSettingsNav() {
   }
 }
 
+const TELEGRAM_PROXY_MODE_LABELS = {
+  auto: "автоматически (напрямую, иначе прокси)",
+  direct: "только напрямую",
+  proxy: "только через прокси",
+};
+
+function telegramProxyDisplay(raw) {
+  const entry = telegramProxyEntries.find((item) => item.raw === raw);
+  return entry ? entry.display : "";
+}
+
+function renderTelegramProxyOptions(entries, selectedRaw) {
+  telegramProxyEntries = entries || [];
+  const select = $("#telegram-proxy-selected");
+  if (!select) return;
+  const valid = telegramProxyEntries.filter((entry) => entry.valid);
+  select.innerHTML = valid.length
+    ? valid
+        .map(
+          (entry) =>
+            `<option value="${escapeHtml(entry.raw)}">${escapeHtml(entry.display)}</option>`
+        )
+        .join("")
+    : `<option value="">Нет прокси в списке</option>`;
+  if (selectedRaw && valid.some((entry) => entry.raw === selectedRaw)) {
+    select.value = selectedRaw;
+  }
+  updateTelegramProxyFields();
+}
+
+function updateTelegramProxyFields() {
+  const mode = $("#telegram-proxy-mode")?.value || "auto";
+  const selection = $("#telegram-proxy-selection")?.value || "auto";
+  const selectionRow = $("#telegram-proxy-selection-row");
+  const selectedRow = $("#telegram-proxy-selected-row");
+  const hint = $("#telegram-proxy-hint");
+  if (selectionRow) selectionRow.classList.toggle("hidden", mode === "direct");
+  if (selectedRow) {
+    selectedRow.classList.toggle(
+      "hidden",
+      mode === "direct" || selection !== "manual"
+    );
+  }
+  if (!hint) return;
+  if (mode === "direct") {
+    hint.textContent = "Прокси не используется.";
+    return;
+  }
+  if (selection === "manual") {
+    hint.textContent =
+      "Используется только выбранный прокси; автоматического переключения на другой нет.";
+  } else {
+    hint.textContent =
+      "Прокси берётся из существующего списка; при сетевой ошибке транспорт переходит к следующему.";
+  }
+  if ($("#telegram-proxy-require-check")?.checked) {
+    hint.textContent +=
+      " Учитываются только прокси, прошедшие проверку в разделе «Прокси».";
+  }
+}
+
+function renderTelegramTransportStatus(data) {
+  const root = $("#telegram-transport-status");
+  if (!root) return;
+  const mode =
+    TELEGRAM_PROXY_MODE_LABELS[data.proxy_mode] || data.proxy_mode || "—";
+  const parts = [`Режим: ${mode}`];
+  if (data.proxy_mode !== "direct") {
+    if (data.proxy_selection === "manual") {
+      const display = telegramProxyDisplay(data.proxy_selected || "");
+      parts.push(`прокси: ${display || "не выбран"}`);
+    } else {
+      parts.push("прокси: автоматический выбор");
+    }
+  }
+  if (data.last_check_at) {
+    const status = data.last_check_ok ? "успешно" : "ошибка";
+    const route = data.last_check_route
+      ? `, маршрут: ${data.last_check_route}`
+      : "";
+    const ms = data.last_check_ms ? `, ${data.last_check_ms} мс` : "";
+    parts.push(
+      `последняя проверка: ${fmtDate(data.last_check_at)} — ${status}${route}${ms}`
+    );
+    if (!data.last_check_ok && data.last_check_error) {
+      parts.push(`ошибка: ${data.last_check_error}`);
+    }
+  } else {
+    parts.push("проверка ещё не выполнялась");
+  }
+  root.textContent = parts.join(" · ");
+}
+
+async function loadTelegramProxyEntries(selectedRaw) {
+  try {
+    const data = await api("/api/settings/proxy");
+    renderTelegramProxyOptions(data.entries || [], selectedRaw);
+  } catch (error) {
+    renderTelegramProxyOptions([], selectedRaw);
+  }
+}
+
 async function loadTelegram() {
   const data = await api("/api/settings/telegram");
   settingsTelegramData = data;
@@ -1537,6 +1640,11 @@ async function loadTelegram() {
   $("#telegram-notify-429").checked = Boolean(data.notify_429);
   $("#telegram-exclude-reserved").checked = Boolean(data.exclude_reserved);
   $("#telegram-exclude-delivery").checked = Boolean(data.exclude_delivery);
+  $("#telegram-proxy-mode").value = data.proxy_mode || "auto";
+  $("#telegram-proxy-selection").value = data.proxy_selection || "auto";
+  $("#telegram-proxy-require-check").checked = Boolean(data.proxy_require_check);
+  await loadTelegramProxyEntries(data.proxy_selected || "");
+  renderTelegramTransportStatus(data);
   renderSettingsSummary();
   await loadTelegramStatus();
   await loadTelegramHistory();
@@ -1613,6 +1721,10 @@ async function saveTelegram(event) {
     notify_429: $("#telegram-notify-429").checked,
     exclude_reserved: $("#telegram-exclude-reserved").checked,
     exclude_delivery: $("#telegram-exclude-delivery").checked,
+    proxy_mode: $("#telegram-proxy-mode").value,
+    proxy_selection: $("#telegram-proxy-selection").value,
+    proxy_selected: $("#telegram-proxy-selected").value || "",
+    proxy_require_check: $("#telegram-proxy-require-check").checked,
   };
   try {
     await api("/api/settings/telegram", { method: "PUT", body: JSON.stringify(payload) });
@@ -1623,25 +1735,70 @@ async function saveTelegram(event) {
   }
 }
 
+function telegramCheckText(result) {
+  if (result.ok) {
+    const parts = [
+      `Подключение успешно: ${result.bot_name || ""} @${result.username || ""}`.trim(),
+    ];
+    parts.push(
+      `режим: ${TELEGRAM_PROXY_MODE_LABELS[result.mode] || result.mode || "—"}`
+    );
+    if (result.route) parts.push(`маршрут: ${result.route}`);
+    if (result.elapsed_ms != null) parts.push(`${result.elapsed_ms} мс`);
+    return parts.join(" · ");
+  }
+  const type = result.error_type ? ` (${result.error_type})` : "";
+  return `Ошибка${type}: ${result.error || "неизвестная ошибка"}`;
+}
+
 async function checkTelegram() {
+  const button = $("#telegram-check");
+  const root = $("#telegram-connection");
+  if (button) button.disabled = true;
+  if (root) root.textContent = "Проверяю соединение…";
   try {
     const result = await api("/api/telegram/check", { method: "POST" });
-    $("#telegram-connection").textContent = result.ok
-      ? `Подключение успешно: ${result.bot_name || ""} @${result.username || ""}`
-      : `Ошибка (${result.error_type}): ${result.error}`;
+    if (root) root.textContent = telegramCheckText(result);
+    if (settingsTelegramData) {
+      renderTelegramTransportStatus({
+        ...settingsTelegramData,
+        last_check_at: result.last_check_at || "",
+        last_check_ok: Boolean(result.ok),
+        last_check_error: result.error || "",
+        last_check_route: result.route || "",
+        last_check_ms: result.elapsed_ms || 0,
+      });
+    }
   } catch (error) {
-    $("#telegram-connection").textContent = `Ошибка: ${error.message}`;
+    if (root) root.textContent = `Ошибка: ${error.message}`;
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
 async function testTelegram() {
+  const button = $("#telegram-test");
+  const root = $("#telegram-connection");
+  if (button) button.disabled = true;
+  if (root) root.textContent = "Отправляю тестовое сообщение…";
   try {
     const result = await api("/api/telegram/test", { method: "POST" });
-    $("#telegram-connection").textContent = result.ok
-      ? `Тестовое сообщение отправлено (message_id=${result.message_id})`
-      : `Ошибка отправки: ${result.error}`;
+    if (!root) return;
+    if (result.ok) {
+      const parts = [
+        `Тестовое сообщение отправлено (message_id=${result.message_id})`,
+      ];
+      if (result.route) parts.push(`маршрут: ${result.route}`);
+      if (result.elapsed_ms != null) parts.push(`${result.elapsed_ms} мс`);
+      root.textContent = parts.join(" · ");
+    } else {
+      const type = result.error_type ? ` (${result.error_type})` : "";
+      root.textContent = `Ошибка отправки${type}: ${result.error}`;
+    }
   } catch (error) {
-    $("#telegram-connection").textContent = `Ошибка: ${error.message}`;
+    if (root) root.textContent = `Ошибка: ${error.message}`;
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -2928,6 +3085,9 @@ function bindCommon() {
   $("#telegram-clear")?.addEventListener("click", clearTelegram);
   $("#telegram-check")?.addEventListener("click", checkTelegram);
   $("#telegram-test")?.addEventListener("click", testTelegram);
+  $("#telegram-proxy-mode")?.addEventListener("change", updateTelegramProxyFields);
+  $("#telegram-proxy-selection")?.addEventListener("change", updateTelegramProxyFields);
+  $("#telegram-proxy-require-check")?.addEventListener("change", updateTelegramProxyFields);
   $("#timezone-form")?.addEventListener("submit", saveTimezone);
   $("#ai-form")?.addEventListener("submit", saveAI);
   $("#ai-auto-form")?.addEventListener("submit", saveAIAuto);

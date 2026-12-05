@@ -9,6 +9,7 @@ only receive the server part (``scheme://host:port``) without credentials.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import time
 from dataclasses import dataclass, replace
@@ -47,6 +48,15 @@ class ProxyEntry:
     def display(self) -> str:
         return self.server
 
+    def url(self) -> str:
+        """Full proxy URL including credentials, for HTTP clients only."""
+        if not self.username:
+            return self.server
+        auth = quote(self.username, safe="")
+        if self.password:
+            auth += ":" + quote(self.password, safe="")
+        return f"{self.scheme}://{auth}@{self.host}:{self.port}"
+
     def playwright(self) -> dict[str, str]:
         proxy: dict[str, str] = {"server": self.server}
         if self.username:
@@ -54,6 +64,15 @@ class ProxyEntry:
         if self.password:
             proxy["password"] = self.password
         return proxy
+
+
+def proxy_key(raw: str) -> str:
+    """Return a stable, credential-free key for one proxy entry.
+
+    Check results are stored by this key so the database never keeps a second
+    copy of proxy credentials.
+    """
+    return hashlib.sha256(str(raw or "").encode("utf-8")).hexdigest()[:32]
 
 
 def sanitize_proxy_text(text: Any) -> str:
@@ -174,12 +193,7 @@ def parse_proxy_list(text: str | None) -> list[ProxyEntry]:
 
 
 def _proxy_url(entry: ProxyEntry) -> str:
-    if not entry.username:
-        return entry.server
-    auth = quote(entry.username, safe="")
-    if entry.password:
-        auth += ":" + quote(entry.password, safe="")
-    return f"{entry.scheme}://{auth}@{entry.host}:{entry.port}"
+    return entry.url()
 
 
 def _result_from_response(response: Any) -> dict[str, Any]:

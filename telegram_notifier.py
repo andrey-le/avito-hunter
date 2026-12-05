@@ -21,6 +21,8 @@ import httpx
 
 import app_time
 import avito_db
+import proxy_manager
+import telegram_transport
 
 MAX_ATTEMPTS = 5
 TELEGRAM_API = "https://api.telegram.org"
@@ -988,6 +990,39 @@ class SendResult:
     retry_after: int | None
     permanent: bool
     response_json: str | None
+    # Transport details (stage TG-1): which route was used and how long it took.
+    route: str | None = None
+    error_type: str | None = None
+    elapsed_ms: int | None = None
+
+
+def build_transport(
+    conn: sqlite3.Connection,
+    token: str | None = None,
+    timeout: float = telegram_transport.DEFAULT_TIMEOUT,
+    client_factory: Any | None = None,
+    logger: Any | None = None,
+) -> telegram_transport.TelegramTransport:
+    """Build the single Telegram transport from the stored settings.
+
+    Telegram reuses the existing proxy list: the routes are derived from
+    ``proxy_list_text``/``proxy_mode``/``proxy_position`` and the Telegram
+    transport settings.  No separate proxy storage is involved.
+    """
+    settings = avito_db.get_telegram_settings(conn)
+    proxy_settings = avito_db.get_proxy_settings(conn)
+    entries = proxy_manager.parse_proxy_list(proxy_settings["list_text"])
+    check_results = avito_db.get_proxy_check_results(conn)
+    routes = telegram_transport.build_routes(
+        settings, proxy_settings, entries, check_results
+    )
+    return telegram_transport.TelegramTransport(
+        routes,
+        timeout=timeout,
+        client_factory=client_factory,
+        logger=logger,
+        token=token,
+    )
 
 
 def _response_json(response: Any) -> tuple[dict[str, Any], str]:
@@ -1007,6 +1042,7 @@ def send_message(
     chat_id: str,
     text: str,
     http_client: Any | None = None,
+    transport: telegram_transport.TelegramTransport | None = None,
 ) -> SendResult:
     url = f"{TELEGRAM_API}/bot{token}/sendMessage"
     payload = {
@@ -1015,18 +1051,59 @@ def send_message(
         "parse_mode": "HTML",
         "disable_web_page_preview": False,
     }
+    route: str | None = None
+    elapsed_ms: int | None = None
     try:
-        if http_client is not None:
+        if transport is not None:
+            outcome = transport.request("POST", url, json=payload)
+            route = outcome.route.label if outcome.route else None
+            elapsed_ms = outcome.elapsed_ms
+            if outcome.response is None:
+                return SendResult(
+                    False,
+                    None,
+                    None,
+                    f"{outcome.error_type}: {outcome.error}",
+                    None,
+                    False,
+                    None,
+                    route=route,
+                    error_type=outcome.error_type,
+                    elapsed_ms=elapsed_ms,
+                )
+            response = outcome.response
+        elif http_client is not None:
             response = http_client.post(url, json=payload, timeout=10)
         else:
             with httpx.Client(timeout=10) as client:
                 response = client.post(url, json=payload, timeout=10)
     except httpx.TimeoutException:
-        return SendResult(False, None, None, "timeout", None, False, None)
+        return SendResult(
+            False, None, None, "timeout", None, False, None,
+            error_type=telegram_transport.ERROR_TIMEOUT,
+        )
     except httpx.HTTPError as exc:
-        return SendResult(False, None, None, f"network: {exc}", None, False, None)
+        return SendResult(
+            False,
+            None,
+            None,
+            f"network: {telegram_transport.sanitize_telegram_text(exc, token)}",
+            None,
+            False,
+            None,
+            error_type=telegram_transport.ERROR_NETWORK,
+        )
     except Exception as exc:
-        return SendResult(False, None, None, f"request: {exc}", None, False, None)
+        return SendResult(
+            False,
+            None,
+            None,
+            f"request: {telegram_transport.sanitize_telegram_text(exc, token)}",
+            None,
+            False,
+            None,
+            error_type=telegram_transport.ERROR_NETWORK,
+        )
 
     data, raw = _response_json(response)
     status = int(response.status_code)
@@ -1040,16 +1117,41 @@ def send_message(
             None,
             False,
             raw,
+            route=route,
+            elapsed_ms=elapsed_ms,
         )
     description = data.get("description") or getattr(response, "text", "")[:500]
     if status == 429:
         retry_after = (data.get("parameters") or {}).get("retry_after") or 30
         return SendResult(
-            False, status, None, description, int(retry_after), False, raw
+            False,
+            status,
+            None,
+            description,
+            int(retry_after),
+            False,
+            raw,
+            route=route,
+            error_type=telegram_transport.ERROR_RATE_LIMIT,
+            elapsed_ms=elapsed_ms,
         )
     permanent = status in (400, 401, 403, 404)
+    error_type = (
+        telegram_transport.ERROR_TOKEN
+        if status in (401, 403, 404)
+        else telegram_transport.ERROR_API
+    )
     return SendResult(
-        False, status, None, description, None, permanent, raw
+        False,
+        status,
+        None,
+        description,
+        None,
+        permanent,
+        raw,
+        route=route,
+        error_type=error_type,
+        elapsed_ms=elapsed_ms,
     )
 
 
@@ -1081,6 +1183,7 @@ def process_outbox(
     limit: int = 10,
     http_client: Any | None = None,
     now: str | None = None,
+    transport: telegram_transport.TelegramTransport | None = None,
 ) -> dict[str, Any]:
     settings = avito_db.get_telegram_settings(conn)
     stats: dict[str, Any] = {
@@ -1100,6 +1203,13 @@ def process_outbox(
         stats["pending"] = get_outbox_stats(conn)["pending"]
         return stats
 
+    # One transport for the whole batch: connections are reused and a route
+    # that just failed is not retried for every message.
+    owns_transport = False
+    if transport is None and http_client is None:
+        transport = build_transport(conn, token=token)
+        owns_transport = True
+
     recover_stuck_sending(conn)
     now = now or utcnow()
     release_held_events(conn, now)
@@ -1115,83 +1225,122 @@ def process_outbox(
         (now, max(1, min(int(limit), 50))),
     ).fetchall()
 
-    for row in rows:
-        stats["processed"] += 1
-        attempts = int(row["attempts"]) + 1
-        with conn:
-            conn.execute(
-                "UPDATE telegram_outbox SET status = 'sending', attempts = ?, "
-                "last_error = NULL WHERE id = ?",
-                (attempts, row["id"]),
+    try:
+        for row in rows:
+            stats["processed"] += 1
+            attempts = int(row["attempts"]) + 1
+            with conn:
+                conn.execute(
+                    "UPDATE telegram_outbox SET status = 'sending', attempts = ?, "
+                    "last_error = NULL WHERE id = ?",
+                    (attempts, row["id"]),
+                )
+            try:
+                payload = json.loads(row["payload_json"])
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            if row["event_type"] == "new_listing" and _apply_ai_score(
+                conn, payload, str(payload.get("avito_id") or "")
+            ):
+                # The analysis appeared while the event was pending.  Persist
+                # the frozen score so retries and repeated processing stay
+                # identical.
+                payload["text"] = format_message(row["event_type"], payload)
+                with conn:
+                    conn.execute(
+                        "UPDATE telegram_outbox SET payload_json = ? WHERE id = ?",
+                        (json.dumps(payload, ensure_ascii=False), row["id"]),
+                    )
+            text = payload.get("text") or format_message(
+                row["event_type"], payload
             )
-        try:
-            payload = json.loads(row["payload_json"])
-        except (TypeError, ValueError):
-            payload = {}
-        if not isinstance(payload, dict):
-            payload = {}
-        if row["event_type"] == "new_listing" and _apply_ai_score(
-            conn, payload, str(payload.get("avito_id") or "")
-        ):
-            # The analysis appeared while the event was pending.  Persist the
-            # frozen score so retries and repeated processing stay identical.
-            payload["text"] = format_message(row["event_type"], payload)
-            with conn:
-                conn.execute(
-                    "UPDATE telegram_outbox SET payload_json = ? WHERE id = ?",
-                    (json.dumps(payload, ensure_ascii=False), row["id"]),
-                )
-        text = payload.get("text") or format_message(row["event_type"], payload)
-        result = send_message(token, chat_id, text, http_client=http_client)
-
-        if result.ok:
-            with conn:
-                conn.execute(
-                    """
-                    UPDATE telegram_outbox
-                    SET status = 'sent', sent_at = ?, telegram_message_id = ?,
-                        last_error = NULL
-                    WHERE id = ?
-                    """,
-                    (utcnow(), result.message_id, row["id"]),
-                )
-                _insert_delivery_history(conn, row["id"], "sent", result)
-            stats["sent"] += 1
-            continue
-
-        if result.permanent or attempts >= MAX_ATTEMPTS:
-            with conn:
-                conn.execute(
-                    "UPDATE telegram_outbox SET status = 'failed', "
-                    "last_error = ? WHERE id = ?",
-                    (result.error, row["id"]),
-                )
-                _insert_delivery_history(conn, row["id"], "failed", result)
-            stats["failed"] += 1
-            continue
-
-        delay = result.retry_after or min(300, 10 * (2 ** (attempts - 1)))
-        next_attempt = (
-            datetime.now(timezone.utc) + timedelta(seconds=delay)
-        ).isoformat(timespec="seconds")
-        with conn:
-            conn.execute(
-                "UPDATE telegram_outbox SET status = 'pending', "
-                "next_attempt_at = ?, last_error = ? WHERE id = ?",
-                (next_attempt, result.error, row["id"]),
+            result = send_message(
+                token,
+                chat_id,
+                text,
+                http_client=http_client,
+                transport=transport,
             )
-            _insert_delivery_history(conn, row["id"], "retry", result)
+
+            if result.ok:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE telegram_outbox
+                        SET status = 'sent', sent_at = ?, telegram_message_id = ?,
+                            last_error = NULL
+                        WHERE id = ?
+                        """,
+                        (utcnow(), result.message_id, row["id"]),
+                    )
+                    _insert_delivery_history(conn, row["id"], "sent", result)
+                stats["sent"] += 1
+                continue
+
+            if result.permanent or attempts >= MAX_ATTEMPTS:
+                with conn:
+                    conn.execute(
+                        "UPDATE telegram_outbox SET status = 'failed', "
+                        "last_error = ? WHERE id = ?",
+                        (result.error, row["id"]),
+                    )
+                    _insert_delivery_history(conn, row["id"], "failed", result)
+                stats["failed"] += 1
+                continue
+
+            delay = result.retry_after or min(300, 10 * (2 ** (attempts - 1)))
+            next_attempt = (
+                datetime.now(timezone.utc) + timedelta(seconds=delay)
+            ).isoformat(timespec="seconds")
+            with conn:
+                conn.execute(
+                    "UPDATE telegram_outbox SET status = 'pending', "
+                    "next_attempt_at = ?, last_error = ? WHERE id = ?",
+                    (next_attempt, result.error, row["id"]),
+                )
+                _insert_delivery_history(conn, row["id"], "retry", result)
+    finally:
+        if owns_transport and transport is not None:
+            transport.close()
 
     stats["pending"] = get_outbox_stats(conn)["pending"]
     return stats
 
 
 def check_connection(
-    token: str, http_client: Any | None = None
+    token: str,
+    http_client: Any | None = None,
+    transport: telegram_transport.TelegramTransport | None = None,
 ) -> dict[str, Any]:
+    """Check the bot token through the same transport as real sending."""
     url = f"{TELEGRAM_API}/bot{token}/getMe"
+    route: str | None = None
+    elapsed_ms: int | None = None
+    attempts = 0
+    switched = False
     try:
-        if http_client is not None:
+        if transport is not None:
+            outcome = transport.request("GET", url)
+            route = outcome.route.label if outcome.route else None
+            elapsed_ms = outcome.elapsed_ms
+            attempts = outcome.attempts
+            switched = outcome.switched
+            if outcome.response is None:
+                return {
+                    "ok": False,
+                    "error_type": outcome.error_type,
+                    "error": outcome.error,
+                    "bot_name": None,
+                    "username": None,
+                    "route": route,
+                    "elapsed_ms": elapsed_ms,
+                    "attempts": attempts,
+                    "switched": switched,
+                }
+            response = outcome.response
+        elif http_client is not None:
             response = http_client.get(url, timeout=10)
         else:
             with httpx.Client(timeout=10) as client:
@@ -1199,18 +1348,26 @@ def check_connection(
     except httpx.TimeoutException:
         return {
             "ok": False,
-            "error_type": "network",
+            "error_type": telegram_transport.ERROR_TIMEOUT,
             "error": "timeout",
             "bot_name": None,
             "username": None,
+            "route": route,
+            "elapsed_ms": elapsed_ms,
+            "attempts": attempts,
+            "switched": switched,
         }
     except httpx.HTTPError as exc:
         return {
             "ok": False,
-            "error_type": "network",
-            "error": str(exc),
+            "error_type": telegram_transport.ERROR_NETWORK,
+            "error": telegram_transport.sanitize_telegram_text(exc, token),
             "bot_name": None,
             "username": None,
+            "route": route,
+            "elapsed_ms": elapsed_ms,
+            "attempts": attempts,
+            "switched": switched,
         }
     data, _ = _response_json(response)
     if response.status_code == 200 and data.get("ok"):
@@ -1221,14 +1378,27 @@ def check_connection(
             "error": None,
             "bot_name": result.get("first_name"),
             "username": result.get("username"),
+            "route": route,
+            "elapsed_ms": elapsed_ms,
+            "attempts": attempts,
+            "switched": switched,
         }
-    error_type = "auth" if response.status_code in (401, 403) else "api"
+    if response.status_code == 429:
+        error_type = telegram_transport.ERROR_RATE_LIMIT
+    elif response.status_code in (401, 403, 404):
+        error_type = telegram_transport.ERROR_TOKEN
+    else:
+        error_type = telegram_transport.ERROR_API
     return {
         "ok": False,
         "error_type": error_type,
         "error": data.get("description") or f"HTTP {response.status_code}",
         "bot_name": None,
         "username": None,
+        "route": route,
+        "elapsed_ms": elapsed_ms,
+        "attempts": attempts,
+        "switched": switched,
     }
 
 
@@ -1236,15 +1406,20 @@ def send_test_message(
     token: str,
     chat_id: str,
     http_client: Any | None = None,
+    transport: telegram_transport.TelegramTransport | None = None,
 ) -> dict[str, Any]:
     result = send_message(
         token,
         chat_id,
         "Avito Hunter: тестовое сообщение",
         http_client=http_client,
+        transport=transport,
     )
     return {
         "ok": result.ok,
         "message_id": result.message_id,
         "error": result.error,
+        "error_type": result.error_type,
+        "route": result.route,
+        "elapsed_ms": result.elapsed_ms,
     }
