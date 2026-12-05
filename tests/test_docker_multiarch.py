@@ -121,6 +121,14 @@ def test_d_readme() -> None:
         "D: physical ARM64 note",
         "физическом ARM64" in text,
     )
+    check("D: verified on Kali Linux", "Kali Linux" in text)
+    check("D: verified on Banana Pi R4", "Banana Pi R4" in text)
+    check("D: OpenWrt section", "### OpenWrt" in text)
+    check(
+        "D: OpenWrt conntrack rule",
+        "dockerd.firewall.extra_iptables_args" in text
+        and "conntrack" in text,
+    )
     check("D: start.sh kept", "./start.sh" in text)
 
 

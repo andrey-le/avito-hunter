@@ -360,12 +360,15 @@ python scheduler.py --dry-run
 
 ## Запуск через Docker
 
-Docker — необязательный способ запуска для Linux x86_64. Обычный запуск через
-`./start.sh` продолжает работать.
+Docker — необязательный способ запуска для Linux x86_64 и ARM64. Обычный
+запуск через `./start.sh` продолжает работать.
 
 Требования: Docker Engine и Docker Compose v2. Образ основан на
 `python:3.12-slim-bookworm`; Chromium и его системные библиотеки ставятся
 внутри образа, версия браузера соответствует установленному Playwright.
+
+Проверено на Linux AMD64 (Kali Linux) и ARM64 (OpenWrt, Banana Pi R4):
+сборка, запуск, Chromium/Playwright и сохранность данных в `/data`.
 
 ### Поддерживаемые архитектуры
 
@@ -405,8 +408,24 @@ docker buildx build \
 docker run --privileged --rm tonistiigi/binfmt --install arm64
 ```
 
-Сборка под эмуляцией подтверждает только то, что образ собирается. Реальную
-работу Chromium/Playwright нужно проверять на физическом ARM64-устройстве.
+Сборка под эмуляцией подтверждает только то, что образ собирается. Работа
+Chromium/Playwright проверена на физическом ARM64 (Banana Pi R4, OpenWrt) и
+AMD64 (Kali Linux).
+
+### OpenWrt
+
+На OpenWrt (проверено на Banana Pi R4) штатная конфигурация Docker не
+пропускает новые подключения к опубликованным портам. Перед первым запуском
+добавьте правило conntrack и перезапустите dockerd:
+
+```sh
+uci set dockerd.firewall.extra_iptables_args='-m conntrack --ctstate NEW'
+uci commit dockerd
+/etc/init.d/dockerd restart
+```
+
+Это настройка хоста OpenWrt, а не приложения. После неё `docker compose up -d`
+и порт `8000` доступны с других устройств в сети.
 
 ### Сборка и запуск
 
