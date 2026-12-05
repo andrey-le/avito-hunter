@@ -347,7 +347,7 @@ def main() -> int:
         )
     check(
         "J: collector error returned",
-        result.error == "collector produced no scan_history row",
+        "before writing scan_history" in (result.error or ""),
         str(result),
     )
     log_text = LOG_PATH.read_text(encoding="utf-8") if LOG_PATH.exists() else ""

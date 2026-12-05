@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import shutil
 import sys
 import tempfile
 import time as _time
+import traceback
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -36,6 +38,7 @@ from playwright.sync_api import sync_playwright
 
 import avito_db
 import app_time
+import log_context
 import proxy_manager
 
 
@@ -1215,6 +1218,34 @@ def resolve_timezone(
     return app_time.load_timezone(None)
 
 
+def _log_page_diagnosis(
+    logger: logging.Logger,
+    url: str,
+    status: int | None,
+    block_reason: str | None,
+    cards: int,
+) -> None:
+    """Log a specific HTTP/block/no-cards diagnosis for one page."""
+    if status in (403, 429):
+        logger.warning(
+            "stage=http status=%s url=%s block=%s",
+            status,
+            url,
+            block_reason or "-",
+        )
+    elif status and status >= 400:
+        logger.warning("stage=http status=%s url=%s", status, url)
+    if block_reason:
+        logger.warning("stage=blocked url=%s reason=%s", url, block_reason)
+    if cards == 0:
+        logger.warning(
+            "stage=no_cards url=%s status=%s block=%s",
+            url,
+            status,
+            block_reason or "-",
+        )
+
+
 def collect_page(
     page: Any,
     page_number: int,
@@ -1224,9 +1255,13 @@ def collect_page(
     wait_ms: int,
     debug_dom: bool = False,
     reference: datetime | None = None,
+    logger: logging.Logger | None = None,
 ) -> dict[str, Any]:
     """Collect one page and return its records plus diagnostics."""
     reference = reference or app_time.now(app_time.load_timezone(None))
+    logger = logger or logging.getLogger("avito_collector")
+    stage_started = _time.monotonic()
+    logger.info("stage=collect_page page=%s url=%s", page_number, url)
     document_responses: list[dict[str, Any]] = []
     api_responses: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -1311,18 +1346,31 @@ def collect_page(
     }
 
     try:
+        logger.info("stage=goto url=%s timeout=%sms", url, timeout_ms)
+        goto_started = _time.monotonic()
         response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         initial_status = response.status if response else None
+        logger.info(
+            "stage=response status=%s duration=%.2fs",
+            initial_status,
+            _time.monotonic() - goto_started,
+        )
 
         try:
             page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 20000))
         except PlaywrightTimeoutError:
             errors.append("networkidle timeout")
+            logger.warning("stage=networkidle timeout url=%s", url)
 
         try:
             page.wait_for_selector(CARD_SELECTOR, timeout=min(timeout_ms, 20000))
         except PlaywrightTimeoutError:
             errors.append("cards did not appear")
+            logger.warning(
+                "stage=cards_wait timeout url=%s status=%s",
+                url,
+                initial_status,
+            )
 
         page.wait_for_timeout(wait_ms)
 
@@ -1382,6 +1430,16 @@ def collect_page(
         result["cards_in_dom"] = visibility["cards"]
         result["visible_cards"] = visibility["visible"]
         result["hidden_cards"] = visibility["hidden"]
+        logger.info(
+            "stage=cards_found cards=%s visible=%s hidden=%s status=%s",
+            visibility["cards"],
+            visibility["visible"],
+            visibility["hidden"],
+            final_status,
+        )
+        _log_page_diagnosis(
+            logger, url, final_status, block_reason, visibility["cards"]
+        )
 
         page_title = page.title()
         result["page_title"] = page_title
@@ -1520,6 +1578,13 @@ def collect_page(
         result["json_ld_dates"] = json_ld_dates
         result["geo"] = extract_geo(page, page.url, api_responses)
         result["announcements"] = announcements
+        logger.info(
+            "stage=extract records=%s extracted=%s complete=%s skipped=%s",
+            result["records"],
+            result["extracted"],
+            result["complete"],
+            result["skipped"],
+        )
 
         next_locator = page.locator(PAGINATION_NEXT_SELECTOR)
         if next_locator.count():
@@ -1533,10 +1598,26 @@ def collect_page(
 
     except PlaywrightTimeoutError as exc:
         errors.append(f"timeout: {exc}")
+        logger.error(
+            "stage=collect_page timeout url=%s duration=%.2fs error=%s\n%s",
+            url,
+            _time.monotonic() - stage_started,
+            exc,
+            traceback.format_exc(),
+        )
         return result
     except PlaywrightError as exc:
         errors.append(f"playwright: {exc}")
         result["fatal"] = True
+        logger.error(
+            "stage=collect_page playwright url=%s duration=%.2fs "
+            "type=%s error=%s\n%s",
+            url,
+            _time.monotonic() - stage_started,
+            type(exc).__name__,
+            exc,
+            traceback.format_exc(),
+        )
         return result
     finally:
         try:
@@ -1753,6 +1834,21 @@ def copy_diagnostics(
             shutil.copyfile(path, diagnostics_dir / path.name)
 
 
+def configure_collector_logging(
+    context: log_context.RunContext,
+) -> logging.LoggerAdapter:
+    """Configure the collector logger with the shared diagnostic format."""
+    logger = logging.getLogger("avito_collector")
+    logger.setLevel(log_context.resolve_level())
+    logger.handlers.clear()
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(log_context.DiagnosticFormatter())
+    handler.addFilter(log_context.ComponentFilter("collector"))
+    logger.addHandler(handler)
+    logger.propagate = False
+    return log_context.context_logger(logger, context)
+
+
 def main() -> int:
     configure_stdout()
     ensure_writable_temp_dir()
@@ -1792,6 +1888,16 @@ def main() -> int:
             "IANA-часовой пояс приложения для относительных дат "
             "(по умолчанию — display_timezone из базы)"
         ),
+    )
+    parser.add_argument(
+        "--run-id",
+        default="",
+        help="Идентификатор запуска, общий с планировщиком (PL-1)",
+    )
+    parser.add_argument(
+        "--source",
+        default="scheduler",
+        help="Источник запуска: scheduler или manual",
     )
     parser.add_argument("--timeout-ms", type=int, default=45000, help="Таймаут навигации")
     parser.add_argument("--wait-ms", type=int, default=5000, help="Дополнительное ожидание")
@@ -1843,6 +1949,18 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    run_id = args.run_id or log_context.new_run_id()
+    source = args.source or "scheduler"
+    run_logger = configure_collector_logging(
+        log_context.RunContext(run_id, args.search_id, source, "collector")
+    )
+    run_logger.info(
+        "collector started search_id=%s source=%s db=%s",
+        args.search_id,
+        source,
+        args.db_path,
+    )
+
     tz = resolve_timezone(args.timezone or None, Path(args.db_path).resolve())
 
     if bool(args.url) == bool(args.search_id):
@@ -1859,6 +1977,17 @@ def main() -> int:
     diagnostics_dir = Path(args.diagnostics_dir).resolve()
     browser_path = args.browser_path or find_browser()
     headless = not args.show_browser
+    run_logger.info(
+        "stage=params search_id=%s url=%s max_pages=%s headless=%s "
+        "timeout_ms=%s wait_ms=%s proxy_index=%s",
+        args.search_id,
+        args.url,
+        max_pages,
+        headless,
+        args.timeout_ms,
+        args.wait_ms,
+        args.proxy_index,
+    )
 
     if not headless and not visible_mode_supported():
         print(
@@ -1941,10 +2070,17 @@ def main() -> int:
         scan_id = avito_db.start_scan(
             db_conn, started_at=scan_started_at, search_id=search_id
         )
+        run_logger.info("stage=scan_history_created id=%s", scan_id)
         print(f"База данных: {db_path}")
         if search_id is not None:
             print(f"Поиск: {search_id} «{search_name}»")
     except Exception as exc:
+        run_logger.error(
+            "stage=scan_history_create failed db=%s: %s\n%s",
+            db_path,
+            exc,
+            traceback.format_exc(),
+        )
         print(f"ОШИБКА БАЗЫ ДАННЫХ: {exc}", file=sys.stderr)
         if db_conn is not None:
             db_conn.close()
@@ -1959,6 +2095,7 @@ def main() -> int:
     print(f"Страниц: до {max_pages}")
 
     try:
+        run_logger.info("stage=playwright_prepare")
         with sync_playwright() as pw:
             launch_kwargs = browser_launch_kwargs(headless, browser_path)
 
@@ -1969,6 +2106,12 @@ def main() -> int:
                 try:
                     browser = pw.chromium.launch(**launch_kwargs)
                 except PlaywrightError as exc:
+                    run_logger.error(
+                        "stage=browser_launch failed type=%s error=%s\n%s",
+                        type(exc).__name__,
+                        exc,
+                        traceback.format_exc(),
+                    )
                     if not headless:
                         print(
                             "Ошибка: не удалось открыть видимое окно браузера. "
@@ -1978,11 +2121,13 @@ def main() -> int:
                         )
                         return 7
                     raise
+                run_logger.info("stage=browser_launched")
                 context = browser.new_context(
                     **browser_context_kwargs(args.user_agent, proxy_entry)
                 )
                 page = context.new_page()
                 page.set_default_timeout(args.timeout_ms)
+                run_logger.info("stage=page_created")
                 try:
                     actual_user_agent = page.evaluate(
                         "() => navigator.userAgent"
@@ -2459,11 +2604,22 @@ def main() -> int:
                     return 5
 
                 try:
+                    run_logger.info(
+                        "stage=save records=%s", len(all_announcements)
+                    )
                     import_stats = avito_db.import_announcements(
                         db_conn,
                         all_announcements,
                         scan_id,
                         search_id=search_id,
+                    )
+                    run_logger.info(
+                        "stage=save_done new=%s updated=%s price_changes=%s "
+                        "status_changes=%s",
+                        import_stats["new_listings"],
+                        import_stats["updated_listings"],
+                        import_stats["price_changes"],
+                        import_stats["status_changes"],
                     )
                     scan_finished_at = avito_db.utcnow()
                     scan_state["finished_at"] = scan_finished_at
@@ -2501,8 +2657,21 @@ def main() -> int:
                             finished_at=scan_finished_at,
                         )
                     scan_state["finished"] = True
+                    run_logger.info(
+                        "stage=scan_history_finished id=%s status=success "
+                        "cards=%s new=%s",
+                        scan_id,
+                        overall_cards_in_dom,
+                        import_stats["new_listings"],
+                    )
                 except Exception as exc:
                     scan_state["errors"].append(f"db import: {exc}")
+                    run_logger.error(
+                        "stage=save failed scan_id=%s: %s\n%s",
+                        scan_id,
+                        exc,
+                        traceback.format_exc(),
+                    )
                     print(f"ОШИБКА ИМПОРТА В БД: {exc}", file=sys.stderr)
                     return 4
 
@@ -2788,6 +2957,12 @@ def main() -> int:
                     print(f"ОШИБКА ЗАПИСИ SEARCH_RUN: {exc}", file=sys.stderr)
         if db_conn is not None:
             db_conn.close()
+        run_logger.info(
+            "collector finished status=%s errors=%s",
+            scan_state.get("status"),
+            "; ".join(str(error) for error in scan_state.get("errors") or [])
+            or "-",
+        )
 
 
 if __name__ == "__main__":

@@ -297,7 +297,9 @@ def read_log_tail(
     return lines[-max(1, int(max_lines)):]
 
 
-_LOG_STAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?=\s)")
+_LOG_STAMP_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})([+-]\d{4})?(?=\s)"
+)
 
 
 def localize_log_lines(lines: list[str], tz: Any) -> list[str]:
@@ -305,7 +307,9 @@ def localize_log_lines(lines: list[str], tz: Any) -> list[str]:
 
     The logging formatter writes ``%(asctime)s`` in the host timezone.  The
     Web UI shows the log to the user, so the timestamp prefix is converted to
-    ``display_timezone``; the rest of the line is untouched.
+    ``display_timezone``; the rest of the line is untouched.  New lines carry
+    an explicit ``+HHMM`` offset; older lines without it are treated as host
+    local time.
     """
     result: list[str] = []
     for line in lines:
@@ -313,15 +317,23 @@ def localize_log_lines(lines: list[str], tz: Any) -> list[str]:
         if match is None:
             result.append(line)
             continue
+        stamp = match.group(1)
+        offset = match.group(2)
         try:
-            parsed = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
-            epoch = _time.mktime(parsed.timetuple())
-            localized = datetime.fromtimestamp(epoch, tz)
+            if offset:
+                parsed = datetime.strptime(
+                    stamp + offset, "%Y-%m-%d %H:%M:%S%z"
+                )
+                localized = parsed.astimezone(tz)
+            else:
+                parsed = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+                epoch = _time.mktime(parsed.timetuple())
+                localized = datetime.fromtimestamp(epoch, tz)
         except (ValueError, OverflowError, OSError):
             result.append(line)
             continue
         result.append(
-            localized.strftime("%Y-%m-%d %H:%M:%S") + line[match.end():]
+            localized.strftime("%Y-%m-%d %H:%M:%S%z") + line[match.end():]
         )
     return result
 
@@ -1052,10 +1064,26 @@ def create_app(
             raise HTTPException(
                 status_code=409, detail="Идёт восстановление из архива"
             )
+        web_logger = logging.getLogger("avito_scheduler")
+        web_extra = {
+            "component": "web",
+            "search_id": search_id,
+            "source": "manual",
+        }
         search = avito_db.get_search(conn, search_id)
         if search is None:
+            web_logger.warning(
+                "manual run skipped search_id=%s: not found",
+                search_id,
+                extra=web_extra,
+            )
             raise HTTPException(status_code=404, detail="Поиск не найден")
         if not search["enabled"]:
+            web_logger.info(
+                "manual run skipped search_id=%s: disabled",
+                search_id,
+                extra=web_extra,
+            )
             raise HTTPException(status_code=409, detail="Поиск отключён")
 
         running = scheduler_running()
@@ -1064,6 +1092,11 @@ def create_app(
         if manager is not None and manager.current_search_id is not None:
             current_id = str(manager.current_search_id)
         if running and current_id and str(current_id) == str(search_id):
+            web_logger.warning(
+                "manual run skipped search_id=%s: already running",
+                search_id,
+                extra=web_extra,
+            )
             raise HTTPException(
                 status_code=409, detail="Поиск уже выполняется"
             )
@@ -1073,6 +1106,15 @@ def create_app(
             search["next_run_at"] and search["next_run_at"] <= now
         )
         if already_queued:
+            avito_db.set_scheduler_state(
+                conn, "manual_search_id", str(search_id)
+            )
+            web_logger.info(
+                "manual run already queued search_id=%s next_run_at=%s",
+                search_id,
+                search["next_run_at"],
+                extra=web_extra,
+            )
             if running:
                 if manager is not None:
                     manager.wake()
@@ -1088,7 +1130,11 @@ def create_app(
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
             return {"status": "started"}
 
+        avito_db.set_scheduler_state(conn, "manual_search_id", str(search_id))
         avito_db.schedule_search_now(conn, search_id)
+        web_logger.info(
+            "manual run queued search_id=%s", search_id, extra=web_extra
+        )
         if running:
             if manager is not None:
                 manager.wake()

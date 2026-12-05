@@ -98,6 +98,7 @@ python app.py --show-browser
 | Telegram | `test_telegram.py`, `test_telegram_filters.py`, `test_telegram_ai_score.py`, `test_telegram_ai_hold.py`, `test_telegram_ai_late_score.py`, `test_telegram_history_ui.py` |
 | Обслуживание | `test_maintenance.py`, `test_storage_maintenance.py`, `test_storage_ui.py` |
 | Перенос установки (BK-1) | `test_backup.py` |
+| Диагностика логов (PL-1) | `test_logging_diagnostics.py` |
 | Docker (CP-5/6.1) | `test_docker_assets.py`, `test_docker_multiarch.py` |
 | Быстрый запуск (DX-1) | `test_quick_start.py` |
 | Даты публикации (COLLECTOR) | `test_no_detail_fetch.py`, `test_published_at_storage.py` |

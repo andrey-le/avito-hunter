@@ -9,15 +9,18 @@ a time, and updates only the schedule fields in ``search_queries``.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import inspect
 import logging
 import os
+import re
 import signal
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -27,6 +30,7 @@ from typing import Any, Callable
 import ai_auto_analysis
 import app_paths
 import avito_db
+import log_context
 import proxy_manager
 import telegram_notifier
 
@@ -49,11 +53,23 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# The run context is set by the scheduler thread before it invokes the
+# collector runner, so the runner can pass the same run_id to the subprocess.
+_CURRENT_RUN: contextvars.ContextVar[log_context.RunContext | None] = (
+    contextvars.ContextVar("avito_run", default=None)
+)
+
+
 @dataclass
 class CollectorResult:
     returncode: int
     scan_row: Any | None = None
     error: str | None = None
+    pid: int | None = None
+    duration_seconds: float | None = None
+    timed_out: bool = False
+    killed: bool = False
+    browser_mode: str | None = None
 
 
 @dataclass
@@ -195,11 +211,9 @@ def rotate_log_file(
 
 def configure_logging(log_path: Path) -> logging.Logger:
     logger = logging.getLogger("avito_scheduler")
-    logger.setLevel(logging.INFO)
+    logger.setLevel(log_context.resolve_level())
     logger.handlers.clear()
-    formatter = logging.Formatter(
-        "%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
-    )
+    formatter = log_context.DiagnosticFormatter()
     file_handler = SafeRotatingFileHandler(
         log_path,
         maxBytes=LOG_MAX_BYTES,
@@ -207,8 +221,10 @@ def configure_logging(log_path: Path) -> logging.Logger:
         encoding="utf-8",
     )
     file_handler.setFormatter(formatter)
+    file_handler.addFilter(log_context.ComponentFilter("scheduler"))
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setFormatter(formatter)
+    stream_handler.addFilter(log_context.ComponentFilter("scheduler"))
     logger.addHandler(file_handler)
     logger.addHandler(stream_handler)
     return logger
@@ -288,6 +304,8 @@ def collector_command(
     results_dir: Path | None = None,
     diagnostics_dir: Path | None = None,
     timezone_name: str | None = None,
+    run_id: str | None = None,
+    source: str | None = None,
 ) -> list[str]:
     """Build the collector subprocess command.
 
@@ -296,7 +314,8 @@ def collector_command(
     User-Agent and manual-interaction settings are forwarded only when set.
     ``timezone_name`` is the application timezone used to resolve relative
     dates; it is passed explicitly so the child process never depends on the
-    host timezone.
+    host timezone.  ``run_id`` and ``source`` keep the collector log lines in
+    the same run as the scheduler.
     """
     command = [
         sys.executable,
@@ -306,6 +325,10 @@ def collector_command(
         "--db-path",
         str(db_path),
     ]
+    if run_id:
+        command.extend(["--run-id", str(run_id)])
+    if source:
+        command.extend(["--source", str(source)])
     if timezone_name:
         command.extend(["--timezone", str(timezone_name)])
     if not headless:
@@ -327,6 +350,53 @@ def collector_command(
     return command
 
 
+def _read_log_tail(
+    path: Path, max_lines: int = 40, max_bytes: int = 64 * 1024
+) -> list[str]:
+    """Return the last lines of a log file without reading all of it."""
+    try:
+        if not path.exists():
+            return []
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if size == 0:
+                return []
+            block = min(size, max_bytes)
+            handle.seek(size - block)
+            data = handle.read()
+    except OSError:
+        return []
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if block < size and lines:
+        lines = lines[1:]
+    return lines[-max(1, int(max_lines)):]
+
+
+def _forward_collector_tail(
+    logger: logging.Logger,
+    log_path: Path,
+    returncode: int,
+    max_lines: int = 40,
+    max_chars: int = 8000,
+) -> None:
+    """Copy a bounded collector output tail into the application log."""
+    lines = _read_log_tail(log_path, max_lines)
+    if not lines:
+        return
+    text = "\n".join(line[:500] for line in lines)
+    if len(text) > max_chars:
+        text = text[-max_chars:]
+    level = logging.DEBUG if returncode == 0 else logging.WARNING
+    logger.log(
+        level,
+        "collector output (last %s lines):\n%s",
+        len(lines),
+        text,
+        extra={"component": "collector"},
+    )
+
+
 def _run_collector_impl(
     search_id: int,
     db_path: Path,
@@ -337,27 +407,81 @@ def _run_collector_impl(
     collector_log_path: Path | None = None,
     results_dir: Path | None = None,
     diagnostics_dir: Path | None = None,
+    run_id: str | None = None,
+    source: str | None = None,
+    logger: logging.Logger | None = None,
 ) -> CollectorResult:
     """Run the collector subprocess and read its scan_history row.
 
     ``on_process`` is used by :class:`CollectorRunner` to keep a handle for
     shutdown.  ``run_collector`` keeps the original public signature.
     """
-    conn = avito_db.connect(db_path)
-    try:
-        before_id = int(
-            conn.execute("SELECT COALESCE(MAX(id), 0) FROM scan_history").fetchone()[0]
-        )
-        storage = avito_db.get_storage_settings(conn)
-        browser = avito_db.get_browser_settings(conn)
-        # Read the current setting on every run: a timezone change in the Web
-        # UI must apply to the next collection without a restart.
-        timezone_name = avito_db.get_display_timezone_name(conn)
-    finally:
-        conn.close()
-
+    context = _CURRENT_RUN.get()
+    if run_id is None and context is not None:
+        run_id = context.run_id
+    if source is None and context is not None:
+        source = context.source
+    run_id = run_id or log_context.new_run_id()
+    source = source or "scheduler"
+    base_logger = logger or logging.getLogger("avito_scheduler")
+    run_logger = log_context.context_logger(
+        base_logger,
+        log_context.RunContext(run_id, search_id, source, "scheduler"),
+    )
+    started = time.monotonic()
     db_path = Path(db_path).resolve()
+
+    run_logger.info(
+        "collector prepare db=%s cwd=%s python=%s script=%s headless=%s "
+        "timeout=%ss proxy_index=%s",
+        db_path,
+        PROJECT_ROOT,
+        sys.executable,
+        PROBE_PATH,
+        headless,
+        timeout_seconds,
+        proxy_index,
+    )
+    for label, path in (
+        ("python", Path(sys.executable)),
+        ("script", PROBE_PATH),
+        ("database", db_path),
+    ):
+        if not path.exists():
+            run_logger.error(
+                "collector prepare missing %s=%s", label, path
+            )
+
+    try:
+        conn = avito_db.connect(db_path)
+        try:
+            before_id = int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(id), 0) FROM scan_history"
+                ).fetchone()[0]
+            )
+            storage = avito_db.get_storage_settings(conn)
+            browser = avito_db.get_browser_settings(conn)
+            # Read the current setting on every run: a timezone change in the
+            # Web UI must apply to the next collection without a restart.
+            timezone_name = avito_db.get_display_timezone_name(conn)
+        finally:
+            conn.close()
+    except Exception as exc:
+        run_logger.error(
+            "collector prepare database error db=%s: %s\n%s",
+            db_path,
+            exc,
+            traceback.format_exc(),
+        )
+        return CollectorResult(
+            returncode=-1,
+            error=f"collector prepare failed: {exc}",
+            duration_seconds=time.monotonic() - started,
+        )
+
     effective_headless = headless and not browser["visible"]
+    browser_mode = "headless" if effective_headless else "visible"
     effective_user_agent = (
         browser["user_agent"] if browser["ua_override"] else None
     )
@@ -378,7 +502,10 @@ def _run_collector_impl(
         results_dir=results_dir,
         diagnostics_dir=diagnostics_dir,
         timezone_name=timezone_name,
+        run_id=run_id,
+        source=source,
     )
+    run_logger.debug("collector command=%s", command)
     log_path = collector_log_path or COLLECTOR_LOG_PATH
     log_path.parent.mkdir(parents=True, exist_ok=True)
     rotate_log_file(
@@ -386,13 +513,50 @@ def _run_collector_impl(
         max_bytes=storage["log_max_bytes"],
         backup_count=storage["log_backup_count"],
     )
-    with open(log_path, "a", encoding="utf-8") as collector_log:
-        process = subprocess.Popen(
-            command,
-            cwd=str(PROJECT_ROOT),
-            stdout=collector_log,
-            stderr=subprocess.STDOUT,
-            **_popen_kwargs(),
+
+    process: subprocess.Popen | None = None
+    returncode = -1
+    timed_out = False
+    killed = False
+    try:
+        collector_log = open(log_path, "a", encoding="utf-8")
+    except OSError as exc:
+        run_logger.error(
+            "collector log open failed path=%s: %s\n%s",
+            log_path,
+            exc,
+            traceback.format_exc(),
+        )
+        return CollectorResult(
+            returncode=-1,
+            error=f"collector log open failed: {exc}",
+            duration_seconds=time.monotonic() - started,
+        )
+
+    try:
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=str(PROJECT_ROOT),
+                stdout=collector_log,
+                stderr=subprocess.STDOUT,
+                **_popen_kwargs(),
+            )
+        except Exception as exc:
+            run_logger.error(
+                "collector spawn failed stage=spawn type=%s error=%s\n%s",
+                type(exc).__name__,
+                exc,
+                traceback.format_exc(),
+            )
+            return CollectorResult(
+                returncode=-1,
+                error=f"collector spawn failed: {type(exc).__name__}: {exc}",
+                duration_seconds=time.monotonic() - started,
+            )
+        pid = getattr(process, "pid", None)
+        run_logger.info(
+            "collector started pid=%s timeout=%ss waiting", pid, effective_timeout
         )
         if on_process is not None:
             on_process(process)
@@ -400,46 +564,146 @@ def _run_collector_impl(
             try:
                 returncode = process.wait(timeout=effective_timeout)
             except subprocess.TimeoutExpired:
+                timed_out = True
+                killed = True
+                run_logger.warning(
+                    "collector timeout pid=%s timeout=%ss; terminating",
+                    pid,
+                    effective_timeout,
+                )
                 terminate_process_tree(process)
                 process.wait()
+                duration = time.monotonic() - started
+                run_logger.error(
+                    "collector killed after timeout pid=%s duration=%.1fs",
+                    pid,
+                    duration,
+                )
                 return CollectorResult(
                     returncode=-1,
                     scan_row=None,
                     error=f"collector timeout after {effective_timeout}s",
+                    pid=pid,
+                    duration_seconds=duration,
+                    timed_out=True,
+                    killed=True,
+                    browser_mode=browser_mode,
                 )
             except KeyboardInterrupt:
                 # Let the current collection finish before the scheduler exits.
                 try:
                     returncode = process.wait(timeout=30)
                 except subprocess.TimeoutExpired:
+                    killed = True
                     terminate_process_tree(process)
                     process.wait()
+                    duration = time.monotonic() - started
+                    run_logger.error(
+                        "collector interrupted and killed pid=%s duration=%.1fs",
+                        pid,
+                        duration,
+                    )
                     return CollectorResult(
                         returncode=-2,
                         scan_row=None,
                         error="collector interrupted and killed",
+                        pid=pid,
+                        duration_seconds=duration,
+                        killed=True,
+                        browser_mode=browser_mode,
                     )
         finally:
             if on_process is not None:
                 on_process(None)
-
-    conn = avito_db.connect(db_path)
-    try:
-        scan_row = conn.execute(
-            "SELECT * FROM scan_history "
-            "WHERE id > ? AND search_id = ? ORDER BY id DESC LIMIT 1",
-            (before_id, search_id),
-        ).fetchone()
     finally:
-        conn.close()
+        collector_log.close()
 
-    if scan_row is None:
+    duration = time.monotonic() - started
+    run_logger.info(
+        "collector finished pid=%s exit=%s duration=%.1fs",
+        pid,
+        returncode,
+        duration,
+    )
+    _forward_collector_tail(base_logger, log_path, returncode)
+
+    try:
+        conn = avito_db.connect(db_path)
+        try:
+            scan_row = conn.execute(
+                "SELECT * FROM scan_history "
+                "WHERE id > ? AND search_id = ? ORDER BY id DESC LIMIT 1",
+                (before_id, search_id),
+            ).fetchone()
+            if scan_row is None:
+                recent = conn.execute(
+                    "SELECT id, search_id, status FROM scan_history "
+                    "WHERE id > ? ORDER BY id DESC LIMIT 3",
+                    (before_id,),
+                ).fetchall()
+                if recent:
+                    run_logger.warning(
+                        "scan_history rows after run belong to other searches: %s",
+                        [dict(row) for row in recent],
+                    )
+        finally:
+            conn.close()
+    except Exception as exc:
+        run_logger.error(
+            "scan_history read failed db=%s: %s\n%s",
+            db_path,
+            exc,
+            traceback.format_exc(),
+        )
         return CollectorResult(
             returncode=returncode,
             scan_row=None,
-            error="collector produced no scan_history row",
+            error=f"scan_history read failed: {exc}",
+            pid=pid,
+            duration_seconds=duration,
+            browser_mode=browser_mode,
         )
-    return CollectorResult(returncode=returncode, scan_row=scan_row, error=None)
+
+    if scan_row is None:
+        if returncode != 0:
+            reason = (
+                f"collector exited with code {returncode} "
+                "before writing scan_history"
+            )
+        else:
+            reason = (
+                "collector exited successfully but produced no scan_history row"
+            )
+        run_logger.error(
+            "%s (db=%s before_id=%s pid=%s)",
+            reason,
+            db_path,
+            before_id,
+            pid,
+        )
+        return CollectorResult(
+            returncode=returncode,
+            scan_row=None,
+            error=reason,
+            pid=pid,
+            duration_seconds=duration,
+            browser_mode=browser_mode,
+        )
+    run_logger.info(
+        "scan_history found id=%s status=%s cards=%s new=%s",
+        scan_row["id"],
+        scan_row["status"],
+        scan_row["cards_found"],
+        scan_row["new_listings"],
+    )
+    return CollectorResult(
+        returncode=returncode,
+        scan_row=scan_row,
+        error=None,
+        pid=pid,
+        duration_seconds=duration,
+        browser_mode=browser_mode,
+    )
 
 
 def run_collector(
@@ -901,14 +1165,51 @@ class Scheduler:
             returncode=8, scan_row=None, error="Прокси не выбран"
         )
 
+    def _run_source(self, conn: Any, search_id: int) -> str:
+        """Return ``manual`` when the web UI queued this search explicitly."""
+        state = avito_db.get_scheduler_state(conn)
+        marker = state.get("manual_search_id")
+        if marker and str(marker) == str(search_id):
+            avito_db.set_scheduler_state(conn, "manual_search_id", "")
+            return "manual"
+        return "scheduler"
+
     def _run_one_inner(self, conn: Any, search: Any) -> RunResult:
         search_id = int(search["id"])
         name = search["name"]
+        run_id = log_context.new_run_id()
+        source = self._run_source(conn, search_id)
+        context = log_context.RunContext(
+            run_id, search_id, source, "scheduler"
+        )
+        run_logger = log_context.context_logger(self.logger, context)
+        token = _CURRENT_RUN.set(context)
         started_at = utcnow()
-        avito_db.set_scheduler_state(conn, "last_check_at", started_at)
-        avito_db.set_scheduler_state(conn, "current_search_id", str(search_id))
-        self.logger.info("start search id=%s name=%s", search_id, name)
-        collector = self._run_with_proxies(conn, search, search_id)
+        planned_at = search["next_run_at"]
+        try:
+            delay = 0.0
+            if planned_at:
+                try:
+                    delay = (
+                        datetime.fromisoformat(started_at)
+                        - datetime.fromisoformat(planned_at)
+                    ).total_seconds()
+                except ValueError:
+                    delay = 0.0
+            run_logger.info(
+                "selected search name=%s planned=%s actual=%s delay=%.1fs",
+                name,
+                planned_at,
+                started_at,
+                delay,
+            )
+            avito_db.set_scheduler_state(conn, "last_check_at", started_at)
+            avito_db.set_scheduler_state(
+                conn, "current_search_id", str(search_id)
+            )
+            collector = self._run_with_proxies(conn, search, search_id)
+        finally:
+            _CURRENT_RUN.reset(token)
         finished_at = utcnow()
         scan_row = collector.scan_row
         success = (
@@ -957,7 +1258,7 @@ class Scheduler:
                         )
             telegram_notifier.process_outbox(conn, limit=10)
         except Exception as exc:
-            self.logger.error("telegram notification error: %s", exc)
+            run_logger.error("telegram notification error: %s", exc)
         updated = avito_db.get_search(conn, search_id)
         next_run_at = updated["next_run_at"] if updated else None
         cards_found = int(scan_row["cards_found"]) if scan_row else 0
@@ -970,27 +1271,43 @@ class Scheduler:
         except ValueError:
             duration = 0.0
 
+        run_logger.info(
+            "schedule search_id=%s old_next=%s new_next=%s interval=%s "
+            "reason=%s",
+            search_id,
+            planned_at,
+            next_run_at,
+            search["interval_minutes"],
+            "success" if success else "error",
+        )
+        http_status = "-"
+        if error:
+            match = re.search(r"HTTP\s+(\d{3})", error)
+            if match:
+                http_status = match.group(1)
+        summary = (
+            "run summary status=%s duration=%.1fs collector=%s pid=%s "
+            "exit=%s browser=%s http=%s cards=%s new=%s scan_history=%s "
+            "next_run_at=%s error=%s"
+        )
+        summary_args = (
+            status,
+            duration,
+            "ok" if collector.returncode == 0 else "error",
+            collector.pid,
+            collector.returncode,
+            collector.browser_mode or "-",
+            http_status,
+            cards_found,
+            new_listings,
+            "yes" if scan_row is not None else "no",
+            next_run_at,
+            error or "-",
+        )
         if success:
-            self.logger.info(
-                "finish search id=%s status=success duration=%.1fs "
-                "cards=%s new=%s next_run_at=%s",
-                search_id,
-                duration,
-                cards_found,
-                new_listings,
-                next_run_at,
-            )
+            run_logger.info(summary, *summary_args)
         else:
-            self.logger.error(
-                "finish search id=%s status=error duration=%.1fs "
-                "cards=%s new=%s error=%s next_run_at=%s",
-                search_id,
-                duration,
-                cards_found,
-                new_listings,
-                error,
-                next_run_at,
-            )
+            run_logger.error(summary, *summary_args)
 
         return RunResult(
             search_id=search_id,
@@ -1104,15 +1421,21 @@ class Scheduler:
                 search_id = int(search["id"])
                 processed.add(search_id)
                 current = avito_db.get_search(conn, search_id)
-                if not current or not current["enabled"]:
+                if not current:
+                    self.logger.warning(
+                        "skip search id=%s: removed from database", search_id
+                    )
+                    continue
+                if not current["enabled"]:
                     self.logger.info(
-                        "skip search id=%s: disabled or removed", search_id
+                        "skip search id=%s: disabled", search_id
                     )
                     continue
                 if not self._is_due(current):
                     self.logger.info(
-                        "skip search id=%s: next_run_at is in the future",
+                        "skip search id=%s: next_run_at=%s is in the future",
                         search_id,
+                        current["next_run_at"],
                     )
                     continue
                 results.append(self._safe_run_one(conn, current))
@@ -1138,36 +1461,79 @@ class Scheduler:
         return results
 
     def run_forever(self) -> None:
+        self.logger.info(
+            "scheduler starting db=%s poll=%ss delay=%ss timeout=%ss",
+            self.db_path,
+            self.poll_seconds,
+            self.delay_seconds,
+            self.timeout_seconds,
+        )
         conn = self._connect()
         self.auto_analysis.start()
+        idle_cycles = 0
         try:
             while not self.stop_event.is_set():
                 if self.stop_file.exists():
-                    self.logger.info("stop file detected")
+                    self.logger.info(
+                        "scheduler stop requested: stop file %s",
+                        self.stop_file,
+                    )
                     self.stop_event.set()
                     break
                 avito_db.set_scheduler_state(conn, "last_check_at", utcnow())
                 try:
                     due = self.due_searches(conn)
+                    active = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM search_queries "
+                            "WHERE enabled = 1"
+                        ).fetchone()[0]
+                    )
                 except sqlite3.OperationalError as exc:
                     self.logger.error("sqlite busy while reading queue: %s", exc)
                     self._wait(self.poll_seconds)
                     continue
                 if not due:
+                    idle_cycles += 1
                     try:
                         telegram_notifier.process_outbox(conn, limit=10)
                     except Exception as exc:
                         self.logger.error(
                             "telegram notification error: %s", exc
                         )
-                    self.logger.info(
-                        "no due searches; sleeping %ss", self.poll_seconds
-                    )
+                    if idle_cycles == 1 or idle_cycles % 20 == 0:
+                        self.logger.info(
+                            "no due searches; active=%s due=0 "
+                            "next_check_in=%ss",
+                            active,
+                            self.poll_seconds,
+                        )
+                    else:
+                        self.logger.debug(
+                            "no due searches; active=%s due=0", active
+                        )
                     self._wait(self.poll_seconds)
                     continue
+                idle_cycles = 0
                 search = due[0]
-                current = avito_db.get_search(conn, int(search["id"]))
-                if not current or not current["enabled"] or not self._is_due(current):
+                search_id = int(search["id"])
+                current = avito_db.get_search(conn, search_id)
+                if not current:
+                    self.logger.warning(
+                        "skip search id=%s: removed from database", search_id
+                    )
+                    continue
+                if not current["enabled"]:
+                    self.logger.info(
+                        "skip search id=%s: disabled", search_id
+                    )
+                    continue
+                if not self._is_due(current):
+                    self.logger.info(
+                        "skip search id=%s: next_run_at=%s is in the future",
+                        search_id,
+                        current["next_run_at"],
+                    )
                     continue
                 self._safe_run_one(conn, current)
                 if self.stop_event.is_set() or self.stop_file.exists():
@@ -1175,9 +1541,13 @@ class Scheduler:
                     break
                 if self.delay_seconds:
                     self._wait(self.delay_seconds)
+        except Exception:
+            self.logger.exception("scheduler crashed")
+            raise
         finally:
             self.auto_analysis.stop()
             conn.close()
+            self.logger.info("scheduler stopped")
 
 
 def print_status(db_path: Path) -> int:
