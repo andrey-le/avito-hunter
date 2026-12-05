@@ -295,6 +295,10 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
 | `scheduler.log` | приложение или standalone-планировщик | запуск/остановка, очередь, сбор, ошибки, `next_run_at` |
 | `scheduler_collector.log` | планировщик (stdout дочернего процесса) | сырой вывод `public_search_probe.py` |
 
+Строки логов пишутся стандартным `logging`-форматтером в часовом поясе ОС.
+Web UI при показе `/api/scheduler/log` переводит префикс времени в
+`display_timezone`; сам файл лога не переписывается.
+
 Ротация описана в [MAINTENANCE.md](MAINTENANCE.md).
 
 ## Связанные документы

@@ -11,12 +11,15 @@ import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time as _time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -292,6 +295,35 @@ def read_log_tail(
         # The first line may be cut in the middle; drop it.
         lines = lines[1:]
     return lines[-max(1, int(max_lines)):]
+
+
+_LOG_STAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?=\s)")
+
+
+def localize_log_lines(lines: list[str], tz: Any) -> list[str]:
+    """Convert host-local log timestamps to the display timezone.
+
+    The logging formatter writes ``%(asctime)s`` in the host timezone.  The
+    Web UI shows the log to the user, so the timestamp prefix is converted to
+    ``display_timezone``; the rest of the line is untouched.
+    """
+    result: list[str] = []
+    for line in lines:
+        match = _LOG_STAMP_RE.match(line)
+        if match is None:
+            result.append(line)
+            continue
+        try:
+            parsed = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
+            epoch = _time.mktime(parsed.timetuple())
+            localized = datetime.fromtimestamp(epoch, tz)
+        except (ValueError, OverflowError, OSError):
+            result.append(line)
+            continue
+        result.append(
+            localized.strftime("%Y-%m-%d %H:%M:%S") + line[match.end():]
+        )
+    return result
 
 
 def start_scheduler_process(db_path: Path, once: bool = False) -> subprocess.Popen:
@@ -1089,9 +1121,15 @@ def create_app(
 
     @app.get("/api/scheduler/log")
     def api_scheduler_log(
-        lines: int = Query(default=200, ge=1, le=2000)
+        lines: int = Query(default=200, ge=1, le=2000),
+        conn=Depends(get_conn),
     ):
-        return {"lines": read_log_tail(scheduler_log_path, lines)}
+        tz = avito_db.get_display_timezone(conn)
+        return {
+            "lines": localize_log_lines(
+                read_log_tail(scheduler_log_path, lines), tz
+            )
+        }
 
     @app.get("/api/settings/telegram")
     def api_get_telegram(conn=Depends(get_conn)):

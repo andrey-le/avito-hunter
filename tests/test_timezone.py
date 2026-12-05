@@ -128,6 +128,50 @@ def check_localized(name: str, value: str, utc_iso: str, tz_name: str) -> None:
     )
 
 
+def test_q_scheduler_log() -> None:
+    import tempfile
+    import time as _time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        log_path = Path(tmp) / "scheduler.log"
+        log_path.write_text(
+            "2026-12-05 12:00:00 INFO test line\n"
+            "no timestamp here\n",
+            encoding="utf-8",
+        )
+        db_path = Path(tmp) / "log.db"
+        conn = avito_db.connect(db_path)
+        try:
+            avito_db.init_db(conn)
+            avito_db.set_display_timezone(conn, "Europe/Moscow")
+        finally:
+            conn.close()
+        app = web_app.create_app(
+            db_path, start_scheduler=False, log_path=log_path
+        )
+        client = TestClient(app)
+        lines = client.get("/api/scheduler/log").json()["lines"]
+        parsed = datetime.strptime("2026-12-05 12:00:00", "%Y-%m-%d %H:%M:%S")
+        expected = datetime.fromtimestamp(
+            _time.mktime(parsed.timetuple()), ZoneInfo("Europe/Moscow")
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        check(
+            "Q: log timestamp localized",
+            bool(lines) and lines[0].startswith(expected),
+            str(lines[:1]),
+        )
+        check(
+            "Q: log message kept",
+            bool(lines) and lines[0].endswith("INFO test line"),
+            str(lines[:1]),
+        )
+        check(
+            "Q: plain line kept",
+            len(lines) > 1 and lines[1] == "no timestamp here",
+            str(lines[1:2]),
+        )
+
+
 def main() -> int:
     # A — default timezone.
     conn, search_id = fresh_db()
@@ -494,6 +538,8 @@ def main() -> int:
         value,
     )
     conn.close()
+
+    test_q_scheduler_log()
 
     remove_db(DB_PATH)
     shutil.rmtree(BACKUPS_DIR, ignore_errors=True)
