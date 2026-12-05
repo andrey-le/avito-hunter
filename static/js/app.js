@@ -2089,6 +2089,185 @@ async function runAITest() {
   }
 }
 
+async function loadBackupEvents() {
+  const root = $("#backup-events");
+  if (!root) return;
+  try {
+    const data = await api("/api/backup/events");
+    const items = data.items || [];
+    if (!items.length) {
+      root.innerHTML = `<p class="muted">Операций пока нет.</p>`;
+      return;
+    }
+    root.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Время</th><th>Операция</th><th>Результат</th><th>Размер</th><th>Ошибка</th></tr></thead><tbody>${items
+      .map(
+        (item) =>
+          `<tr><td>${fmtDate(item.created_at)}</td><td>${fmt(item.operation)}</td><td>${fmt(item.result)}</td><td>${item.archive_size ? escapeHtml(formatBytes(item.archive_size)) : "—"}</td><td>${fmt(item.error)}</td></tr>`
+      )
+      .join("")}</tbody></table></div>`;
+  } catch (error) {
+    root.innerHTML = `<p class="muted">Не удалось загрузить журнал: ${escapeHtml(error.message)}</p>`;
+  }
+}
+
+async function exportBackup() {
+  const button = $("#backup-export-button");
+  const status = $("#backup-export-status");
+  const password = $("#backup-export-password").value;
+  const confirmation = $("#backup-export-password-confirm").value;
+  if (password !== confirmation) {
+    toast("Пароли не совпадают", true);
+    return;
+  }
+  if (password && password.length < 8) {
+    toast("Пароль архива должен быть не короче 8 символов", true);
+    return;
+  }
+  if (
+    !password &&
+    !window.confirm(
+      "Пароль не задан: секреты (Telegram, AI, прокси) не попадут в архив. Продолжить?"
+    )
+  ) {
+    return;
+  }
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Создаю архив…";
+  try {
+    const response = await fetch("/api/backup/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.detail || `HTTP ${response.status}`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : "avito-hunter-backup.zip";
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    if (status) status.textContent = `Архив создан: ${formatBytes(blob.size)}.`;
+    await loadBackupEvents();
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function renderBackupPreview(preview) {
+  const root = $("#backup-preview");
+  if (!root) return;
+  const yes = (value) => (value ? "есть" : "нет");
+  root.innerHTML = `
+    <div class="detail-grid">
+      <div class="item"><div class="label">Создан</div>${fmtDate(preview.created_at)}</div>
+      <div class="item"><div class="label">Версия</div>${fmt(preview.app_version)}</div>
+      <div class="item"><div class="label">Схема БД</div>${fmt(preview.database_schema_version)}</div>
+      <div class="item"><div class="label">Размер</div>${escapeHtml(formatBytes(preview.archive_size))}</div>
+      <div class="item"><div class="label">Поиски</div>${fmt(preview.search_queries)}</div>
+      <div class="item"><div class="label">Объявления</div>${fmt(preview.listings)}</div>
+      <div class="item"><div class="label">AI-анализы</div>${fmt(preview.ai_analyses)}</div>
+      <div class="item"><div class="label">AI-настройки</div>${yes(preview.has_ai_settings)}</div>
+      <div class="item"><div class="label">Telegram</div>${yes(preview.has_telegram_settings)}</div>
+      <div class="item"><div class="label">Прокси</div>${yes(preview.has_proxy_settings)}</div>
+      <div class="item"><div class="label">Секреты</div>${preview.encrypted_secrets ? "зашифрованы" : "нет"}</div>
+    </div>`;
+}
+
+async function inspectBackup() {
+  const fileInput = $("#backup-import-file");
+  const status = $("#backup-import-status");
+  const button = $("#backup-inspect-button");
+  const file = fileInput?.files?.[0];
+  if (!file) {
+    toast("Выберите ZIP-архив", true);
+    return;
+  }
+  const form = new FormData();
+  form.append("file", file);
+  form.append("password", $("#backup-import-password").value);
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Проверяю архив…";
+  try {
+    const response = await fetch("/api/backup/inspect", {
+      method: "POST",
+      body: form,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    renderBackupPreview(data);
+    if (status) {
+      status.textContent =
+        "Архив корректен. Проверьте состав и подтвердите восстановление.";
+    }
+    const importButton = $("#backup-import-button");
+    if (importButton) importButton.disabled = false;
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+    const importButton = $("#backup-import-button");
+    if (importButton) importButton.disabled = true;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function importBackup() {
+  const fileInput = $("#backup-import-file");
+  const status = $("#backup-import-status");
+  const button = $("#backup-import-button");
+  const file = fileInput?.files?.[0];
+  if (!file) {
+    toast("Выберите ZIP-архив", true);
+    return;
+  }
+  if (
+    !window.confirm(
+      "Импорт заменит текущие поисковые запросы, объявления, историю, AI-настройки и другие данные содержимым резервной копии. Текущая установка будет автоматически сохранена в резервную копию. Продолжить?"
+    )
+  ) {
+    return;
+  }
+  const form = new FormData();
+  form.append("file", file);
+  form.append("password", $("#backup-import-password").value);
+  form.append("confirm", "yes");
+  if (button) button.disabled = true;
+  if (status) {
+    status.textContent =
+      "Восстанавливаю… Это может занять до нескольких минут.";
+  }
+  try {
+    const response = await fetch("/api/backup/import", {
+      method: "POST",
+      body: form,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    if (status) {
+      status.textContent = "Восстановление завершено. Обновите страницу.";
+    }
+    toast("Установка восстановлена");
+    await loadBackupEvents();
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 async function loadMaintenance() {
   const status = $("#maintenance-status");
   if (!status) return;
@@ -2688,6 +2867,9 @@ function bindCommon() {
   $("#storage-prune")?.addEventListener("click", openStoragePruneModal);
   $("#storage-prune-cancel")?.addEventListener("click", closeStoragePruneModal);
   $("#storage-prune-confirm")?.addEventListener("click", runStorageMaintenance);
+  $("#backup-export-button")?.addEventListener("click", () => exportBackup());
+  $("#backup-inspect-button")?.addEventListener("click", () => inspectBackup());
+  $("#backup-import-button")?.addEventListener("click", () => importBackup());
   $("#browser-form")?.addEventListener("submit", saveBrowserSettings);
   $("#schedule-jitter-form")?.addEventListener("submit", saveScheduleJitter);
   $("#proxy-form")?.addEventListener("submit", saveProxySettings);
@@ -2750,7 +2932,7 @@ async function init() {
     if (page === "listings") { await loadSearches(); await loadListings(1); }
     if (page === "scheduler") { await loadScheduler(); await loadManualState(); }
     if (page === "history") { await loadSearches(); await loadScans(1); }
-    if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadScheduleJitter(); await loadProxySettings(); await loadMaintenance(); }
+    if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadScheduleJitter(); await loadProxySettings(); await loadMaintenance(); await loadBackupEvents(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }
     if (page === "listing_detail") await loadListingDetail();
   } catch (error) {

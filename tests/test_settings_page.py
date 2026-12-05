@@ -151,6 +151,7 @@ def test_a_sections() -> None:
         "telegram",
         "storage",
         "maintenance",
+        "backup",
         "experimental",
     ):
         check(f"A: section {section}", f'id="settings-{section}"' in html)
@@ -165,11 +166,14 @@ def test_a_sections() -> None:
         "storage-prune",
         "cleanup-modal",
         "storage-prune-modal",
+        "backup-export-button",
+        "backup-inspect-button",
+        "backup-import-button",
     ):
         check(f"A: element {element}", f'id="{element}"' in html)
     check(
         "A: nav items",
-        html.count('class="settings-nav-item') == 8,
+        html.count('class="settings-nav-item') == 9,
         str(html.count('class="settings-nav-item')),
     )
     check("A: mobile select", 'id="settings-section-select"' in html)
@@ -211,13 +215,13 @@ def test_c_ui_sections(browser) -> None:
         page.inner_text("#settings-telegram-state"),
     )
     check(
-        "C: eight nav items",
-        page.locator(".settings-nav-item").count() == 8,
+        "C: nine nav items",
+        page.locator(".settings-nav-item").count() == 9,
         str(page.locator(".settings-nav-item").count()),
     )
     check(
-        "C: eight sections",
-        page.locator(".settings-section").count() == 8,
+        "C: nine sections",
+        page.locator(".settings-section").count() == 9,
         str(page.locator(".settings-section").count()),
     )
     check(
@@ -617,6 +621,7 @@ def test_p_no_js_errors(browser) -> None:
         "telegram",
         "storage",
         "maintenance",
+        "backup",
         "experimental",
     ):
         page.click(f'.settings-nav-item[data-section="{section}"]')

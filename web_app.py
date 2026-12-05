@@ -11,25 +11,38 @@ import inspect
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
+from starlette.background import BackgroundTask
 
 import avito_db
 import ai_analysis
 import ai_analysis_service
 import ai_provider
 import app_paths
+import backup_service
 import maintenance
 import proxy_manager
 import scheduler as scheduler_module
@@ -195,6 +208,10 @@ class BrowserSettingsUpdate(BaseModel):
     user_agent: str | None = Field(default=None, max_length=1024)
     visible: bool | None = None
     manual_timeout_seconds: int | None = Field(default=None, ge=30, le=3600)
+
+
+class BackupExportRequest(BaseModel):
+    password: str = Field(default="", max_length=1024)
 
 
 class ProxySettingsUpdate(BaseModel):
@@ -428,6 +445,8 @@ def create_app(
     app.state.scheduler_manager = manager
     app.state.db_initialized = False
     app.state.db_init_lock = threading.Lock()
+    app.state.restoring = False
+    app.state.backup_lock = threading.Lock()
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -960,6 +979,10 @@ def create_app(
 
     @app.post("/api/scheduler/start", status_code=202)
     def api_scheduler_start(conn=Depends(get_conn)):
+        if app.state.restoring:
+            raise HTTPException(
+                status_code=409, detail="Идёт восстановление из архива"
+            )
         with _START_LOCK:
             if scheduler_running():
                 raise HTTPException(
@@ -985,6 +1008,10 @@ def create_app(
 
     @app.post("/api/searches/{search_id}/run", status_code=202)
     def api_run_search(search_id: int, conn=Depends(get_conn)):
+        if app.state.restoring:
+            raise HTTPException(
+                status_code=409, detail="Идёт восстановление из архива"
+            )
         search = avito_db.get_search(conn, search_id)
         if search is None:
             raise HTTPException(status_code=404, detail="Поиск не найден")
@@ -1682,6 +1709,114 @@ def create_app(
             "block_kind": data.get("block_kind"),
             "fetched_at": data.get("fetched_at"),
         }
+
+    def _save_upload(file: UploadFile) -> Path:
+        """Copy an uploaded archive to a controlled temporary file."""
+        fd, name = tempfile.mkstemp(prefix="ah-upload-", suffix=".zip")
+        os.close(fd)
+        path = Path(name)
+        size = 0
+        try:
+            with path.open("wb") as destination:
+                while True:
+                    chunk = file.file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > backup_service.MAX_ARCHIVE_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Архив слишком большой",
+                        )
+                    destination.write(chunk)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        return path
+
+    @app.post("/api/backup/export")
+    def api_backup_export(payload: BackupExportRequest):
+        if app.state.restoring:
+            raise HTTPException(
+                status_code=409, detail="Идёт восстановление из архива"
+            )
+        password = (payload.password or "").strip()
+        if password and len(password) < 8:
+            raise HTTPException(
+                status_code=422,
+                detail="Пароль архива должен быть не короче 8 символов",
+            )
+        try:
+            zip_path = backup_service.export_backup(
+                resolved_db, backup_dir, password or None
+            )
+        except backup_service.BackupError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return FileResponse(
+            zip_path,
+            media_type="application/zip",
+            filename=zip_path.name,
+            background=BackgroundTask(
+                shutil.rmtree, zip_path.parent, True
+            ),
+        )
+
+    @app.post("/api/backup/inspect")
+    def api_backup_inspect(
+        file: UploadFile = File(...), password: str = Form("")
+    ):
+        temp = _save_upload(file)
+        try:
+            return backup_service.inspect_backup(
+                temp, (password or "").strip() or None
+            )
+        except backup_service.BackupError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @app.post("/api/backup/import")
+    def api_backup_import(
+        file: UploadFile = File(...),
+        password: str = Form(""),
+        confirm: str = Form(""),
+    ):
+        if confirm != "yes":
+            raise HTTPException(
+                status_code=400,
+                detail="Подтвердите полное восстановление",
+            )
+        if app.state.restoring or not app.state.backup_lock.acquire(
+            blocking=False
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Восстановление уже выполняется",
+            )
+        app.state.restoring = True
+        temp: Path | None = None
+        try:
+            temp = _save_upload(file)
+            preview = backup_service.import_backup(
+                temp,
+                (password or "").strip() or None,
+                resolved_db,
+                backup_dir,
+                manager=manager,
+            )
+            app.state.db_initialized = True
+            return {"ok": True, "preview": preview}
+        except backup_service.BackupError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            app.state.restoring = False
+            app.state.backup_lock.release()
+
+    @app.get("/api/backup/events")
+    def api_backup_events(conn=Depends(get_conn)):
+        return {"items": avito_db.list_backup_events(conn, limit=20)}
 
     @app.get("/api/maintenance/status")
     def api_maintenance_status(conn=Depends(get_conn)):

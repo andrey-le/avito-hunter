@@ -25,6 +25,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
+DB_SCHEMA_VERSION = 1
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -439,6 +440,23 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_proxy_events_created "
             "ON proxy_events(created_at)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS backup_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at DATETIME NOT NULL,
+                operation TEXT NOT NULL,
+                result TEXT NOT NULL,
+                archive_size INTEGER,
+                app_version TEXT,
+                error TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_backup_events_created "
+            "ON backup_events(created_at)"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)"
@@ -1014,6 +1032,46 @@ def get_suppressed_count(conn: sqlite3.Connection) -> int:
         "SELECT COUNT(*) FROM telegram_suppressed_events"
     ).fetchone()
     return int(row[0]) if row else 0
+
+
+def record_backup_event(
+    conn: sqlite3.Connection,
+    operation: str,
+    result: str,
+    archive_size: int | None = None,
+    app_version: str | None = None,
+    error: str | None = None,
+) -> None:
+    """Append an export/import operation to the backup journal.
+
+    Passwords and secret values must never be passed here.
+    """
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO backup_events(
+                created_at, operation, result, archive_size, app_version, error
+            ) VALUES(?, ?, ?, ?, ?, ?)
+            """,
+            (
+                utcnow(),
+                str(operation),
+                str(result),
+                int(archive_size) if archive_size is not None else None,
+                app_version,
+                (error or "")[:500] or None,
+            ),
+        )
+
+
+def list_backup_events(
+    conn: sqlite3.Connection, limit: int = 20
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM backup_events ORDER BY id DESC LIMIT ?",
+        (max(1, min(int(limit), 100)),),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def normalize_price(announcement: dict[str, Any]) -> int | str | None:

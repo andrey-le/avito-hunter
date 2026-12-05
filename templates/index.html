@@ -398,6 +398,7 @@
       <a class="settings-nav-item" href="#settings-telegram" data-section="telegram">Telegram</a>
       <a class="settings-nav-item" href="#settings-storage" data-section="storage">Хранение и ротация</a>
       <a class="settings-nav-item" href="#settings-maintenance" data-section="maintenance">Обслуживание базы</a>
+      <a class="settings-nav-item" href="#settings-backup" data-section="backup">Резервное копирование и перенос</a>
       <a class="settings-nav-item" href="#settings-experimental" data-section="experimental">Экспериментальные</a>
     </nav>
     <select class="settings-nav-select" id="settings-section-select" aria-label="Раздел настроек">
@@ -650,6 +651,58 @@
             <button type="button" class="btn secondary" id="db-maintenance-refresh">Обновить</button>
           </div>
           <div id="cleanup-result" class="cleanup-result hidden"></div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-backup" data-section="backup">
+        <div class="settings-section-head">
+          <h2>Резервное копирование и перенос</h2>
+          <p class="muted">
+            Полный архив установки: база данных, поиски, объявления, история,
+            AI-профили, настройки Telegram, прокси и (с паролем) секреты.
+            Архив переносим между Windows, Linux, ARM64 и Docker.
+          </p>
+        </div>
+        <div class="panel narrow" id="backup-export-panel">
+          <h3>Экспорт</h3>
+          <p class="muted">
+            Пароль защищает секреты (Telegram Bot Token, AI API Key, прокси).
+            Без пароля секреты в архив не попадут.
+          </p>
+          <label>Пароль архива
+            <input id="backup-export-password" type="password" autocomplete="new-password" maxlength="1024">
+          </label>
+          <label>Подтверждение пароля
+            <input id="backup-export-password-confirm" type="password" autocomplete="new-password" maxlength="1024">
+          </label>
+          <p class="muted" id="backup-export-status"></p>
+          <div class="actions">
+            <button type="button" class="btn" id="backup-export-button">Экспортировать</button>
+          </div>
+        </div>
+        <div class="panel narrow" id="backup-import-panel">
+          <h3>Импорт</h3>
+          <p class="muted">
+            Полное восстановление заменяет текущие поиски, объявления, историю,
+            AI-настройки и другие данные содержимым архива. Текущая установка
+            автоматически сохраняется в резервную копию.
+          </p>
+          <label>Архив
+            <input id="backup-import-file" type="file" accept=".zip,application/zip">
+          </label>
+          <label>Пароль архива
+            <input id="backup-import-password" type="password" autocomplete="new-password" maxlength="1024">
+          </label>
+          <div class="actions">
+            <button type="button" class="btn secondary" id="backup-inspect-button">Проверить архив</button>
+            <button type="button" class="btn danger" id="backup-import-button" disabled>Восстановить</button>
+          </div>
+          <div id="backup-preview"></div>
+          <p class="muted" id="backup-import-status"></p>
+        </div>
+        <div class="panel narrow" id="backup-events-panel">
+          <h3>Журнал операций</h3>
+          <div id="backup-events"></div>
         </div>
       </section>
 
