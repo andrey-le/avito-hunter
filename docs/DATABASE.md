@@ -330,6 +330,22 @@ Transactional outbox уведомлений.
 Пароли и логины в журнал не попадают: `proxy_manager.record_proxy_event()`
 вызывает `sanitize_proxy_text()`.
 
+### `backup_events`
+
+Журнал операций экспорта и импорта установки (BK-1).
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `created_at` | время операции |
+| `operation` | `export` или `import` |
+| `result` | `success` или `error` |
+| `archive_size` | размер ZIP-архива в байтах |
+| `app_version` | версия приложения |
+| `error` | причина ошибки без секретов |
+
+Пароли архивов, токены и содержимое секретов в журнал не записываются.
+
 ## Связи
 
 ```text

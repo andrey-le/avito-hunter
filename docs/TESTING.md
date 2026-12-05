@@ -95,10 +95,15 @@ python app.py --show-browser
 | БД и миграции | `test_db.py`, `test_search_db.py`, `test_stale_scans.py` |
 | Планировщик | `test_scheduler.py`, `test_scheduler_manager.py`, `test_app_lifecycle.py` |
 | Web API | `test_web.py`, `test_integration.py` |
-| Telegram | `test_telegram.py`, `test_telegram_filters.py`, `test_telegram_ai_score.py`, `test_telegram_ai_hold.py`, `test_telegram_history_ui.py` |
+| Telegram | `test_telegram.py`, `test_telegram_filters.py`, `test_telegram_ai_score.py`, `test_telegram_ai_hold.py`, `test_telegram_ai_late_score.py`, `test_telegram_history_ui.py` |
 | Обслуживание | `test_maintenance.py`, `test_storage_maintenance.py`, `test_storage_ui.py` |
+| Перенос установки (BK-1) | `test_backup.py` |
+| Docker (CP-5/6.1) | `test_docker_assets.py`, `test_docker_multiarch.py` |
+| Быстрый запуск (DX-1) | `test_quick_start.py` |
+| Даты публикации (COLLECTOR) | `test_no_detail_fetch.py`, `test_published_at_storage.py` |
+| Совместимость FastAPI (CP-4.1) | `test_fastapi_telemetry.py` |
 | Статусы и города | `test_listing_status.py`, `test_location.py`, `test_first_seen_display.py` |
-| Часовой пояс | `test_timezone.py` |
+| Часовой пояс | `test_timezone.py`, `test_timezone_policy.py` |
 | Headless и браузер | `test_headless.py`, `test_browser_experimental.py` |
 | XHR 429 | `test_xhr_429_classification.py` |
 | AI | `test_ai_provider.py`, `test_ai_analysis.py`, `test_ai_analysis_service.py`, `test_ai_profiles.py`, `test_ai_analyses.py`, `test_ai_auto.py` |
@@ -168,6 +173,12 @@ python app.py --show-browser
 - каталог данных: приоритеты путей, `--data-dir`/`AVITO_DATA_DIR`,
   отсутствие записи в корень проекта, сохранность БД, секретов и прокси;
 - хранение и ротация: `results/`, `backups/`, логи;
+- полный экспорт/импорт установки: ZIP, manifest, контрольные суммы,
+  шифрование секретов, откат при ошибке;
+- Docker: архитектурная нейтральность, compose, `.dockerignore`, `/health`;
+- быстрый запуск: `start.sh`/`start.bat`, аргументы, отсутствие `.venv`;
+- даты публикации: только поисковая выдача, `NULL` без даты, `~` в UI;
+- совместимость FastAPI/OpenTelemetry: отключение встроенного OTel-логирования;
 - часовой пояс, статусы, города, XHR 429;
 - headless и экспериментальные настройки браузера.
 

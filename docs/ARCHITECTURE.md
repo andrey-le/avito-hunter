@@ -44,6 +44,7 @@ flowchart TD
 | Авто-AI | `ai_auto_analysis.py` | Фоновый поток автоматического анализа |
 | Telegram | `telegram_notifier.py` | Outbox, фильтры, отправка, история |
 | Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
+| Перенос | `backup_service.py` | Полный экспорт/импорт установки (ZIP, секреты, откат) |
 | Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
 
 FastAPI создаётся с `telemetry={"logs": False}`: встроенное
@@ -280,6 +281,7 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
 | Telegram | `/api/settings/telegram`, `/api/telegram/status`, `/history`, `/check`, `/test`, `/outbox/{id}/retry` |
 | Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |
 | Обслуживание | `/api/maintenance/status`, `/prune`, `/cleanup`, `/api/settings/storage` |
+| Перенос | `/api/backup/export`, `/inspect`, `/import`, `/events` |
 | Браузер (эксперим.) | `/api/settings/browser`, `/api/browser/manual`, `/api/browser/diagnostics` |
 | Прокси (NET-1) | `/api/settings/proxy`, `/parse`, `/check`, `/check-one`, `/events` |
 
