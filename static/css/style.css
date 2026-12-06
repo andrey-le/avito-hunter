@@ -1593,6 +1593,18 @@ a.dashboard-stat:hover {
 @media (max-width: 1100px) {
   .dashboard-main,
   .dashboard-bottom { grid-template-columns: 1fr; }
+  /* Mobile/tablet order (UI-2): system state and found listings first, the
+     chart last.  The wrappers become display: contents so their panels can be
+     ordered inside the .dashboard flex column without duplicating markup.
+     Desktop keeps the original DOM order and grid layout. */
+  .dashboard-main,
+  .dashboard-bottom { display: contents; }
+  .dashboard-system { order: 1; }
+  .dashboard-stats { order: 2; }
+  .dashboard-listings-panel { order: 3; }
+  .dashboard-events-panel { order: 4; }
+  .dashboard-subsystems-panel { order: 5; }
+  .dashboard-chart-panel { order: 6; }
   .dashboard-system { flex-direction: column; }
   .dashboard-actions {
     flex-direction: row;
