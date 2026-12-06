@@ -20,6 +20,8 @@ from collections import Counter
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import browser_fingerprint
+
 # Hard limits keep one run from flooding the log or the diagnostics file.
 MAX_RESOURCE_LOGS = 400
 MAX_CONSOLE_LOGS = 200
@@ -34,6 +36,11 @@ MAX_SECURITY_ITEMS = 20
 MAX_429_ITEMS = 50
 MAX_POLL_SNAPSHOTS = 40
 POLL_INTERVAL_MS = 500
+# DBG-2 network history: keep the first and the last events, count the rest.
+MAX_NETWORK_EVENTS = 1000
+MAX_NETWORK_EVENTS_HARD = 5000
+MAX_WEBSOCKETS = 20
+MAX_CDP_EVENTS = 500
 
 # Markers used only to recognise a security-check page in diagnostics.
 SECURITY_TITLE_MARKERS = (
@@ -233,6 +240,26 @@ class SuperDebugSession:
         self._cards_seen = False
         self._cards_after_security = False
         self._collector_result: dict[str, Any] = {}
+        # DBG-2: environment, full network history, subframes, websockets, CDP.
+        self.environment: dict[str, Any] = {}
+        self.network_events: list[dict[str, Any]] = []
+        self._network_by_request: dict[int, dict[str, Any]] = {}
+        self._network_seq = 0
+        self._network_dropped = 0
+        self.subframe_documents: list[dict[str, Any]] = []
+        self.websockets: list[dict[str, Any]] = []
+        self.cdp_available = False
+        self.cdp_error: str | None = None
+        self.cdp_events: list[dict[str, Any]] = []
+        self._cdp_session: Any | None = None
+        self._cdp_initiators: list[dict[str, Any]] = []
+        self._cdp_navigations: list[dict[str, Any]] = []
+        self._cdp_responses: list[dict[str, Any]] = []
+        # DBG-2A: browser fingerprint.
+        self.browser_fingerprint: dict[str, Any] = {}
+        self._fingerprint_collected = False
+        self._main_request_headers: dict[str, str] = {}
+        self._launch_args: list[str] = []
 
     # -- environment ---------------------------------------------------
     def log_environment(
@@ -242,6 +269,8 @@ class SuperDebugSession:
         context_kwargs: dict[str, Any],
         headless: bool,
         user_agent: str | None,
+        proxy_index: int | None = None,
+        launch_args: list[str] | None = None,
     ) -> dict[str, Any]:
         """Log OS, Python, Playwright, Chromium and context parameters."""
         if not self.enabled:
@@ -269,7 +298,10 @@ class SuperDebugSession:
             "locale": context_kwargs.get("locale") or "default",
             "timezone": context_kwargs.get("timezone_id") or "default",
             "proxy": proxy.get("server") or "direct",
+            "proxy_index": proxy_index,
         }
+        self._launch_args = list(launch_args or [])
+        self.environment = environment
         self.logger.info(
             "super_debug environment os=%s arch=%s python=%s playwright=%s "
             "chromium=%s headless=%s viewport=%s locale=%s timezone=%s "
@@ -314,12 +346,15 @@ class SuperDebugSession:
         context.on("request", self._on_request)
         context.on("response", self._on_response)
         context.on("requestfailed", self._on_request_failed)
+        context.on("requestfinished", self._on_request_finished)
         page.on("console", self._on_console)
         page.on("pageerror", self._on_page_error)
         page.on("framenavigated", self._on_frame_navigated)
         page.on("domcontentloaded", self._on_dom_content_loaded)
         page.on("load", self._on_load)
         page.on("crash", self._on_crash)
+        page.on("websocket", self._on_websocket)
+        self._setup_cdp(context, page)
         self._lifecycle("page_created", url=sanitize_url(page.url))
 
     # -- event handlers ------------------------------------------------
@@ -333,19 +368,272 @@ class SuperDebugSession:
         except Exception:
             return False
 
+    def _frame_label(self, request: Any) -> str:
+        try:
+            frame = request.frame
+            if self.page is not None and frame == self.page.main_frame:
+                return "main"
+            return sanitize_url(frame.url) or "iframe"
+        except Exception:
+            return "unknown"
+
+    def _in_flight(self) -> int:
+        return max(
+            0,
+            self.counts["requests"]
+            - self.counts["responses"]
+            - self.counts["request_failed"],
+        )
+
+    # -- CDP (optional) ------------------------------------------------
+    def _setup_cdp(self, context: Any, page: Any) -> None:
+        """Subscribe to CDP events when the browser exposes them.
+
+        CDP is optional: on a browser without it (or when the session cannot
+        be created) the collector keeps working and the JSON records why.
+        """
+        try:
+            session = context.new_cdp_session(page)
+            session.send("Network.enable")
+            session.send("Page.enable")
+            session.on("Network.requestWillBeSent", self._on_cdp_request)
+            session.on("Network.responseReceived", self._on_cdp_response)
+            session.on("Page.frameNavigated", self._on_cdp_frame_navigated)
+            session.on(
+                "Page.navigatedWithinDocument",
+                self._on_cdp_navigated_within_document,
+            )
+            self._cdp_session = session
+            self.cdp_available = True
+            self.logger.info("super_debug cdp enabled")
+        except Exception as exc:
+            self.cdp_available = False
+            self.cdp_error = sanitize_text(exc)
+            self.logger.warning(
+                "super_debug cdp unavailable: %s", self.cdp_error
+            )
+
+    def _on_cdp_request(self, params: dict[str, Any]) -> None:
+        try:
+            request = params.get("request") or {}
+            initiator = params.get("initiator") or {}
+            if params.get("type") == "Document":
+                cdp_headers = browser_fingerprint.filter_headers(
+                    request.get("headers") or {}
+                )
+                if len(cdp_headers) > len(self._main_request_headers):
+                    self._main_request_headers = cdp_headers
+            record = {
+                "kind": "requestWillBeSent",
+                "request_id": params.get("requestId"),
+                "url": sanitize_url(request.get("url")),
+                "method": request.get("method"),
+                "type": params.get("type"),
+                "initiator_type": initiator.get("type"),
+                "initiator_url": sanitize_url(initiator.get("url") or ""),
+                "elapsed_ms": self._elapsed_ms(),
+            }
+            self._cdp_initiators.append(record)
+            self._append_cdp_event(record)
+        except Exception:
+            pass
+
+    def _on_cdp_response(self, params: dict[str, Any]) -> None:
+        try:
+            response = params.get("response") or {}
+            security = response.get("securityDetails") or {}
+            record = {
+                "kind": "responseReceived",
+                "request_id": params.get("requestId"),
+                "type": params.get("type"),
+                "url": sanitize_url(response.get("url")),
+                "status": response.get("status"),
+                "protocol": response.get("protocol"),
+                "remote_ip": response.get("remoteIPAddress"),
+                "remote_port": response.get("remotePort"),
+                "from_disk_cache": response.get("fromDiskCache"),
+                "from_service_worker": response.get("fromServiceWorker"),
+                "security": (
+                    {
+                        "protocol": security.get("protocol"),
+                        "cipher": security.get("cipher"),
+                        "key_exchange": security.get("keyExchange"),
+                        "issuer": security.get("issuer"),
+                        "valid_from": security.get("validFrom"),
+                        "valid_to": security.get("validTo"),
+                    }
+                    if security
+                    else None
+                ),
+            }
+            self._cdp_responses.append(record)
+            self._append_cdp_event(
+                {
+                    "kind": "responseReceived",
+                    "request_id": record["request_id"],
+                    "url": record["url"],
+                    "status": record["status"],
+                    "protocol": record["protocol"],
+                    "elapsed_ms": self._elapsed_ms(),
+                }
+            )
+        except Exception:
+            pass
+
+    def _on_cdp_frame_navigated(self, params: dict[str, Any]) -> None:
+        try:
+            frame = params.get("frame") or {}
+            record = {
+                "kind": "frameNavigated",
+                "frame_id": frame.get("id"),
+                "url": sanitize_url(frame.get("url")),
+                "type": params.get("type"),
+                "elapsed_ms": self._elapsed_ms(),
+            }
+            self._cdp_navigations.append(record)
+            self._append_cdp_event(record)
+        except Exception:
+            pass
+
+    def _on_cdp_navigated_within_document(
+        self, params: dict[str, Any]
+    ) -> None:
+        try:
+            record = {
+                "kind": "navigatedWithinDocument",
+                "frame_id": params.get("frameId"),
+                "url": sanitize_url(params.get("url")),
+                "elapsed_ms": self._elapsed_ms(),
+            }
+            self._cdp_navigations.append(record)
+            self._append_cdp_event(record)
+        except Exception:
+            pass
+
+    def _append_cdp_event(self, record: dict[str, Any]) -> None:
+        if len(self.cdp_events) < MAX_CDP_EVENTS:
+            self.cdp_events.append(record)
+
+    def _match_initiator(
+        self, event: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Match a CDP initiator to a network event by URL and time."""
+        if not self._cdp_initiators:
+            return None
+        best: dict[str, Any] | None = None
+        best_delta = 250
+        for item in reversed(self._cdp_initiators[-50:]):
+            if item.get("url") != event.get("url"):
+                continue
+            delta = abs(
+                int(item.get("elapsed_ms") or 0)
+                - int(event.get("started_ms") or 0)
+            )
+            if delta <= best_delta:
+                best = item
+                best_delta = delta
+        if best is None:
+            return None
+        return {
+            "type": best.get("initiator_type"),
+            "url": best.get("initiator_url"),
+        }
+
+    # -- network history -----------------------------------------------
+    def _append_network_event(self, event: dict[str, Any]) -> None:
+        if len(self.network_events) < MAX_NETWORK_EVENTS_HARD:
+            self.network_events.append(event)
+        else:
+            self._network_dropped += 1
+
+    def _bounded_network_events(self) -> dict[str, Any]:
+        events = self.network_events
+        if len(events) <= MAX_NETWORK_EVENTS:
+            return {"items": events, "dropped": self._network_dropped}
+        half = MAX_NETWORK_EVENTS // 2
+        items = events[:half] + events[-half:]
+        dropped = self._network_dropped + (len(events) - len(items))
+        return {"items": items, "dropped": dropped}
+
+    def _on_websocket(self, websocket: Any) -> None:
+        try:
+            record = {
+                "url": sanitize_url(websocket.url),
+                "opened_ms": self._elapsed_ms(),
+                "closed_ms": None,
+                "frames_sent": 0,
+                "frames_received": 0,
+                "error": None,
+            }
+            self.websockets.append(record)
+
+            def on_sent(_payload: Any) -> None:
+                record["frames_sent"] += 1
+
+            def on_received(_payload: Any) -> None:
+                record["frames_received"] += 1
+
+            def on_close(_ws: Any) -> None:
+                record["closed_ms"] = self._elapsed_ms()
+
+            def on_error(_ws: Any) -> None:
+                record["error"] = "socket_error"
+
+            websocket.on("framesent", on_sent)
+            websocket.on("framereceived", on_received)
+            websocket.on("close", on_close)
+            websocket.on("socketerror", on_error)
+            self.logger.info(
+                "super_debug websocket url=%s", record["url"]
+            )
+        except Exception:
+            pass
+
     def _on_request(self, request: Any) -> None:
         try:
             self._request_started[id(request)] = time.monotonic()
             self.counts["requests"] += 1
             self.counts[f"request:{request.resource_type}"] += 1
-            if self._is_main_document(request):
+            is_main = self._is_main_document(request)
+            if is_main and not self._main_request_headers:
+                try:
+                    self._main_request_headers = (
+                        browser_fingerprint.filter_headers(request.headers)
+                    )
+                except Exception:
+                    pass
+            redirected_from = None
+            try:
+                previous = request.redirected_from
+                redirected_from = (
+                    sanitize_url(previous.url) if previous else None
+                )
+            except Exception:
+                pass
+            self._network_seq += 1
+            event = {
+                "seq": self._network_seq,
+                "url": sanitize_url(request.url),
+                "method": request.method,
+                "type": request.resource_type,
+                "frame": self._frame_label(request),
+                "is_main_document": is_main,
+                "started_ms": self._elapsed_ms(),
+                "finished_ms": None,
+                "duration_ms": None,
+                "status": None,
+                "size": None,
+                "result": "pending",
+                "redirected_from": redirected_from,
+                "initiator": None,
+                "navigation_id": self._document_seq if is_main else None,
+            }
+            self._network_by_request[id(request)] = event
+            self._append_network_event(event)
+            if is_main:
                 # A redirect hop is a new Request object but the same
                 # navigation: only the first request of the chain counts.
-                try:
-                    redirected = request.redirected_from
-                except Exception:
-                    redirected = None
-                if redirected is None:
+                if redirected_from is None:
                     self._document_seq += 1
                     self._pending_document_seq = self._document_seq
                     self._main_navigation_count += 1
@@ -354,7 +642,7 @@ class SuperDebugSession:
                     "redirected=%s url=%s",
                     self._document_seq,
                     request.method,
-                    bool(redirected),
+                    bool(redirected_from),
                     sanitize_url(request.url),
                 )
         except Exception:
@@ -371,21 +659,41 @@ class SuperDebugSession:
             )
             headers = response.headers or {}
             size = headers.get("content-length")
+            status = int(response.status)
+            self.counts["responses"] += 1
             record = {
                 "url": sanitize_url(response.url),
                 "type": request.resource_type,
                 "method": request.method,
-                "status": int(response.status),
+                "status": status,
                 "duration_ms": duration_ms,
                 "size": int(size) if str(size or "").isdigit() else None,
-                "result": "ok" if response.status < 400 else "http_error",
+                "result": "ok" if status < 400 else "http_error",
             }
             self._record_resource(record)
+            event = self._network_by_request.pop(id(request), None)
+            if event is not None:
+                event["status"] = status
+                event["finished_ms"] = self._elapsed_ms()
+                event["duration_ms"] = duration_ms
+                event["size"] = record["size"]
+                event["result"] = record["result"]
+                event["initiator"] = self._match_initiator(event)
             if self._is_main_document(request):
                 self._record_document_response(
                     request, response, started, duration_ms
                 )
-            if int(response.status) == 429:
+            elif request.resource_type == "document":
+                self.subframe_documents.append(
+                    {
+                        "url": sanitize_url(response.url),
+                        "frame": self._frame_label(request),
+                        "status": status,
+                        "elapsed_ms": self._elapsed_ms(),
+                        "duration_ms": duration_ms,
+                    }
+                )
+            if status == 429:
                 self._record_429(request, response)
         except Exception:
             pass
@@ -436,17 +744,22 @@ class SuperDebugSession:
 
     def _record_429(self, request: Any, response: Any) -> None:
         resource_type = request.resource_type
+        is_main = self._is_main_document(request)
         if resource_type == "document":
-            kind = "document"
+            kind = "document" if is_main else "iframe"
         elif resource_type in ("xhr", "fetch"):
             kind = resource_type
         else:
             kind = "other"
+        event = self._network_by_request.get(id(request))
         record = {
+            "seq": event["seq"] if event else None,
             "elapsed_ms": self._elapsed_ms(),
             "url": sanitize_url(response.url),
             "type": kind,
             "resource_type": resource_type,
+            "frame": self._frame_label(request),
+            "is_main_document": is_main,
             "status": 429,
         }
         self.http_429_events.append(record)
@@ -477,6 +790,14 @@ class SuperDebugSession:
                 "error": sanitize_text(failure),
             }
             self._record_resource(record)
+            self.counts["request_failed"] += 1
+            event = self._network_by_request.pop(id(request), None)
+            if event is not None:
+                event["finished_ms"] = self._elapsed_ms()
+                event["duration_ms"] = duration_ms
+                event["result"] = "failed"
+                event["error"] = sanitize_text(failure)
+                event["initiator"] = self._match_initiator(event)
             if self._is_main_document(request):
                 self.document_responses.append(
                     {
@@ -498,6 +819,24 @@ class SuperDebugSession:
                         "error": sanitize_text(failure),
                     }
                 )
+        except Exception:
+            pass
+
+    def _on_request_finished(self, request: Any) -> None:
+        """Fallback completion for requests without a response event."""
+        try:
+            event = self._network_by_request.pop(id(request), None)
+            if event is None:
+                return
+            event["finished_ms"] = self._elapsed_ms()
+            if event["duration_ms"] is None:
+                started = self._request_started.get(id(request))
+                if started is not None:
+                    event["duration_ms"] = int(
+                        (time.monotonic() - started) * 1000
+                    )
+            if event["result"] == "pending":
+                event["result"] = "finished"
         except Exception:
             pass
 
@@ -644,10 +983,41 @@ class SuperDebugSession:
         )
 
     # -- snapshots -----------------------------------------------------
+    def collect_fingerprint(
+        self, page: Any, stage: str = "after_goto"
+    ) -> dict[str, Any]:
+        """Collect the browser fingerprint once per run."""
+        if not self.enabled or self._fingerprint_collected:
+            return self.browser_fingerprint
+        self._fingerprint_collected = True
+        fingerprint = browser_fingerprint.collect(page, stage)
+        fingerprint["http_headers"] = dict(self._main_request_headers)
+        network, tls = browser_fingerprint.network_from_cdp(
+            self._cdp_responses
+        )
+        fingerprint["network"] = network
+        fingerprint["tls"] = tls
+        fingerprint["tls_fingerprint"] = (
+            browser_fingerprint.tls_fingerprint()
+        )
+        fingerprint["tcp"] = browser_fingerprint.tcp_info()
+        self.browser_fingerprint = fingerprint
+        self.environment = browser_fingerprint.merge_environment(
+            self.environment, fingerprint, self._launch_args
+        )
+        self.logger.info(
+            "super_debug fingerprint collected stage=%s errors=%s",
+            stage,
+            len(fingerprint.get("collection_errors") or []),
+        )
+        return fingerprint
+
     def snapshot(self, page: Any, stage: str) -> dict[str, Any]:
         """Record a safe page snapshot at a key stage."""
         if not self.enabled:
             return {}
+        if stage == "after_goto" and not self._fingerprint_collected:
+            self.collect_fingerprint(page, stage)
         try:
             state = page.evaluate(SNAPSHOT_JS)
         except Exception as exc:
@@ -665,6 +1035,8 @@ class SuperDebugSession:
             "scripts": state.get("scripts"),
             "main_status": self._last_document_status,
             "requests": self.counts["requests"],
+            "responses": self.counts["responses"],
+            "in_flight": self._in_flight(),
             "resources": self.counts["resources"],
             "errors": len(self.failed_resources) + len(self.page_errors),
         }
@@ -823,6 +1195,18 @@ class SuperDebugSession:
                 }
             )
 
+    def _redirect_chains(self) -> list[dict[str, Any]]:
+        chains: dict[int, list[str]] = {}
+        for item in self.document_responses:
+            navigation = item.get("navigation_seq")
+            if navigation is None:
+                continue
+            chains.setdefault(int(navigation), []).append(item.get("url"))
+        return [
+            {"navigation_seq": navigation, "chain": urls}
+            for navigation, urls in sorted(chains.items())
+        ]
+
     def navigation_summary(self) -> dict[str, Any]:
         """Return the navigation summary for the diagnostics JSON."""
         if not self.enabled:
@@ -855,15 +1239,20 @@ class SuperDebugSession:
             ],
             "same_document_navigations": self._same_document_navigations,
             "cards_after_security": self._cards_after_security,
+            "redirect_chain": self._redirect_chains(),
+            "subframe_document_count": len(self.subframe_documents),
+            "cdp_available": self.cdp_available,
         }
 
     def _transition_kind(self) -> str:
+        # A full document load always wins over a same-document navigation:
+        # history_api is only reported when no new document was requested.
         if self._redirect_count > 0:
             return "http_redirect"
-        if self._same_document_navigations > 0:
-            return "history_api"
         if self._main_navigation_count > 1:
             return "document_navigation"
+        if self._same_document_navigations > 0:
+            return "history_api"
         if self._cards_after_security:
             return "js_rendered"
         if self._cards_seen:
@@ -887,6 +1276,9 @@ class SuperDebugSession:
             "source": self.source,
             "duration_ms": self._elapsed_ms(),
             "requests": self.counts["requests"],
+            "responses": self.counts["responses"],
+            "request_failed": self.counts["request_failed"],
+            "in_flight": self._in_flight(),
             "resources": self.counts["resources"],
             "by_type": by_type,
             "scripts": len(self.scripts),
@@ -900,15 +1292,26 @@ class SuperDebugSession:
             "redirect_count": self._redirect_count,
             "http_429_events": len(self.http_429_events),
             "security_checks": len(self.security_checks),
+            "subframe_documents": len(self.subframe_documents),
+            "websockets": len(self.websockets),
+            "network_events": len(self.network_events),
+            "network_events_dropped": self._network_dropped,
+            "cdp_available": self.cdp_available,
+            "fingerprint_collected": self._fingerprint_collected,
         }
         self.logger.info(
             "super_debug summary run_id=%s duration_ms=%s requests=%s "
-            "resources=%s scripts=%s failed=%s console_errors=%s "
-            "page_errors=%s suppressed_resources=%s suppressed_console=%s "
-            "navigations=%s redirects=%s http_429=%s security_checks=%s",
+            "responses=%s request_failed=%s in_flight=%s resources=%s "
+            "scripts=%s failed=%s console_errors=%s page_errors=%s "
+            "suppressed_resources=%s suppressed_console=%s navigations=%s "
+            "redirects=%s http_429=%s security_checks=%s subframes=%s "
+            "websockets=%s cdp=%s",
             summary["run_id"],
             summary["duration_ms"],
             summary["requests"],
+            summary["responses"],
+            summary["request_failed"],
+            summary["in_flight"],
             summary["resources"],
             summary["scripts"],
             summary["failed_resources"],
@@ -920,6 +1323,9 @@ class SuperDebugSession:
             summary["redirect_count"],
             summary["http_429_events"],
             summary["security_checks"],
+            summary["subframe_documents"],
+            summary["websockets"],
+            summary["cdp_available"],
         )
         return summary
 
@@ -930,6 +1336,8 @@ class SuperDebugSession:
             "search_id": self.search_id,
             "search_name": self.search_name,
             "source": self.source,
+            "environment": self.environment,
+            "browser_fingerprint": self.browser_fingerprint,
             "summary": self.summary(),
             "navigation_summary": self.navigation_summary(),
             "navigation_history": self.navigation_history[
@@ -938,11 +1346,21 @@ class SuperDebugSession:
             "document_responses": self.document_responses[
                 -MAX_DOCUMENT_ITEMS:
             ],
+            "subframe_documents": self.subframe_documents[
+                -MAX_DOCUMENT_ITEMS:
+            ],
+            "network_events": self._bounded_network_events(),
             "page_state_timeline": self.page_state_timeline[
                 -MAX_TIMELINE_ITEMS:
             ],
             "security_checks": self.security_checks[-MAX_SECURITY_ITEMS:],
             "http_429_events": self.http_429_events[-MAX_429_ITEMS:],
+            "websockets": self.websockets[-MAX_WEBSOCKETS:],
+            "cdp": {
+                "available": self.cdp_available,
+                "error": self.cdp_error,
+                "events": self.cdp_events[-MAX_CDP_EVENTS:],
+            },
             "collector": self._collector_result,
             "snapshots": self.snapshots[-MAX_SNAPSHOT_ITEMS:],
             "failed_resources": self.failed_resources[:MAX_SNAPSHOT_ITEMS],

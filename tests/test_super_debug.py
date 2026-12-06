@@ -35,6 +35,7 @@ for stream in (sys.stdout, sys.stderr):
 
 import avito_db  # noqa: E402
 import browser_diagnostics  # noqa: E402
+import browser_fingerprint  # noqa: E402
 import log_context  # noqa: E402
 import scheduler as scheduler_module  # noqa: E402
 import web_app  # noqa: E402
@@ -115,6 +116,32 @@ setTimeout(function () {
 }, 800);
 </script></body></html>"""
 
+SCENARIO_A_1 = """<!doctype html><html><head>
+<title>Доступ ограничен: проверка безопасности</title>
+<meta http-equiv="refresh" content="1;url=/scenario-a-2">
+</head><body><div>Доступ ограничен: проверка безопасности</div></body></html>"""
+
+SCENARIO_A_2 = (
+    """<!doctype html><html><head><title>Обычная выдача</title></head><body>"""
+    + "".join(
+        f'<div data-marker="item">card {index}</div>' for index in range(50)
+    )
+    + """<script>fetch('/api/xhr').catch(function () {});</script>
+</body></html>"""
+)
+
+SCENARIO_B = """<!doctype html><html><head>
+<title>Доступ ограничен: проблема с IP</title>
+<script src="/captcha.js"></script></head><body>
+<p>Доступ ограничен: проблема с IP</p></body></html>"""
+
+SCENARIO_E = """<!doctype html><html><head><title>Main</title></head><body>
+<div data-marker="item">card</div>
+<iframe src="/iframe-page"></iframe></body></html>"""
+
+IFRAME_PAGE = """<!doctype html><html><head><title>Frame</title></head>
+<body>frame</body></html>"""
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # silence the test server
@@ -146,6 +173,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, SCENARIO_C.encode(), "text/html; charset=utf-8")
         elif path == "/scenario-d":
             self._send(200, SCENARIO_D.encode(), "text/html; charset=utf-8")
+        elif path == "/scenario-a-refresh":
+            self._send(439, SCENARIO_A_1.encode(), "text/html; charset=utf-8")
+        elif path == "/scenario-a-2":
+            self._send(200, SCENARIO_A_2.encode(), "text/html; charset=utf-8")
+        elif path == "/scenario-e":
+            self._send(200, SCENARIO_E.encode(), "text/html; charset=utf-8")
+        elif path == "/iframe-page":
+            self._send(200, IFRAME_PAGE.encode(), "text/html; charset=utf-8")
+        elif path == "/captcha.js":
+            self._send(200, b"window.captcha = true;", "application/javascript")
         elif path == "/api/xhr":
             self._send(429, b"too many", "text/plain")
         elif path == "/403":
@@ -470,6 +507,7 @@ def main() -> int:
                                 "page_state_timeline",
                                 "security_checks",
                                 "http_429_events",
+                                "browser_fingerprint",
                             )
                         ),
                         str(sorted(payload)),
@@ -531,7 +569,15 @@ def main() -> int:
                     context = browser.new_context()
                     page = context.new_page()
                     session.attach(context, page)
+                    session.log_environment(
+                        pw,
+                        browser,
+                        {"viewport": {"width": 1280, "height": 720}},
+                        True,
+                        "test-agent",
+                    )
                     page.goto(BASE + path, wait_until="load")
+                    session.snapshot(page, "after_goto")
                     page.wait_for_timeout(wait_ms)
                     session.snapshot(page, "after_wait")
                     payload = session.diagnostics_payload()
@@ -667,6 +713,431 @@ def main() -> int:
                     ),
                     str([item.get("cards") for item in d["page_state_timeline"]]),
                 )
+
+                # M — DBG-2 extended scenarios and counters.
+                a = run_scenario("/scenario-a-refresh", wait_ms=3500)
+                summary = a["navigation_summary"]
+                check(
+                    "M-A: two main documents",
+                    len(a["document_responses"]) == 2,
+                    str(a["document_responses"]),
+                )
+                check(
+                    "M-A: statuses 439 then 200",
+                    [item["status"] for item in a["document_responses"]]
+                    == [439, 200],
+                    str([item["status"] for item in a["document_responses"]]),
+                )
+                check(
+                    "M-A: initial 439",
+                    summary["initial_http_status"] == 439,
+                    str(summary),
+                )
+                check(
+                    "M-A: final 200",
+                    summary["final_http_status"] == 200,
+                    str(summary),
+                )
+                check(
+                    "M-A: two navigations",
+                    summary["main_navigation_count"] == 2,
+                    str(summary),
+                )
+                check(
+                    "M-A: document_navigation",
+                    summary["transition_kind"] == "document_navigation",
+                    str(summary),
+                )
+                check(
+                    "M-A: 50 cards in timeline",
+                    any(
+                        item.get("cards") == 50
+                        for item in a["page_state_timeline"]
+                    ),
+                    str([item.get("cards") for item in a["page_state_timeline"]]),
+                )
+                check(
+                    "M-A: auxiliary 429",
+                    any(
+                        item["type"] in ("xhr", "fetch")
+                        for item in a["http_429_events"]
+                    ),
+                    str(a["http_429_events"]),
+                )
+                check(
+                    "M-A: environment present",
+                    bool(a.get("environment"))
+                    and bool(a["environment"].get("python")),
+                    str(a.get("environment")),
+                )
+                check(
+                    "M-A: network events present",
+                    len(a["network_events"]["items"]) > 0,
+                    str(a["network_events"].get("dropped")),
+                )
+                check(
+                    "M-A: counters consistent",
+                    a["summary"]["resources"]
+                    == a["summary"]["responses"]
+                    + a["summary"]["request_failed"],
+                    str(a["summary"]),
+                )
+                if a["cdp"]["available"]:
+                    check(
+                        "M-A: cdp initiator recorded",
+                        any(
+                            item.get("initiator")
+                            for item in a["network_events"]["items"]
+                        ),
+                        str(a["cdp"]["events"][:2]),
+                    )
+                else:
+                    check(
+                        "M-A: cdp unavailable recorded",
+                        a["cdp"]["error"] is not None,
+                        str(a["cdp"]),
+                    )
+
+                b = run_scenario("/scenario-b")
+                check(
+                    "M-B: single main document",
+                    len(b["document_responses"]) == 1,
+                    str(b["document_responses"]),
+                )
+                check(
+                    "M-B: 429",
+                    b["navigation_summary"]["initial_http_status"] == 429,
+                    str(b["navigation_summary"]),
+                )
+                check(
+                    "M-B: no cards",
+                    all(
+                        (item.get("cards") or 0) == 0
+                        for item in b["page_state_timeline"]
+                    ),
+                    str([item.get("cards") for item in b["page_state_timeline"]]),
+                )
+                check(
+                    "M-B: security script recorded",
+                    bool(b["security_checks"])
+                    and any(
+                        "captcha.js" in url
+                        for url in b["security_checks"][0]["scripts"]
+                    ),
+                    str(b["security_checks"]),
+                )
+
+                c = run_scenario("/scenario-c")
+                check(
+                    "M-C: redirect chain",
+                    bool(c["navigation_summary"]["redirect_chain"]),
+                    str(c["navigation_summary"]),
+                )
+                check(
+                    "M-C: one navigation",
+                    c["navigation_summary"]["main_navigation_count"] == 1,
+                    str(c["navigation_summary"]),
+                )
+                check(
+                    "M-C: redirect count",
+                    c["navigation_summary"]["redirect_count"] == 1,
+                    str(c["navigation_summary"]),
+                )
+
+                d = run_scenario("/scenario-d")
+                check(
+                    "M-D: history_api",
+                    d["navigation_summary"]["transition_kind"] == "history_api",
+                    str(d["navigation_summary"]),
+                )
+                check(
+                    "M-D: one main document",
+                    len(d["document_responses"]) == 1,
+                    str(d["document_responses"]),
+                )
+
+                e = run_scenario("/scenario-e")
+                check(
+                    "M-E: one main navigation",
+                    e["navigation_summary"]["main_navigation_count"] == 1,
+                    str(e["navigation_summary"]),
+                )
+                check(
+                    "M-E: subframe document recorded",
+                    len(e["subframe_documents"]) == 1,
+                    str(e["subframe_documents"]),
+                )
+                check(
+                    "M-E: by_type document counts iframe",
+                    e["summary"]["by_type"].get("document") == 2,
+                    str(e["summary"]["by_type"]),
+                )
+                check(
+                    "M-E: document_responses main only",
+                    len(e["document_responses"]) == 1,
+                    str(e["document_responses"]),
+                )
+
+                # WebSocket: open/close and frame counts, no content.
+                class FakeWebSocket:
+                    def __init__(self, url):
+                        self.url = url
+                        self.handlers = {}
+
+                    def on(self, event, handler):
+                        self.handlers[event] = handler
+
+                session, _capture = make_session("run-ws")
+                ws = FakeWebSocket("wss://example.test/socket?token=secret")
+                session._on_websocket(ws)
+                ws.handlers["framesent"]("x")
+                ws.handlers["framereceived"]("y")
+                ws.handlers["close"](ws)
+                record = session.websockets[0]
+                check(
+                    "M-WS: frame counts",
+                    record["frames_sent"] == 1
+                    and record["frames_received"] == 1,
+                    str(record),
+                )
+                check(
+                    "M-WS: closed",
+                    record["closed_ms"] is not None,
+                    str(record),
+                )
+                check(
+                    "M-WS: token masked",
+                    "secret" not in record["url"],
+                    record["url"],
+                )
+
+                # Network history: first and last events survive the limit.
+                session, _capture = make_session("run-bound")
+                for index in range(1200):
+                    session._append_network_event(
+                        {"seq": index, "url": f"https://example.test/{index}"}
+                    )
+                bounded = session._bounded_network_events()
+                check(
+                    "M-bound: 1000 items",
+                    len(bounded["items"]) == 1000,
+                    str(len(bounded["items"])),
+                )
+                check(
+                    "M-bound: dropped counted",
+                    bounded["dropped"] == 200,
+                    str(bounded["dropped"]),
+                )
+                check(
+                    "M-bound: first kept",
+                    bounded["items"][0]["seq"] == 0,
+                    str(bounded["items"][0]),
+                )
+                check(
+                    "M-bound: last kept",
+                    bounded["items"][-1]["seq"] == 1199,
+                    str(bounded["items"][-1]),
+                )
+
+                # A full document load wins over a same-document navigation.
+                session, _capture = make_session("run-kind")
+                session._main_navigation_count = 2
+                session._same_document_navigations = 1
+                check(
+                    "M-kind: document wins over history_api",
+                    session._transition_kind() == "document_navigation",
+                    session._transition_kind(),
+                )
+
+                # N — DBG-2A browser fingerprint.
+                n = run_scenario("/ok")
+                fingerprint = n.get("browser_fingerprint") or {}
+                check(
+                    "N: fingerprint collected",
+                    bool(fingerprint.get("collected_at"))
+                    and fingerprint.get("collection_stage") == "after_goto",
+                    str(fingerprint.get("collection_stage")),
+                )
+                check(
+                    "N: measurement method",
+                    bool(fingerprint.get("measurement_method")),
+                    str(fingerprint.get("measurement_method")),
+                )
+                navigator = fingerprint.get("navigator") or {}
+                check(
+                    "N: navigator userAgent",
+                    bool(navigator.get("userAgent")),
+                    str(navigator.get("userAgent")),
+                )
+                check(
+                    "N: navigator platform",
+                    bool(navigator.get("platform")),
+                    str(navigator.get("platform")),
+                )
+                check(
+                    "N: navigator languages",
+                    isinstance(navigator.get("languages"), list),
+                    str(navigator.get("languages")),
+                )
+                check(
+                    "N: navigator webdriver is bool",
+                    isinstance(navigator.get("webdriver"), bool),
+                    str(navigator.get("webdriver")),
+                )
+                screen = fingerprint.get("screen") or {}
+                check(
+                    "N: screen size",
+                    (screen.get("width") or 0) > 0
+                    and (screen.get("height") or 0) > 0,
+                    str(screen),
+                )
+                check(
+                    "N: devicePixelRatio",
+                    (screen.get("devicePixelRatio") or 0) > 0,
+                    str(screen.get("devicePixelRatio")),
+                )
+                locale = fingerprint.get("locale") or {}
+                check(
+                    "N: locale timezone",
+                    bool(locale.get("timeZone")),
+                    str(locale),
+                )
+                webgl = fingerprint.get("webgl") or {}
+                check(
+                    "N: webgl available",
+                    webgl.get("available") is True,
+                    str(webgl.get("available")),
+                )
+                check(
+                    "N: webgl renderer",
+                    bool(webgl.get("renderer")),
+                    str(webgl.get("renderer")),
+                )
+                check(
+                    "N: webgl extensions",
+                    isinstance(webgl.get("extensions"), list),
+                    str(type(webgl.get("extensions"))),
+                )
+                check(
+                    "N: webgl max texture size",
+                    (webgl.get("maxTextureSize") or 0) > 0,
+                    str(webgl.get("maxTextureSize")),
+                )
+                canvas = fingerprint.get("canvas") or {}
+                check(
+                    "N: canvas available",
+                    canvas.get("available") is True
+                    and canvas.get("toDataURL") is True,
+                    str(canvas),
+                )
+                check(
+                    "N: canvas measurement hash",
+                    (canvas.get("measurement") or {}).get("status") == "ok"
+                    and bool((canvas.get("measurement") or {}).get("hash")),
+                    str(canvas.get("measurement")),
+                )
+                audio = fingerprint.get("audio") or {}
+                check(
+                    "N: audio context available",
+                    audio.get("audioContext") is True,
+                    str(audio.get("audioContext")),
+                )
+                check(
+                    "N: audio measurement checksum",
+                    (audio.get("measurement") or {}).get("status") == "ok"
+                    and (audio.get("measurement") or {}).get("checksum")
+                    is not None,
+                    str(audio.get("measurement")),
+                )
+                fonts = fingerprint.get("fonts") or {}
+                check(
+                    "N: fonts detected list",
+                    isinstance(fonts.get("detected"), list),
+                    str(fonts.get("detected")),
+                )
+                capabilities = fingerprint.get("api_capabilities") or {}
+                check(
+                    "N: api capabilities",
+                    bool(capabilities)
+                    and all(
+                        value in ("available", "unavailable", "error")
+                        for value in capabilities.values()
+                    ),
+                    str(capabilities),
+                )
+                headers = fingerprint.get("http_headers") or {}
+                check(
+                    "N: safe headers present",
+                    bool(headers)
+                    and set(headers).issubset(
+                        set(browser_fingerprint.SAFE_HEADERS)
+                    ),
+                    str(sorted(headers)),
+                )
+                check(
+                    "N: no cookie or authorization headers",
+                    "cookie" not in headers and "authorization" not in headers,
+                    str(sorted(headers)),
+                )
+                check(
+                    "N: tls status recorded",
+                    (fingerprint.get("tls") or {}).get("status")
+                    in ("ok", "unsupported"),
+                    str(fingerprint.get("tls")),
+                )
+                check(
+                    "N: tls fingerprint unsupported",
+                    (fingerprint.get("tls_fingerprint") or {}).get("status")
+                    == "unsupported",
+                    str(fingerprint.get("tls_fingerprint")),
+                )
+                check(
+                    "N: tcp unsupported",
+                    (fingerprint.get("tcp") or {}).get("status")
+                    == "unsupported",
+                    str(fingerprint.get("tcp")),
+                )
+                environment = n.get("environment") or {}
+                check(
+                    "N: environment gpu",
+                    isinstance(environment.get("gpu"), dict),
+                    str(environment.get("gpu")),
+                )
+                check(
+                    "N: environment launch args",
+                    isinstance(environment.get("launch_args"), list),
+                    str(environment.get("launch_args")),
+                )
+
+                # Disabled mode collects nothing.
+                session, _capture = make_session("run-fp-off")
+                session.enabled = False
+                context = browser.new_context()
+                page = context.new_page()
+                session.attach(context, page)
+                page.goto(BASE + "/ok", wait_until="load")
+                page.wait_for_timeout(200)
+                session.snapshot(page, "after_goto")
+                payload = session.diagnostics_payload()
+                check(
+                    "N: disabled fingerprint empty",
+                    payload.get("browser_fingerprint") == {},
+                    str(payload.get("browser_fingerprint")),
+                )
+                context.close()
+
+                # A failed measurement is recorded, not raised.
+                context = browser.new_context()
+                page = context.new_page()
+                page.goto(BASE + "/ok", wait_until="load")
+                page.close()
+                broken = browser_fingerprint.collect(page, "after_close")
+                check(
+                    "N: measurement error recorded",
+                    bool(broken.get("collection_errors")),
+                    str(broken.get("collection_errors")),
+                )
+                context.close()
             finally:
                 browser.close()
     finally:

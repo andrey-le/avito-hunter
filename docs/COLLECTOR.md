@@ -678,9 +678,23 @@ Super-Debug не меняет навигацию, User-Agent, прокси и и
 
 В `super_debug_<run_id>.json` добавлены разделы:
 
+- `environment` — ОС, архитектура, Python, Playwright, Chromium, путь к
+  браузеру, headless/headed, User-Agent, viewport, locale, timezone,
+  `proxy_index` (без адреса и учётных данных);
+- `network_events` — все запросы и ответы: `seq`, URL, метод, тип, frame,
+  `is_main_document`, время, статус, длительность, `redirected_from`,
+  `initiator` (из CDP, если доступен); при переполнении сохраняются первые и
+  последние события, а `dropped` показывает, сколько отброшено;
+- `subframe_documents` — документы вложенных фреймов; они не увеличивают
+  `main_navigation_count`;
+- `websockets` — URL, время открытия/закрытия и количество кадров без
+  содержимого;
+- `cdp` — `available`, `error` и события `Network.requestWillBeSent`
+  (initiator), `Page.frameNavigated` (type), `Page.navigatedWithinDocument`;
 - `navigation_summary` — `initial_http_status`, `final_http_status`,
   `main_navigation_count`, `redirect_count`, `final_url`, `transition_kind`,
-  `document_statuses`, `same_document_navigations`, `cards_after_security`;
+  `document_statuses`, `same_document_navigations`, `cards_after_security`,
+  `redirect_chain`, `subframe_document_count`, `cdp_available`;
 - `navigation_history` — каждая навигация основного фрейма с `kind`
   (`document` или `same_document`), временем и связанным document-запросом;
 - `document_responses` — все ответы основного документа: URL, метод, статус,
@@ -691,7 +705,56 @@ Super-Debug не меняет навигацию, User-Agent, прокси и и
   во время ожидания;
 - `security_checks` — заголовок, URL, элементы проверки, связанные скрипты и
   их статусы;
-- `http_429_events` — каждый 429 с типом (`document`, `xhr`, `fetch`, `other`).
+- `http_429_events` — каждый 429 с типом (`document`, `iframe`, `xhr`,
+  `fetch`, `other`), frame и признаком основного документа.
+
+Счётчики в `summary`: `requests` — зарегистрированные запросы, `responses` —
+полученные ответы, `request_failed` — запросы с ошибкой, `in_flight` —
+запросы без завершённого события на момент снимка, `resources` — завершённые
+записи ресурсов (`responses + request_failed`). `by_type` считает все
+ресурсы, включая iframe и редирект-хопы, поэтому может быть больше
+`document_responses`, где только основной документ.
+
+### Browser fingerprint (DBG-2A)
+
+Раздел `browser_fingerprint` собирается один раз за запуск, после первой
+навигации, и содержит:
+
+- `navigator` — userAgent, platform, userAgentData (Client Hints), language,
+  languages, webdriver, hardwareConcurrency, deviceMemory, maxTouchPoints,
+  cookieEnabled, onLine, vendor, product, productSub, doNotTrack;
+- `screen` — размеры, avail*, colorDepth, pixelDepth, inner/outer, DPR,
+  orientation, visibilityState;
+- `locale` — locale, timeZone, calendar, numberingSystem;
+- `hardware` — hardwareConcurrency, deviceMemory, `navigator.connection`;
+- `webgl` — available, webgl2, vendor, renderer, version, GLSL, расширения,
+  MAX_TEXTURE_SIZE, MAX_RENDERBUFFER_SIZE, debug vendor/renderer;
+- `canvas` — доступность API и измерение на отдельном canvas (только хэш);
+- `audio` — AudioContext/OfflineAudioContext и измерение (только контрольная
+  сумма, без аудиоданных);
+- `fonts` — Font Loading API, `document.fonts`, небольшой фиксированный набор
+  обнаруженных шрифтов;
+- `api_capabilities` — WebAssembly, Web Workers, Service Workers, IndexedDB,
+  localStorage, sessionStorage, WebSocket, WebRTC (`available`/`unavailable`/
+  `error`);
+- `http_headers` — только безопасный набор (Accept, Accept-Language,
+  Accept-Encoding, Sec-CH-UA*, Sec-Fetch-*); cookies и Authorization не
+  копируются;
+- `network` — protocol, remote IP/port, cache/service worker из CDP;
+- `tls` — protocol, cipher, key exchange, issuer, validity из CDP
+  `securityDetails`;
+- `tls_fingerprint` — `unsupported`: Playwright/CDP не отдаёт ClientHello,
+  JA3/JA4 не вычисляется;
+- `tcp` — `unsupported`: MSS, window scale и TCP options недоступны без
+  packet capture.
+
+Служебные поля: `collected_at`, `collection_stage`, `measurement_method`,
+`collection_errors`. В `environment` добавлены `launch_args`, `gpu`,
+`process_arch` и `system_libraries` (последнее — `unsupported`).
+
+Значения не подменяются и не нормализуются; недоступные API помечаются
+`null`/`unsupported` с причиной. Дополнительных запросов к Avito не
+выполняется.
 
 `transition_kind` принимает значения `document_navigation`, `http_redirect`,
 `history_api`, `js_rendered`, `dom_update`, `unknown`. HTTP 439 не считается

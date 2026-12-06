@@ -2170,6 +2170,8 @@ def main() -> int:
                         context_kwargs,
                         headless,
                         actual_user_agent,
+                        proxy_index=args.proxy_index,
+                        launch_args=launch_kwargs.get("args"),
                     )
                     super_debug_session.attach(context, page)
 
