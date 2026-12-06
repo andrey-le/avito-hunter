@@ -38,6 +38,7 @@ from playwright.sync_api import sync_playwright
 
 import avito_db
 import app_time
+import browser_diagnostics
 import log_context
 import proxy_manager
 from block_detection import classify_block
@@ -1228,6 +1229,7 @@ def collect_page(
     debug_dom: bool = False,
     reference: datetime | None = None,
     logger: logging.Logger | None = None,
+    session: Any | None = None,
 ) -> dict[str, Any]:
     """Collect one page and return its records plus diagnostics."""
     reference = reference or app_time.now(app_time.load_timezone(None))
@@ -1327,6 +1329,8 @@ def collect_page(
             initial_status,
             _time.monotonic() - goto_started,
         )
+        if session is not None:
+            session.snapshot(page, "after_goto")
 
         try:
             page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 20000))
@@ -1345,6 +1349,8 @@ def collect_page(
             )
 
         page.wait_for_timeout(wait_ms)
+        if session is not None:
+            session.snapshot(page, "after_cards_wait")
 
         html_path, png_path = save_artifacts(page, results_dir, page_number)
         result["html_path"] = str(html_path)
@@ -1412,6 +1418,20 @@ def collect_page(
         _log_page_diagnosis(
             logger, url, final_status, block_reason, visibility["cards"]
         )
+        if session is not None:
+            diagnostic_kind = browser_diagnostics.classify_diagnostic_block(
+                final_status, errors, [], visibility["cards"]
+            )
+            logger.info(
+                "super_debug block_kind=%s http_status=%s cards=%s "
+                "blocked=%s reason=%s",
+                diagnostic_kind,
+                final_status,
+                visibility["cards"],
+                result["blocked"],
+                browser_diagnostics.sanitize_text(block_reason or ""),
+            )
+            session.snapshot(page, "after_block_check")
 
         page_title = page.title()
         result["page_title"] = page_title
@@ -1557,6 +1577,8 @@ def collect_page(
             result["complete"],
             result["skipped"],
         )
+        if session is not None:
+            session.snapshot(page, "after_extraction")
 
         next_locator = page.locator(PAGINATION_NEXT_SELECTOR)
         if next_locator.count():
@@ -1892,6 +1914,14 @@ def main() -> int:
         help="Диагностический режим: показать окно Chromium (по умолчанию headless)",
     )
     parser.add_argument(
+        "--super-debug",
+        action="store_true",
+        help=(
+            "Super-Debug: подробная диагностика ресурсов, JavaScript, "
+            "сетевых запросов и событий страницы (DBG-1)"
+        ),
+    )
+    parser.add_argument(
         "--user-agent",
         default="",
         help="Переопределить User-Agent браузера (пусто — стандартный)",
@@ -1984,6 +2014,7 @@ def main() -> int:
     search_name = None
     scan_started_at = None
     scan_finished_at = None
+    super_debug_session = None
     scan_state: dict[str, Any] = {
         "finished": False,
         "status": "failed",
@@ -2002,6 +2033,10 @@ def main() -> int:
     try:
         db_conn = avito_db.connect(db_path)
         avito_db.init_db(db_conn)
+        browser_settings = avito_db.get_browser_settings(db_conn)
+        super_debug_enabled = bool(
+            args.super_debug or browser_settings["super_debug_enabled"]
+        )
         proxy_settings = avito_db.get_proxy_settings(db_conn)
         proxy_entries = proxy_manager.parse_proxy_list(
             proxy_settings["list_text"]
@@ -2066,6 +2101,22 @@ def main() -> int:
     print(f"Результаты: {results_dir}")
     print(f"Страниц: до {max_pages}")
 
+    if super_debug_enabled:
+        # Super-Debug implies DEBUG for the collector logger so resource and
+        # console records are visible; the rest of the app keeps its level.
+        logging.getLogger("avito_collector").setLevel(logging.DEBUG)
+        super_debug_session = browser_diagnostics.SuperDebugSession(
+            run_logger,
+            run_id,
+            search_id,
+            search_name,
+            source,
+            enabled=True,
+        )
+        run_logger.info(
+            "super_debug enabled search_id=%s source=%s", search_id, source
+        )
+
     try:
         run_logger.info("stage=playwright_prepare")
         with sync_playwright() as pw:
@@ -2094,9 +2145,10 @@ def main() -> int:
                         return 7
                     raise
                 run_logger.info("stage=browser_launched")
-                context = browser.new_context(
-                    **browser_context_kwargs(args.user_agent, proxy_entry)
+                context_kwargs = browser_context_kwargs(
+                    args.user_agent, proxy_entry
                 )
+                context = browser.new_context(**context_kwargs)
                 page = context.new_page()
                 page.set_default_timeout(args.timeout_ms)
                 run_logger.info("stage=page_created")
@@ -2107,6 +2159,15 @@ def main() -> int:
                 except PlaywrightError:
                     actual_user_agent = args.user_agent or ""
                 print(f"User-Agent: {actual_user_agent}", flush=True)
+                if super_debug_session is not None:
+                    super_debug_session.log_environment(
+                        pw,
+                        browser,
+                        context_kwargs,
+                        headless,
+                        actual_user_agent,
+                    )
+                    super_debug_session.attach(context, page)
 
                 visited_urls: set[str] = set()
                 seen_ids: set[str] = set()
@@ -2136,6 +2197,7 @@ def main() -> int:
                         wait_ms=args.wait_ms,
                         debug_dom=args.debug_dom,
                         reference=app_time.now(tz),
+                        session=super_debug_session,
                     )
                     page_result["user_agent"] = actual_user_agent
                     page_result["browser_mode"] = (
@@ -2929,6 +2991,22 @@ def main() -> int:
                     print(f"ОШИБКА ЗАПИСИ SEARCH_RUN: {exc}", file=sys.stderr)
         if db_conn is not None:
             db_conn.close()
+        if super_debug_session is not None:
+            try:
+                payload = super_debug_session.diagnostics_payload()
+                diagnostics_dir.mkdir(parents=True, exist_ok=True)
+                target = diagnostics_dir / f"super_debug_{run_id}.json"
+                target.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                run_logger.info(
+                    "super_debug diagnostics_file=%s", target
+                )
+            except Exception as exc:
+                run_logger.warning(
+                    "super_debug diagnostics write failed: %s", exc
+                )
         run_logger.info(
             "collector finished status=%s errors=%s",
             scan_state.get("status"),

@@ -2730,6 +2730,9 @@ BROWSER_MANUAL_TIMEOUT_DEFAULT = 600
 # 0 disables the pause and keeps the normal interval.
 BROWSER_CAPTCHA_PAUSE_DEFAULT = 0
 BROWSER_CAPTCHA_PAUSE_MAX = 1440
+# Super-Debug browser diagnostics (stage DBG-1).  Off by default: it writes
+# detailed resource/console records and can noticeably grow the logs.
+BROWSER_SUPER_DEBUG_DEFAULT = False
 
 # Proxy settings (stage NET-1).
 PROXY_MODE_DEFAULT = "direct"
@@ -3040,6 +3043,9 @@ def get_browser_settings(conn: sqlite3.Connection) -> dict[str, Any]:
             "browser_captcha_pause_minutes",
             BROWSER_CAPTCHA_PAUSE_DEFAULT,
         ),
+        "super_debug_enabled": _setting_bool(
+            conn, "browser_super_debug_enabled"
+        ),
     }
 
 
@@ -3050,6 +3056,7 @@ def set_browser_settings(
     visible: bool | None = None,
     manual_timeout_seconds: int | None = None,
     captcha_pause_minutes: int | None = None,
+    super_debug_enabled: bool | None = None,
 ) -> dict[str, Any]:
     """Validate and persist the experimental browser settings."""
     current = get_browser_settings(conn)
@@ -3079,6 +3086,8 @@ def set_browser_settings(
                 f"{BROWSER_CAPTCHA_PAUSE_MAX}"
             )
         current["captcha_pause_minutes"] = number
+    if super_debug_enabled is not None:
+        current["super_debug_enabled"] = bool(super_debug_enabled)
     now = utcnow()
     with conn:
         _upsert_app_setting(
@@ -3103,6 +3112,12 @@ def set_browser_settings(
             conn,
             "browser_captcha_pause_minutes",
             str(current["captcha_pause_minutes"]),
+            now,
+        )
+        _upsert_app_setting(
+            conn,
+            "browser_super_debug_enabled",
+            "1" if current["super_debug_enabled"] else "0",
             now,
         )
     return get_browser_settings(conn)

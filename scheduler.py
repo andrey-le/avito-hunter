@@ -307,6 +307,7 @@ def collector_command(
     timezone_name: str | None = None,
     run_id: str | None = None,
     source: str | None = None,
+    super_debug: bool = False,
 ) -> list[str]:
     """Build the collector subprocess command.
 
@@ -334,6 +335,8 @@ def collector_command(
         command.extend(["--timezone", str(timezone_name)])
     if not headless:
         command.append("--show-browser")
+    if super_debug:
+        command.append("--super-debug")
     if user_agent:
         command.extend(["--user-agent", user_agent])
     if manual_timeout_seconds is not None:
@@ -505,6 +508,7 @@ def _run_collector_impl(
         timezone_name=timezone_name,
         run_id=run_id,
         source=source,
+        super_debug=bool(browser["super_debug_enabled"]),
     )
     run_logger.debug("collector command=%s", command)
     log_path = collector_log_path or COLLECTOR_LOG_PATH

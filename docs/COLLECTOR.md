@@ -630,6 +630,50 @@ DOM могут расходиться.
 попадают в `scan_history`, `scheduler.log` и Telegram: ошибки проходят через
 `proxy_manager.sanitize_proxy_text()`.
 
+## Super-Debug (DBG-1)
+
+Расширенная диагностика браузера для сравнения окружений (Windows, Linux,
+Docker AMD64/ARM64). Включается в «Настройки» → «Экспериментальные» →
+«Super-Debug — расширенная диагностика браузера» (`browser_super_debug_enabled`,
+по умолчанию выключено). Настройка сохраняется в базе и применяется ко всем
+запускам collector — плановым и ручным.
+
+Что записывается в лог collector (`scheduler_collector.log`,
+`docker compose logs`):
+
+- окружение: ОС, архитектура, Python, Playwright, Chromium, путь к браузеру,
+  headless/headed, User-Agent, viewport, locale, timezone, прокси (без
+  учётных данных);
+- ресурсы: URL, тип, HTTP-статус, длительность, размер, результат; ошибки
+  загрузки — отдельно и без ограничения;
+- JavaScript: каждый загруженный скрипт, включая динамически добавленные;
+- сеть: запросы, ответы, `requestfailed`, отмены и перенаправления;
+- консоль: `console.error`/`warning` — всегда, `log`/`info`/`debug` — в режиме
+  Super-Debug;
+- исключения страницы (`pageerror`) со stack trace;
+- жизненный цикл: создание страницы, навигация, DOMContentLoaded, load,
+  снимки после навигации, ожидания карточек, проверки блокировки и извлечения;
+- `block_kind`: `http_403`, `http_429`, `captcha`, `timeout`, `dns_error`,
+  `network_error`, `js_error`, `no_cards`, `unknown`.
+
+Снимок страницы (`super_debug snapshot`) содержит URL, title, `readyState`,
+количество карточек, скриптов, запросов и ошибок. Итоговый JSON пишется в
+`results/diagnostics/super_debug_<run_id>.json` (ограничен по размеру).
+
+Фильтрация по запуску: все строки содержат `[run=<run_id>]`, поэтому
+`grep 'run=a81f92c1' scheduler_collector.log` показывает только этот запуск.
+
+Ограничения объёма: ресурсы — до 400 записей на запуск, консоль — до 200,
+тексты обрезаются до 500 символов; остальное агрегируется в `super_debug
+summary`. Ротация логов — общая (`log_max_bytes`, `log_backup_count`).
+
+Безопасность: cookies, заголовки, тела запросов и ответов не пишутся;
+`user:password@` удаляется из URL, секретные query-параметры (`token`, `key`,
+`password`, `session` и т.п.) маскируются как `REDACTED`.
+
+Super-Debug не меняет навигацию, User-Agent, прокси и извлечение карточек и не
+является средством обхода защиты.
+
 ## Ограничения
 
 - Одна страница за запуск; пагинация не используется.

@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""Tests for the Super-Debug browser diagnostics (DBG-1).
+
+A local HTTP server provides mock pages: successful and failing scripts,
+dynamically added scripts, console messages, a JavaScript exception, HTTP 403
+and 429, and a page without cards.  No request ever reaches Avito.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+import avito_db  # noqa: E402
+import browser_diagnostics  # noqa: E402
+import log_context  # noqa: E402
+import scheduler as scheduler_module  # noqa: E402
+import web_app  # noqa: E402
+
+DB_PATH = Path(__file__).parent / "_test_super_debug.db"
+PORT = 8796
+BASE = f"http://127.0.0.1:{PORT}"
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, condition: bool, details: str = "") -> None:
+    RESULTS.append((name, bool(condition), details))
+    print(("PASS" if condition else "FAIL"), name, details)
+
+
+def remove_db(path: Path) -> None:
+    for item in (
+        path,
+        path.with_name(path.name + "-wal"),
+        path.with_name(path.name + "-shm"),
+        path.with_suffix(".lock"),
+    ):
+        item.unlink(missing_ok=True)
+
+
+OK_PAGE = """<!doctype html>
+<html><head><title>Super Debug Page</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/script-ok.js"></script>
+<script src="/script-fail.js"></script>
+</head><body>
+<div data-marker="item">card one</div>
+<div data-marker="item">card two</div>
+<img src="/image.png" alt="x">
+<script>
+  console.log("hello log");
+  console.warn("hello warning");
+  console.error("hello error");
+  setTimeout(function () { throw new Error("boom"); }, 0);
+  var s = document.createElement("script");
+  s.src = "/dynamic.js";
+  document.body.appendChild(s);
+</script>
+</body></html>"""
+
+NO_CARDS_PAGE = """<!doctype html>
+<html><head><title>No cards</title></head><body><p>empty</p></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # silence the test server
+        pass
+
+    def _send(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?")[0]
+        if path == "/ok":
+            self._send(200, OK_PAGE.encode(), "text/html; charset=utf-8")
+        elif path == "/no-cards":
+            self._send(200, NO_CARDS_PAGE.encode(), "text/html; charset=utf-8")
+        elif path == "/403":
+            self._send(403, b"forbidden", "text/plain")
+        elif path == "/429":
+            self._send(429, b"too many", "text/plain")
+        elif path == "/script-ok.js":
+            self._send(200, b"window.ok = true;", "application/javascript")
+        elif path == "/dynamic.js":
+            self._send(200, b"window.dynamic = true;", "application/javascript")
+        elif path == "/style.css":
+            self._send(200, b"body { color: #000; }", "text/css")
+        elif path == "/image.png":
+            self._send(200, b"\x89PNG\r\n\x1a\n", "image/png")
+        else:
+            self._send(404, b"not found", "text/plain")
+
+
+class Capture(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def make_session(run_id: str = "run-test") -> tuple[object, Capture]:
+    logger = logging.getLogger("super_debug_test")
+    logger.handlers.clear()
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    capture = Capture()
+    logger.addHandler(capture)
+    adapter = log_context.context_logger(
+        logger, log_context.RunContext(run_id, 1, "manual", "collector")
+    )
+    session = browser_diagnostics.SuperDebugSession(
+        adapter, run_id, 1, "test search", "manual"
+    )
+    return session, capture
+
+
+def main() -> int:
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    time.sleep(0.2)
+
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                # A — enabled: resources, scripts, console, errors, lifecycle.
+                session, capture = make_session()
+                context = browser.new_context()
+                page = context.new_page()
+                session.attach(context, page)
+                page.goto(BASE + "/ok", wait_until="load")
+                page.wait_for_timeout(600)
+                session.snapshot(page, "after_load")
+                summary = session.summary()
+
+                types = {item["type"] for item in session.resources}
+                check("A: document resource", "document" in types, str(types))
+                check("A: script resource", "script" in types, str(types))
+                check("A: stylesheet resource", "stylesheet" in types, str(types))
+                check("A: image resource", "image" in types, str(types))
+                script_urls = [item["url"] for item in session.scripts]
+                check(
+                    "A: successful script recorded",
+                    any("script-ok.js" in url for url in script_urls),
+                    str(script_urls),
+                )
+                check(
+                    "A: dynamic script recorded",
+                    any("dynamic.js" in url for url in script_urls),
+                    str(script_urls),
+                )
+                failed = [item for item in session.failed_resources]
+                check(
+                    "A: failed script recorded",
+                    any(
+                        "script-fail.js" in item["url"]
+                        and item["status"] == 404
+                        for item in failed
+                    ),
+                    str(failed),
+                )
+                console_types = {item["type"] for item in session.console_errors}
+                check(
+                    "A: console error recorded",
+                    "error" in console_types,
+                    str(console_types),
+                )
+                check(
+                    "A: console warning recorded",
+                    "warning" in console_types,
+                    str(console_types),
+                )
+                check(
+                    "A: page error recorded",
+                    any("boom" in item["message"] for item in session.page_errors),
+                    str(session.page_errors),
+                )
+                events = {item["event"] for item in session.lifecycle}
+                check(
+                    "A: lifecycle events",
+                    {"page_created", "domcontentloaded", "load"} <= events,
+                    str(events),
+                )
+                check(
+                    "A: snapshot recorded",
+                    any(item["stage"] == "after_load" for item in session.snapshots),
+                    str(session.snapshots),
+                )
+                check(
+                    "A: snapshot has cards",
+                    any(item.get("cards") == 2 for item in session.snapshots),
+                    str(session.snapshots),
+                )
+                check(
+                    "A: summary counts",
+                    summary["requests"] > 0 and summary["scripts"] >= 3,
+                    str(summary),
+                )
+                check(
+                    "A: run_id on every record",
+                    all(
+                        getattr(record, "run_id", None) == "run-test"
+                        for record in capture.records
+                    ),
+                    str(
+                        [
+                            getattr(record, "run_id", None)
+                            for record in capture.records[:5]
+                        ]
+                    ),
+                )
+                check(
+                    "A: super_debug lines present",
+                    any(
+                        "super_debug" in record.getMessage()
+                        for record in capture.records
+                    ),
+                )
+                context.close()
+
+                # B — disabled: no handlers, no records.
+                session, capture = make_session("run-off")
+                session.enabled = False
+                context = browser.new_context()
+                page = context.new_page()
+                session.attach(context, page)
+                page.goto(BASE + "/ok", wait_until="load")
+                page.wait_for_timeout(300)
+                session.snapshot(page, "after_load")
+                summary = session.summary()
+                check("B: disabled summary empty", summary == {}, str(summary))
+                check(
+                    "B: disabled writes nothing",
+                    not any(
+                        "super_debug" in record.getMessage()
+                        for record in capture.records
+                    ),
+                )
+                context.close()
+
+                # C — HTTP 403 and 429 block kinds.
+                for path, expected in (("/403", "http_403"), ("/429", "http_429")):
+                    session, capture = make_session(f"run-{expected}")
+                    context = browser.new_context()
+                    page = context.new_page()
+                    session.attach(context, page)
+                    response = page.goto(BASE + path, wait_until="load")
+                    status = response.status if response else None
+                    kind = browser_diagnostics.classify_diagnostic_block(
+                        status, [], [], 0
+                    )
+                    check(
+                        f"C: {path} block kind",
+                        kind == expected,
+                        f"{status} {kind}",
+                    )
+                    context.close()
+
+                # D — no cards.
+                session, capture = make_session("run-no-cards")
+                context = browser.new_context()
+                page = context.new_page()
+                session.attach(context, page)
+                page.goto(BASE + "/no-cards", wait_until="load")
+                page.wait_for_timeout(200)
+                snapshot = session.snapshot(page, "after_load")
+                kind = browser_diagnostics.classify_diagnostic_block(
+                    200, [], [], snapshot.get("cards") or 0
+                )
+                check("D: no cards block kind", kind == "no_cards", kind)
+                context.close()
+
+                # E — many resources are capped, errors are not lost.
+                session, capture = make_session("run-many")
+                context = browser.new_context()
+                page = context.new_page()
+                session.attach(context, page)
+                page.goto(BASE + "/ok", wait_until="load")
+                page.wait_for_timeout(300)
+                for index in range(browser_diagnostics.MAX_RESOURCE_LOGS + 20):
+                    session._record_resource(
+                        {
+                            "url": f"https://example.test/{index}.js",
+                            "type": "script",
+                            "method": "GET",
+                            "status": 200,
+                            "duration_ms": 1,
+                            "size": 10,
+                            "result": "ok",
+                        }
+                    )
+                summary = session.summary()
+                check(
+                    "E: resource log capped",
+                    len(session.resources) <= browser_diagnostics.MAX_RESOURCE_LOGS,
+                    str(len(session.resources)),
+                )
+                check(
+                    "E: suppressed counted",
+                    summary["suppressed_resources"] > 0,
+                    str(summary),
+                )
+                context.close()
+
+                # J — end-to-end collector run with Super-Debug.
+                remove_db(DB_PATH)
+                conn = avito_db.connect(DB_PATH)
+                avito_db.init_db(conn)
+                avito_db.create_search(conn, "super-debug", BASE + "/ok", 60)
+                conn.close()
+                work = Path(tempfile.mkdtemp(prefix="sd-run-"))
+                env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+                command = [
+                    sys.executable,
+                    str(ROOT / "public_search_probe.py"),
+                    "--search-id",
+                    "1",
+                    "--db-path",
+                    str(DB_PATH),
+                    "--run-id",
+                    "sdtest",
+                    "--super-debug",
+                    "--results-dir",
+                    str(work / "results"),
+                    "--diagnostics-dir",
+                    str(work / "diagnostics"),
+                    "--timeout-ms",
+                    "15000",
+                    "--wait-ms",
+                    "300",
+                ]
+                proc = subprocess.run(
+                    command,
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                    env=env,
+                )
+                output = (proc.stdout or "") + (proc.stderr or "")
+                check(
+                    "J: collector finished",
+                    proc.returncode in (0, 5),
+                    f"exit={proc.returncode} {output[-300:]}",
+                )
+                check(
+                    "J: environment logged",
+                    "super_debug environment" in output,
+                    output[-500:],
+                )
+                check(
+                    "J: resource logged",
+                    "super_debug resource" in output,
+                    output[-500:],
+                )
+                check(
+                    "J: snapshot logged",
+                    "super_debug snapshot" in output,
+                    output[-500:],
+                )
+                check(
+                    "J: summary logged",
+                    "super_debug summary" in output,
+                    output[-500:],
+                )
+                check(
+                    "J: run_id on super_debug lines",
+                    "[run=sdtest]" in output,
+                    output[-500:],
+                )
+                diagnostics = list((work / "diagnostics").glob("super_debug_*.json"))
+                check(
+                    "J: diagnostics file written",
+                    len(diagnostics) == 1,
+                    str(diagnostics),
+                )
+                if diagnostics:
+                    payload = json.loads(
+                        diagnostics[0].read_text(encoding="utf-8")
+                    )
+                    check(
+                        "J: diagnostics payload",
+                        payload.get("run_id") == "sdtest"
+                        and payload.get("summary", {}).get("requests", 0) > 0,
+                        str(payload.get("summary")),
+                    )
+                shutil.rmtree(work, ignore_errors=True)
+
+                # K — the same run without Super-Debug stays quiet.
+                remove_db(DB_PATH)
+                conn = avito_db.connect(DB_PATH)
+                avito_db.init_db(conn)
+                avito_db.create_search(conn, "quiet", BASE + "/ok", 60)
+                conn.close()
+                work = Path(tempfile.mkdtemp(prefix="sd-quiet-"))
+                command = [
+                    sys.executable,
+                    str(ROOT / "public_search_probe.py"),
+                    "--search-id",
+                    "1",
+                    "--db-path",
+                    str(DB_PATH),
+                    "--results-dir",
+                    str(work / "results"),
+                    "--diagnostics-dir",
+                    str(work / "diagnostics"),
+                    "--timeout-ms",
+                    "15000",
+                    "--wait-ms",
+                    "300",
+                ]
+                proc = subprocess.run(
+                    command,
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                    env=env,
+                )
+                output = (proc.stdout or "") + (proc.stderr or "")
+                matches = [
+                    line for line in output.splitlines() if "super_debug " in line
+                ]
+                check(
+                    "K: no super_debug lines when off",
+                    not matches,
+                    str(matches[:3]),
+                )
+                check(
+                    "K: no diagnostics file when off",
+                    not list((work / "diagnostics").glob("super_debug_*.json")),
+                )
+                shutil.rmtree(work, ignore_errors=True)
+                remove_db(DB_PATH)
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # F — URL sanitizing.
+    masked = browser_diagnostics.sanitize_url(
+        "https://user:pass@example.test/path?token=secret&q=router&session=abc"
+    )
+    check("F: userinfo removed", "user:pass@" not in masked, masked)
+    check("F: token masked", "token=REDACTED" in masked, masked)
+    check("F: session masked", "session=REDACTED" in masked, masked)
+    check("F: normal param kept", "q=router" in masked, masked)
+
+    # G — settings API and persistence.
+    remove_db(DB_PATH)
+    conn = avito_db.connect(DB_PATH)
+    avito_db.init_db(conn)
+    defaults = avito_db.get_browser_settings(conn)
+    check(
+        "G: default off",
+        defaults["super_debug_enabled"] is False,
+        str(defaults),
+    )
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    response = client.put(
+        "/api/settings/browser", json={"super_debug_enabled": True}
+    )
+    check("G: save 200", response.status_code == 200, response.text)
+    check(
+        "G: saved",
+        response.json()["super_debug_enabled"] is True,
+        response.text,
+    )
+    check(
+        "G: persisted",
+        avito_db.get_browser_settings(conn)["super_debug_enabled"] is True,
+    )
+    response = client.put(
+        "/api/settings/browser", json={"captcha_pause_minutes": 30}
+    )
+    check(
+        "G: partial save keeps flag",
+        response.json()["super_debug_enabled"] is True,
+        response.text,
+    )
+    conn.close()
+    remove_db(DB_PATH)
+
+    # H — the scheduler forwards the flag to the collector.
+    command = scheduler_module.collector_command(
+        1, DB_PATH, super_debug=True
+    )
+    check("H: --super-debug forwarded", "--super-debug" in command, str(command))
+    command = scheduler_module.collector_command(1, DB_PATH)
+    check(
+        "H: flag absent by default",
+        "--super-debug" not in command,
+        str(command),
+    )
+
+    # I — the UI exposes the toggle.
+    html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    check("I: toggle in template", 'id="browser-super-debug"' in html)
+    check(
+        "I: description in template",
+        "расширенная диагностика браузера" in html,
+    )
+    check("I: JS loads the flag", "super_debug_enabled" in js)
+    check("I: JS saves the flag", "browser-super-debug" in js)
+
+    failed = [item for item in RESULTS if not item[1]]
+    print(f"\nИТОГО: {len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
+    if failed:
+        print("FAILED:")
+        for name, _, details in failed:
+            print(" -", name, details)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
