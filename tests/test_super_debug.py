@@ -84,6 +84,37 @@ OK_PAGE = """<!doctype html>
 NO_CARDS_PAGE = """<!doctype html>
 <html><head><title>No cards</title></head><body><p>empty</p></body></html>"""
 
+SCENARIO_A = """<!doctype html><html><head>
+<title>Доступ ограничен: проверка безопасности</title></head><body>
+<div id="check">Доступ ограничен: проверка безопасности</div>
+<script>
+setTimeout(function () {
+  document.title = "Обычная выдача";
+  document.body.innerHTML = Array.from({length: 50}, function (_, i) {
+    return '<div data-marker="item">card ' + i + '</div>';
+  }).join('');
+  fetch('/api/xhr').catch(function () {});
+}, 800);
+</script></body></html>"""
+
+SCENARIO_B = """<!doctype html><html><head>
+<title>Доступ ограничен: проблема с IP</title></head><body>
+<p>Доступ ограничен: проблема с IP</p></body></html>"""
+
+SCENARIO_C = """<!doctype html><html><head><title>Выдача</title></head><body>
+<div data-marker="item">card one</div>
+<div data-marker="item">card two</div></body></html>"""
+
+SCENARIO_D = """<!doctype html><html><head><title>SPA</title></head><body>
+<div id="app"></div>
+<script>
+setTimeout(function () {
+  history.pushState({}, "", "/scenario-d/listing");
+  document.getElementById("app").innerHTML =
+    '<div data-marker="item">card</div>';
+}, 800);
+</script></body></html>"""
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # silence the test server
@@ -102,6 +133,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, OK_PAGE.encode(), "text/html; charset=utf-8")
         elif path == "/no-cards":
             self._send(200, NO_CARDS_PAGE.encode(), "text/html; charset=utf-8")
+        elif path == "/scenario-a":
+            self._send(439, SCENARIO_A.encode(), "text/html; charset=utf-8")
+        elif path == "/scenario-b":
+            self._send(429, SCENARIO_B.encode(), "text/html; charset=utf-8")
+        elif path == "/scenario-c":
+            self.send_response(302)
+            self.send_header("Location", "/scenario-c-final")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/scenario-c-final":
+            self._send(200, SCENARIO_C.encode(), "text/html; charset=utf-8")
+        elif path == "/scenario-d":
+            self._send(200, SCENARIO_D.encode(), "text/html; charset=utf-8")
+        elif path == "/api/xhr":
+            self._send(429, b"too many", "text/plain")
         elif path == "/403":
             self._send(403, b"forbidden", "text/plain")
         elif path == "/429":
@@ -413,6 +459,21 @@ def main() -> int:
                         and payload.get("summary", {}).get("requests", 0) > 0,
                         str(payload.get("summary")),
                     )
+                    check(
+                        "J: navigation sections present",
+                        all(
+                            key in payload
+                            for key in (
+                                "navigation_summary",
+                                "navigation_history",
+                                "document_responses",
+                                "page_state_timeline",
+                                "security_checks",
+                                "http_429_events",
+                            )
+                        ),
+                        str(sorted(payload)),
+                    )
                 shutil.rmtree(work, ignore_errors=True)
 
                 # K — the same run without Super-Debug stays quiet.
@@ -461,6 +522,151 @@ def main() -> int:
                 )
                 shutil.rmtree(work, ignore_errors=True)
                 remove_db(DB_PATH)
+
+                # L — DBG-2 navigation scenarios.
+                def run_scenario(path: str, wait_ms: int = 2500) -> dict:
+                    session, _capture = make_session(
+                        "run-" + path.strip("/").replace("/", "-")
+                    )
+                    context = browser.new_context()
+                    page = context.new_page()
+                    session.attach(context, page)
+                    page.goto(BASE + path, wait_until="load")
+                    page.wait_for_timeout(wait_ms)
+                    session.snapshot(page, "after_wait")
+                    payload = session.diagnostics_payload()
+                    context.close()
+                    return payload
+
+                a = run_scenario("/scenario-a")
+                summary = a["navigation_summary"]
+                check(
+                    "L-A: initial 439",
+                    summary["initial_http_status"] == 439,
+                    str(summary),
+                )
+                check(
+                    "L-A: final 439 without a new document",
+                    summary["final_http_status"] == 439,
+                    str(summary),
+                )
+                check(
+                    "L-A: one main navigation",
+                    summary["main_navigation_count"] == 1,
+                    str(summary),
+                )
+                check(
+                    "L-A: js_rendered transition",
+                    summary["transition_kind"] == "js_rendered",
+                    str(summary),
+                )
+                check(
+                    "L-A: 50 cards in the timeline",
+                    any(
+                        item.get("cards") == 50
+                        for item in a["page_state_timeline"]
+                    ),
+                    str([item.get("cards") for item in a["page_state_timeline"]]),
+                )
+                check(
+                    "L-A: auxiliary 429 recorded",
+                    any(
+                        item["type"] in ("xhr", "fetch")
+                        for item in a["http_429_events"]
+                    ),
+                    str(a["http_429_events"]),
+                )
+                check(
+                    "L-A: security check recorded",
+                    bool(a["security_checks"]),
+                    str(a["security_checks"]),
+                )
+                check(
+                    "L-A: document responses recorded",
+                    len(a["document_responses"]) >= 1,
+                    str(a["document_responses"]),
+                )
+
+                b = run_scenario("/scenario-b")
+                summary = b["navigation_summary"]
+                check(
+                    "L-B: initial 429",
+                    summary["initial_http_status"] == 429,
+                    str(summary),
+                )
+                check(
+                    "L-B: final 429",
+                    summary["final_http_status"] == 429,
+                    str(summary),
+                )
+                check(
+                    "L-B: no cards",
+                    all(
+                        (item.get("cards") or 0) == 0
+                        for item in b["page_state_timeline"]
+                    ),
+                    str([item.get("cards") for item in b["page_state_timeline"]]),
+                )
+                check(
+                    "L-B: security check recorded",
+                    bool(b["security_checks"]),
+                    str(b["security_checks"]),
+                )
+
+                c = run_scenario("/scenario-c")
+                summary = c["navigation_summary"]
+                check(
+                    "L-C: redirect counted",
+                    summary["redirect_count"] >= 1,
+                    str(summary),
+                )
+                check(
+                    "L-C: http_redirect transition",
+                    summary["transition_kind"] == "http_redirect",
+                    str(summary),
+                )
+                check(
+                    "L-C: final 200",
+                    summary["final_http_status"] == 200,
+                    str(summary),
+                )
+                check(
+                    "L-C: two document responses",
+                    len(c["document_responses"]) >= 2,
+                    str(c["document_responses"]),
+                )
+                check(
+                    "L-C: cards 2",
+                    any(
+                        item.get("cards") == 2
+                        for item in c["page_state_timeline"]
+                    ),
+                    str([item.get("cards") for item in c["page_state_timeline"]]),
+                )
+
+                d = run_scenario("/scenario-d")
+                summary = d["navigation_summary"]
+                check(
+                    "L-D: history_api transition",
+                    summary["transition_kind"] == "history_api",
+                    str(summary),
+                )
+                check(
+                    "L-D: same-document navigation",
+                    any(
+                        item["kind"] == "same_document"
+                        for item in d["navigation_history"]
+                    ),
+                    str(d["navigation_history"]),
+                )
+                check(
+                    "L-D: cards 1",
+                    any(
+                        item.get("cards") == 1
+                        for item in d["page_state_timeline"]
+                    ),
+                    str([item.get("cards") for item in d["page_state_timeline"]]),
+                )
             finally:
                 browser.close()
     finally:

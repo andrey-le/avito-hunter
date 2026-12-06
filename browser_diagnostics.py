@@ -26,6 +26,56 @@ MAX_CONSOLE_LOGS = 200
 MAX_TEXT_LENGTH = 500
 MAX_URL_LENGTH = 300
 MAX_SNAPSHOT_ITEMS = 50
+# DBG-2 limits: the navigation timeline is bounded like the rest of the JSON.
+MAX_NAVIGATION_ITEMS = 50
+MAX_DOCUMENT_ITEMS = 50
+MAX_TIMELINE_ITEMS = 100
+MAX_SECURITY_ITEMS = 20
+MAX_429_ITEMS = 50
+MAX_POLL_SNAPSHOTS = 40
+POLL_INTERVAL_MS = 500
+
+# Markers used only to recognise a security-check page in diagnostics.
+SECURITY_TITLE_MARKERS = (
+    "доступ ограничен",
+    "проверка безопасности",
+    "проблема с ip",
+    "подтвердите",
+    "captcha",
+    "firewall",
+)
+SECURITY_URL_MARKERS = ("captcha", "blocked", "firewall", "/login")
+SECURITY_SCRIPT_MARKERS = ("captcha", "firewall", "challenge", "bot")
+SECURITY_ELEMENTS_JS = (
+    "iframe[src*='captcha'], [id*='captcha'], [class*='captcha'], "
+    "[data-marker*='captcha'], [class*='firewall'], [id*='firewall']"
+)
+LISTING_CONTAINER_JS = (
+    "[data-marker='items-list'], [data-marker='page-title'], .items-list, "
+    "[data-marker='catalog'], [data-marker='items']"
+)
+
+SNAPSHOT_JS = """() => {
+  const cards = Array.from(document.querySelectorAll('[data-marker="item"]'));
+  const visible = cards.filter((el) => {
+    const rect = el.getBoundingClientRect();
+    return el.offsetParent !== null && rect.height > 0;
+  }).length;
+  const container = document.querySelector("__CONTAINER__");
+  const security = document.querySelectorAll("__SECURITY__").length;
+  return {
+    url: location.href,
+    title: document.title,
+    ready: document.readyState,
+    cards: cards.length,
+    visible: visible,
+    container: Boolean(container),
+    security: security,
+    scripts: document.scripts.length,
+  };
+}""".replace("__CONTAINER__", LISTING_CONTAINER_JS).replace(
+    "__SECURITY__", SECURITY_ELEMENTS_JS
+)
 
 SENSITIVE_PARAMS = frozenset(
     {
@@ -160,6 +210,29 @@ class SuperDebugSession:
         self.snapshots: list[dict[str, Any]] = []
         self.counts: Counter[str] = Counter()
         self.scripts: list[dict[str, Any]] = []
+        # DBG-2: navigation and page-state history.
+        self.page: Any | None = None
+        self.document_responses: list[dict[str, Any]] = []
+        self.navigation_history: list[dict[str, Any]] = []
+        self.page_state_timeline: list[dict[str, Any]] = []
+        self.security_checks: list[dict[str, Any]] = []
+        self.http_429_events: list[dict[str, Any]] = []
+        self._document_seq = 0
+        self._navigation_seq = 0
+        self._pending_document_seq: int | None = None
+        self._last_document_status: int | None = None
+        self._last_document_url: str | None = None
+        self._redirect_count = 0
+        self._same_document_navigations = 0
+        self._main_navigation_count = 0
+        self._last_title: str | None = None
+        self._security_seen = False
+        self._title_change_seen = False
+        self._container_seen = False
+        self._first_card_seen = False
+        self._cards_seen = False
+        self._cards_after_security = False
+        self._collector_result: dict[str, Any] = {}
 
     # -- environment ---------------------------------------------------
     def log_environment(
@@ -237,6 +310,7 @@ class SuperDebugSession:
         """Attach handlers to the browser context and the page."""
         if not self.enabled:
             return
+        self.page = page
         context.on("request", self._on_request)
         context.on("response", self._on_response)
         context.on("requestfailed", self._on_request_failed)
@@ -249,11 +323,40 @@ class SuperDebugSession:
         self._lifecycle("page_created", url=sanitize_url(page.url))
 
     # -- event handlers ------------------------------------------------
+    def _is_main_document(self, request: Any) -> bool:
+        try:
+            if request.resource_type != "document":
+                return False
+            if self.page is None:
+                return True
+            return request.frame == self.page.main_frame
+        except Exception:
+            return False
+
     def _on_request(self, request: Any) -> None:
         try:
             self._request_started[id(request)] = time.monotonic()
             self.counts["requests"] += 1
             self.counts[f"request:{request.resource_type}"] += 1
+            if self._is_main_document(request):
+                # A redirect hop is a new Request object but the same
+                # navigation: only the first request of the chain counts.
+                try:
+                    redirected = request.redirected_from
+                except Exception:
+                    redirected = None
+                if redirected is None:
+                    self._document_seq += 1
+                    self._pending_document_seq = self._document_seq
+                    self._main_navigation_count += 1
+                self.logger.info(
+                    "super_debug document_request seq=%s method=%s "
+                    "redirected=%s url=%s",
+                    self._document_seq,
+                    request.method,
+                    bool(redirected),
+                    sanitize_url(request.url),
+                )
         except Exception:
             pass
 
@@ -278,8 +381,81 @@ class SuperDebugSession:
                 "result": "ok" if response.status < 400 else "http_error",
             }
             self._record_resource(record)
+            if self._is_main_document(request):
+                self._record_document_response(
+                    request, response, started, duration_ms
+                )
+            if int(response.status) == 429:
+                self._record_429(request, response)
         except Exception:
             pass
+
+    def _record_document_response(
+        self,
+        request: Any,
+        response: Any,
+        started: float | None,
+        duration_ms: int | None,
+    ) -> None:
+        redirected_from = None
+        try:
+            previous = request.redirected_from
+            redirected_from = sanitize_url(previous.url) if previous else None
+        except Exception:
+            pass
+        if redirected_from:
+            self._redirect_count += 1
+        status = int(response.status)
+        record = {
+            "seq": self._document_seq,
+            "url": sanitize_url(response.url),
+            "method": request.method,
+            "status": status,
+            "resource_type": "document",
+            "started_ms": (
+                int((started - self.started) * 1000) if started else None
+            ),
+            "finished_ms": self._elapsed_ms(),
+            "duration_ms": duration_ms,
+            "redirected_from": redirected_from,
+            "is_main_navigation": True,
+            "navigation_seq": self._navigation_seq + 1,
+        }
+        self.document_responses.append(record)
+        self._last_document_status = status
+        self._last_document_url = record["url"]
+        self.logger.info(
+            "super_debug document_response seq=%s status=%s duration_ms=%s "
+            "redirected_from=%s url=%s",
+            record["seq"],
+            status,
+            duration_ms,
+            redirected_from or "-",
+            record["url"],
+        )
+
+    def _record_429(self, request: Any, response: Any) -> None:
+        resource_type = request.resource_type
+        if resource_type == "document":
+            kind = "document"
+        elif resource_type in ("xhr", "fetch"):
+            kind = resource_type
+        else:
+            kind = "other"
+        record = {
+            "elapsed_ms": self._elapsed_ms(),
+            "url": sanitize_url(response.url),
+            "type": kind,
+            "resource_type": resource_type,
+            "status": 429,
+        }
+        self.http_429_events.append(record)
+        self.logger.warning(
+            "super_debug http_429 type=%s url=%s elapsed_ms=%s",
+            kind,
+            record["url"],
+            record["elapsed_ms"],
+        )
 
     def _on_request_failed(self, request: Any) -> None:
         try:
@@ -301,6 +477,27 @@ class SuperDebugSession:
                 "error": sanitize_text(failure),
             }
             self._record_resource(record)
+            if self._is_main_document(request):
+                self.document_responses.append(
+                    {
+                        "seq": self._document_seq,
+                        "url": sanitize_url(request.url),
+                        "method": request.method,
+                        "status": None,
+                        "resource_type": "document",
+                        "started_ms": (
+                            int((started - self.started) * 1000)
+                            if started
+                            else None
+                        ),
+                        "finished_ms": self._elapsed_ms(),
+                        "duration_ms": duration_ms,
+                        "redirected_from": None,
+                        "is_main_navigation": True,
+                        "navigation_seq": self._navigation_seq + 1,
+                        "error": sanitize_text(failure),
+                    }
+                )
         except Exception:
             pass
 
@@ -391,16 +588,46 @@ class SuperDebugSession:
 
     def _on_frame_navigated(self, frame: Any) -> None:
         try:
-            if frame == frame.page.main_frame:
-                self._lifecycle("framenavigated", url=sanitize_url(frame.url))
+            if frame != frame.page.main_frame:
+                return
+            url = sanitize_url(frame.url)
+            if url.startswith("about:"):
+                return
+            document_seq = self._pending_document_seq
+            if document_seq is not None:
+                kind = "document"
+                self._pending_document_seq = None
+            else:
+                kind = "same_document"
+                self._same_document_navigations += 1
+            self._navigation_seq += 1
+            record = {
+                "seq": self._navigation_seq,
+                "url": url,
+                "elapsed_ms": self._elapsed_ms(),
+                "kind": kind,
+                "document_seq": document_seq,
+                "status": self._last_document_status,
+            }
+            self.navigation_history.append(record)
+            self._lifecycle("framenavigated", url=url)
+            self.logger.info(
+                "super_debug navigation seq=%s kind=%s document_seq=%s url=%s",
+                record["seq"],
+                kind,
+                document_seq,
+                url,
+            )
         except Exception:
             pass
 
     def _on_dom_content_loaded(self, page: Any) -> None:
         self._lifecycle("domcontentloaded", url=sanitize_url(page.url))
+        self.snapshot(page, "after_domcontentloaded")
 
     def _on_load(self, page: Any) -> None:
         self._lifecycle("load", url=sanitize_url(page.url))
+        self.snapshot(page, "after_load")
 
     def _on_crash(self, page: Any) -> None:
         self.counts["crashes"] += 1
@@ -422,15 +649,7 @@ class SuperDebugSession:
         if not self.enabled:
             return {}
         try:
-            state = page.evaluate(
-                """() => ({
-                    url: location.href,
-                    title: document.title,
-                    ready: document.readyState,
-                    cards: document.querySelectorAll('[data-marker="item"]').length,
-                    scripts: document.scripts.length,
-                })"""
-            )
+            state = page.evaluate(SNAPSHOT_JS)
         except Exception as exc:
             state = {"error": sanitize_text(exc)}
         record = {
@@ -440,25 +659,216 @@ class SuperDebugSession:
             "title": sanitize_text(state.get("title") or "", 200),
             "ready": state.get("ready"),
             "cards": state.get("cards"),
+            "visible_cards": state.get("visible"),
+            "listing_container": bool(state.get("container")),
+            "security_elements": state.get("security"),
             "scripts": state.get("scripts"),
+            "main_status": self._last_document_status,
             "requests": self.counts["requests"],
             "resources": self.counts["resources"],
             "errors": len(self.failed_resources) + len(self.page_errors),
         }
         self.snapshots.append(record)
+        self.page_state_timeline.append(record)
         self.logger.info(
             "super_debug snapshot stage=%s url=%s title=%s ready=%s cards=%s "
-            "scripts=%s requests=%s errors=%s",
+            "visible=%s container=%s security=%s status=%s requests=%s "
+            "errors=%s",
             record["stage"],
             record["url"],
             record["title"],
             record["ready"],
             record["cards"],
-            record["scripts"],
+            record["visible_cards"],
+            record["listing_container"],
+            record["security_elements"],
+            record["main_status"],
             record["requests"],
             record["errors"],
         )
+        self._detect_transitions(record)
         return record
+
+    def poll(
+        self,
+        page: Any,
+        duration_ms: int,
+        interval_ms: int = POLL_INTERVAL_MS,
+    ) -> None:
+        """Wait while taking passive snapshots (no scripts are injected)."""
+        if not self.enabled:
+            page.wait_for_timeout(duration_ms)
+            return
+        deadline = time.monotonic() + max(0, int(duration_ms)) / 1000
+        index = 0
+        while index < MAX_POLL_SNAPSHOTS:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            page.wait_for_timeout(
+                min(interval_ms, max(1, int(remaining * 1000)))
+            )
+            self.snapshot(page, f"poll_{index}")
+            index += 1
+
+    def _detect_transitions(self, record: dict[str, Any]) -> None:
+        title = (record.get("title") or "").lower()
+        cards = int(record.get("cards") or 0)
+        security = int(record.get("security_elements") or 0)
+        security_title = any(
+            marker in title for marker in SECURITY_TITLE_MARKERS
+        )
+        if (security or security_title) and not self._security_seen:
+            self._security_seen = True
+            security_scripts = [
+                item
+                for item in self.scripts
+                if any(
+                    marker in item["url"].lower()
+                    for marker in SECURITY_SCRIPT_MARKERS
+                )
+            ]
+            self.security_checks.append(
+                {
+                    "elapsed_ms": record["elapsed_ms"],
+                    "url": record["url"],
+                    "title": record["title"],
+                    "elements": security,
+                    "scripts": [item["url"] for item in security_scripts],
+                    "statuses": [item["status"] for item in security_scripts],
+                }
+            )
+            self.logger.warning(
+                "super_debug security_check title=%s elements=%s url=%s",
+                record["title"],
+                security,
+                record["url"],
+            )
+            self._append_stage(record, "after_security_check")
+        if (
+            self._last_title is not None
+            and record.get("title")
+            and record["title"] != self._last_title
+            and not self._title_change_seen
+        ):
+            self._title_change_seen = True
+            self._append_stage(record, "after_title_change")
+        if record.get("listing_container") and not self._container_seen:
+            self._container_seen = True
+            self._append_stage(record, "after_listing_container")
+        if cards > 0 and not self._first_card_seen:
+            self._first_card_seen = True
+            self._cards_seen = True
+            if self._security_seen:
+                self._cards_after_security = True
+            self._append_stage(record, "after_first_card")
+        if record.get("title"):
+            self._last_title = record["title"]
+
+    def _append_stage(self, record: dict[str, Any], stage: str) -> None:
+        copy = dict(record)
+        copy["stage"] = stage
+        self.page_state_timeline.append(copy)
+        self.logger.info(
+            "super_debug snapshot stage=%s elapsed_ms=%s cards=%s title=%s",
+            stage,
+            copy["elapsed_ms"],
+            copy.get("cards"),
+            copy.get("title"),
+        )
+
+    def merge_page_result(self, result: dict[str, Any]) -> None:
+        """Merge the collector's per-page document data into the session."""
+        if not self.enabled:
+            return
+        self._collector_result = {
+            "initial_http_status": result.get("initial_http_status"),
+            "final_http_status": result.get("http_status"),
+            "document_statuses": result.get("document_statuses") or [],
+            "http_439_observed": result.get("http_439_observed"),
+            "http_439_interpretation": result.get("http_439_interpretation"),
+            "http_429_observed": result.get("http_429_observed"),
+            "blocked": result.get("blocked"),
+            "block_reason": result.get("block_reason"),
+            "block_kind": result.get("block_kind"),
+            "cards_in_dom": result.get("cards_in_dom"),
+            "final_url": result.get("final_url"),
+        }
+        known = {
+            (item.get("url"), item.get("status"))
+            for item in self.document_responses
+        }
+        for item in result.get("document_responses") or []:
+            key = (sanitize_url(item.get("url")), item.get("status"))
+            if key in known:
+                continue
+            self.document_responses.append(
+                {
+                    "seq": None,
+                    "url": key[0],
+                    "method": "GET",
+                    "status": item.get("status"),
+                    "resource_type": "document",
+                    "started_ms": None,
+                    "finished_ms": None,
+                    "duration_ms": None,
+                    "redirected_from": (
+                        sanitize_url(item.get("redirected_from"))
+                        if item.get("redirected_from")
+                        else None
+                    ),
+                    "is_main_navigation": True,
+                    "navigation_seq": None,
+                    "source": "collector",
+                }
+            )
+
+    def navigation_summary(self) -> dict[str, Any]:
+        """Return the navigation summary for the diagnostics JSON."""
+        if not self.enabled:
+            return {}
+        initial = (
+            self.document_responses[0].get("status")
+            if self.document_responses
+            else None
+        )
+        final = (
+            self.document_responses[-1].get("status")
+            if self.document_responses
+            else None
+        )
+        collector = self._collector_result
+        if collector.get("initial_http_status") is not None:
+            initial = collector["initial_http_status"]
+        if collector.get("final_http_status") is not None:
+            final = collector["final_http_status"]
+        return {
+            "initial_http_status": initial,
+            "final_http_status": final,
+            "main_navigation_count": self._main_navigation_count,
+            "redirect_count": self._redirect_count,
+            "final_url": self._last_document_url
+            or collector.get("final_url"),
+            "transition_kind": self._transition_kind(),
+            "document_statuses": [
+                item.get("status") for item in self.document_responses
+            ],
+            "same_document_navigations": self._same_document_navigations,
+            "cards_after_security": self._cards_after_security,
+        }
+
+    def _transition_kind(self) -> str:
+        if self._redirect_count > 0:
+            return "http_redirect"
+        if self._same_document_navigations > 0:
+            return "history_api"
+        if self._main_navigation_count > 1:
+            return "document_navigation"
+        if self._cards_after_security:
+            return "js_rendered"
+        if self._cards_seen:
+            return "dom_update"
+        return "unknown"
 
     # -- summary -------------------------------------------------------
     def summary(self) -> dict[str, Any]:
@@ -486,11 +896,16 @@ class SuperDebugSession:
             "suppressed_resources": self._suppressed_resources,
             "suppressed_console": self._suppressed_console,
             "snapshots": len(self.snapshots),
+            "main_navigation_count": self._main_navigation_count,
+            "redirect_count": self._redirect_count,
+            "http_429_events": len(self.http_429_events),
+            "security_checks": len(self.security_checks),
         }
         self.logger.info(
             "super_debug summary run_id=%s duration_ms=%s requests=%s "
             "resources=%s scripts=%s failed=%s console_errors=%s "
-            "page_errors=%s suppressed_resources=%s suppressed_console=%s",
+            "page_errors=%s suppressed_resources=%s suppressed_console=%s "
+            "navigations=%s redirects=%s http_429=%s security_checks=%s",
             summary["run_id"],
             summary["duration_ms"],
             summary["requests"],
@@ -501,6 +916,10 @@ class SuperDebugSession:
             summary["page_errors"],
             summary["suppressed_resources"],
             summary["suppressed_console"],
+            summary["main_navigation_count"],
+            summary["redirect_count"],
+            summary["http_429_events"],
+            summary["security_checks"],
         )
         return summary
 
@@ -512,6 +931,19 @@ class SuperDebugSession:
             "search_name": self.search_name,
             "source": self.source,
             "summary": self.summary(),
+            "navigation_summary": self.navigation_summary(),
+            "navigation_history": self.navigation_history[
+                -MAX_NAVIGATION_ITEMS:
+            ],
+            "document_responses": self.document_responses[
+                -MAX_DOCUMENT_ITEMS:
+            ],
+            "page_state_timeline": self.page_state_timeline[
+                -MAX_TIMELINE_ITEMS:
+            ],
+            "security_checks": self.security_checks[-MAX_SECURITY_ITEMS:],
+            "http_429_events": self.http_429_events[-MAX_429_ITEMS:],
+            "collector": self._collector_result,
             "snapshots": self.snapshots[-MAX_SNAPSHOT_ITEMS:],
             "failed_resources": self.failed_resources[:MAX_SNAPSHOT_ITEMS],
             "console_errors": self.console_errors[:MAX_SNAPSHOT_ITEMS],

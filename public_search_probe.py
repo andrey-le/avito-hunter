@@ -1348,9 +1348,11 @@ def collect_page(
                 initial_status,
             )
 
-        page.wait_for_timeout(wait_ms)
         if session is not None:
+            session.poll(page, wait_ms)
             session.snapshot(page, "after_cards_wait")
+        else:
+            page.wait_for_timeout(wait_ms)
 
         html_path, png_path = save_artifacts(page, results_dir, page_number)
         result["html_path"] = str(html_path)
@@ -1588,6 +1590,8 @@ def collect_page(
 
         result["final_url"] = page.url
         result["page_title"] = page.title()
+        if session is not None:
+            session.merge_page_result(result)
         return result
 
     except PlaywrightTimeoutError as exc:

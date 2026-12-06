@@ -674,6 +674,35 @@ summary`. Ротация логов — общая (`log_max_bytes`, `log_backup
 Super-Debug не меняет навигацию, User-Agent, прокси и извлечение карточек и не
 является средством обхода защиты.
 
+### Навигации и состояния страницы (DBG-2)
+
+В `super_debug_<run_id>.json` добавлены разделы:
+
+- `navigation_summary` — `initial_http_status`, `final_http_status`,
+  `main_navigation_count`, `redirect_count`, `final_url`, `transition_kind`,
+  `document_statuses`, `same_document_navigations`, `cards_after_security`;
+- `navigation_history` — каждая навигация основного фрейма с `kind`
+  (`document` или `same_document`), временем и связанным document-запросом;
+- `document_responses` — все ответы основного документа: URL, метод, статус,
+  время начала/завершения, длительность, `redirected_from`, номер навигации;
+- `page_state_timeline` — снимки после навигации, DOMContentLoaded, load,
+  появления проверки, смены title, контейнера выдачи, первой карточки,
+  ожидания карточек, проверки блокировки и извлечения, плюс пассивные снимки
+  во время ожидания;
+- `security_checks` — заголовок, URL, элементы проверки, связанные скрипты и
+  их статусы;
+- `http_429_events` — каждый 429 с типом (`document`, `xhr`, `fetch`, `other`).
+
+`transition_kind` принимает значения `document_navigation`, `http_redirect`,
+`history_api`, `js_rendered`, `dom_update`, `unknown`. HTTP 439 не считается
+блокировкой: классификация учитывает итоговый статус, содержимое страницы и
+наличие карточек. 429 основного документа без выдачи — ошибка сбора; 429
+вспомогательного XHR/fetch при загруженной выдаче — предупреждение.
+
+Наблюдение пассивное: скрипты в страницу не внедряются, состояние снимается
+через `page.evaluate` в ключевых точках и с интервалом 500 мс во время
+ожидания (не более 40 снимков).
+
 ## Ограничения
 
 - Одна страница за запуск; пагинация не используется.
