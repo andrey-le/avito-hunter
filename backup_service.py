@@ -250,7 +250,16 @@ def _collect_secrets(conn: sqlite3.Connection) -> dict[str, str]:
     return payload
 
 
-def _strip_secrets(conn: sqlite3.Connection) -> None:
+def _strip_secrets(
+    conn: sqlite3.Connection, vacuum_target: Path | None = None
+) -> None:
+    """Delete stored secrets from the snapshot and rebuild it.
+
+    ``VACUUM INTO`` is used instead of plain ``VACUUM``: the latter needs a
+    writable OS temp directory, which is not guaranteed (a locked-down
+    ``%TEMP%`` makes it fail with "unable to open database file").  The target
+    file is written next to the snapshot and replaces it afterwards.
+    """
     with conn:
         conn.execute("DELETE FROM secret_settings")
         conn.execute("DELETE FROM telegram_secrets")
@@ -259,7 +268,10 @@ def _strip_secrets(conn: sqlite3.Connection) -> None:
             "UPDATE app_settings SET value = '' "
             "WHERE key IN ('proxy_list_text', 'proxy_selected')"
         )
-    conn.execute("VACUUM")
+    if vacuum_target is not None:
+        conn.execute("VACUUM INTO ?", (str(vacuum_target),))
+    else:
+        conn.execute("VACUUM")
 
 
 # ----------------------------------------------------------------------
@@ -284,15 +296,19 @@ def export_backup(
 
         conn = sqlite3.connect(str(snapshot))
         conn.row_factory = sqlite3.Row
+        vacuumed = work / "avito_hunter_vacuumed.db"
         try:
             settings = _read_settings(conn)
             proxy_configured = bool(
                 (settings.get("proxy_list_text") or "").strip()
             )
             secrets_payload = _collect_secrets(conn)
-            _strip_secrets(conn)
+            _strip_secrets(conn, vacuumed)
         finally:
             conn.close()
+        # Replace the snapshot with the rebuilt copy so deleted secrets do not
+        # survive in free pages of the archived database.
+        vacuumed.replace(snapshot)
 
         # Proxy credentials are a secret: they live only in secrets.enc.
         settings["proxy_list_text"] = ""
