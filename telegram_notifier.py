@@ -939,9 +939,12 @@ def enqueue_late_ai_scores(
     score.  When the analysis appears later, the score is delivered as a
     separate ``ai_score`` event so the user still receives it.  The unique
     ``ai_score:<avito_id>`` event key makes the function idempotent.
+
+    The follow-up is an AI notification, not a new-listing notification: it is
+    not gated by ``telegram_notify_new`` or ``notify_new_listings``.  If the
+    original fallback was already sent, the AI result is still delivered when
+    the profile's AI filters allow it.
     """
-    if not avito_db.get_telegram_settings(conn)["notify_new"]:
-        return 0
     now = now or utcnow()
     cutoff = (
         datetime.now(timezone.utc) - timedelta(days=LATE_AI_SCORE_DAYS)
@@ -985,8 +988,6 @@ def enqueue_late_ai_scores(
                 payload.get("binding_explicit"),
             )
             if binding is None:
-                continue
-            if not int(binding.get("notify_new_listings", 1)):
                 continue
             global_filter = evaluate_search_ai_filter(
                 conn, search_id, avito_id

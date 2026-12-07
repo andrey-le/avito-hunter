@@ -395,14 +395,19 @@ def _migrate_telegram_suppressed_events(conn: sqlite3.Connection) -> None:
             "SELECT * FROM telegram_suppressed_events_old"
         ).fetchall()
         for row in rows:
-            outbox = conn.execute(
-                "SELECT profile_id FROM telegram_outbox "
+            outbox_rows = conn.execute(
+                "SELECT DISTINCT profile_id FROM telegram_outbox "
                 "WHERE event_key = ? AND profile_id IS NOT NULL "
-                "ORDER BY id LIMIT 1",
+                "ORDER BY profile_id",
                 (row["event_key"],),
-            ).fetchone()
-            if outbox is not None:
-                profile_id = int(outbox["profile_id"])
+            ).fetchall()
+            if outbox_rows:
+                # A legacy marker was event-wide.  If several profiles had an
+                # outbox row for the event, keep the suppression for each of
+                # them instead of silently choosing one.
+                profile_ids = [
+                    int(item["profile_id"]) for item in outbox_rows
+                ]
             else:
                 # Without an outbox row the recipient is unknown.  A single
                 # profile is unambiguous; with several profiles keep the
@@ -410,23 +415,24 @@ def _migrate_telegram_suppressed_events(conn: sqlite3.Connection) -> None:
                 profiles = conn.execute(
                     "SELECT id FROM telegram_profiles ORDER BY id"
                 ).fetchall()
-                profile_id = (
-                    int(profiles[0]["id"]) if len(profiles) == 1 else 0
+                profile_ids = (
+                    [int(profiles[0]["id"])] if len(profiles) == 1 else [0]
                 )
-            conn.execute(
-                "INSERT OR IGNORE INTO telegram_suppressed_events("
-                "event_key, profile_id, event_type, avito_id, reason, "
-                "created_at"
-                ") VALUES(?, ?, ?, ?, ?, ?)",
-                (
-                    row["event_key"],
-                    profile_id,
-                    row["event_type"],
-                    row["avito_id"],
-                    row["reason"],
-                    row["created_at"],
-                ),
-            )
+            for profile_id in profile_ids:
+                conn.execute(
+                    "INSERT OR IGNORE INTO telegram_suppressed_events("
+                    "event_key, profile_id, event_type, avito_id, reason, "
+                    "created_at"
+                    ") VALUES(?, ?, ?, ?, ?, ?)",
+                    (
+                        row["event_key"],
+                        profile_id,
+                        row["event_type"],
+                        row["avito_id"],
+                        row["reason"],
+                        row["created_at"],
+                    ),
+                )
         conn.execute("DROP TABLE telegram_suppressed_events_old")
     conn.execute("PRAGMA user_version = 4")
 

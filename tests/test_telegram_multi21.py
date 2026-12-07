@@ -426,6 +426,116 @@ def main() -> int:
     )
     conn.close()
 
+    # A6 — ambiguous legacy markers with several profiles.
+    directory = temp_dir("tg_multi21_mig_multi_")
+    db_path = directory / "avito_hunter.db"
+    conn = avito_db.connect(db_path)
+    avito_db.init_db(conn)
+    first = avito_db.create_telegram_profile(conn, "A", "111", "111:t")
+    second = avito_db.create_telegram_profile(conn, "B", "222", "222:t")
+    third = avito_db.create_telegram_profile(conn, "C", "333", "333:t")
+    now = avito_db.utcnow()
+    with conn:
+        conn.execute("DROP TABLE telegram_suppressed_events")
+        conn.execute(
+            """
+            CREATE TABLE telegram_suppressed_events (
+                event_key TEXT PRIMARY KEY,
+                event_type TEXT NOT NULL,
+                avito_id TEXT,
+                reason TEXT,
+                created_at DATETIME NOT NULL
+            )
+            """
+        )
+        for key in (
+            "new_listing:multi",
+            "new_listing:single",
+            "new_listing:orphan",
+        ):
+            conn.execute(
+                "INSERT INTO telegram_suppressed_events("
+                "event_key, event_type, avito_id, reason, created_at"
+                ") VALUES(?, 'new_listing', ?, 'ai_score', ?)",
+                (key, key.split(":")[-1], now),
+            )
+        for key, profile_id in (
+            ("new_listing:multi", first["id"]),
+            ("new_listing:multi", second["id"]),
+            ("new_listing:single", third["id"]),
+        ):
+            conn.execute(
+                "INSERT INTO telegram_outbox("
+                "event_type, event_key, payload_json, status, attempts, "
+                "created_at, next_attempt_at, profile_id"
+                ") VALUES('new_listing', ?, '{}', 'sent', 1, ?, ?, ?)",
+                (key, now, now, profile_id),
+            )
+        conn.execute("PRAGMA user_version = 3")
+    avito_db.init_db(conn)
+    multi = conn.execute(
+        "SELECT profile_id FROM telegram_suppressed_events "
+        "WHERE event_key = 'new_listing:multi' ORDER BY profile_id"
+    ).fetchall()
+    single = conn.execute(
+        "SELECT profile_id FROM telegram_suppressed_events "
+        "WHERE event_key = 'new_listing:single' ORDER BY profile_id"
+    ).fetchall()
+    orphan = conn.execute(
+        "SELECT profile_id FROM telegram_suppressed_events "
+        "WHERE event_key = 'new_listing:orphan' ORDER BY profile_id"
+    ).fetchall()
+    check(
+        "A6: ambiguous marker copied to every outbox profile",
+        [row["profile_id"] for row in multi]
+        == [first["id"], second["id"]],
+        str([row["profile_id"] for row in multi]),
+    )
+    check(
+        "A6: single outbox profile mapped",
+        [row["profile_id"] for row in single] == [third["id"]],
+        str([row["profile_id"] for row in single]),
+    )
+    check(
+        "A6: orphan stays legacy with several profiles",
+        [row["profile_id"] for row in orphan] == [0],
+        str([row["profile_id"] for row in orphan]),
+    )
+    check(
+        "A6: multi marker blocks A and B",
+        avito_db.is_event_suppressed(conn, "new_listing:multi", first["id"])
+        and avito_db.is_event_suppressed(
+            conn, "new_listing:multi", second["id"]
+        ),
+    )
+    check(
+        "A6: multi marker does not block C",
+        not avito_db.is_event_suppressed(
+            conn, "new_listing:multi", third["id"]
+        ),
+    )
+    check(
+        "A6: single marker blocks C",
+        avito_db.is_event_suppressed(
+            conn, "new_listing:single", third["id"]
+        ),
+    )
+    check(
+        "A6: orphan does not block explicit profiles",
+        not avito_db.is_event_suppressed(
+            conn, "new_listing:orphan", first["id"]
+        ),
+    )
+    avito_db.init_db(conn)
+    check(
+        "A6: idempotent row count",
+        conn.execute(
+            "SELECT COUNT(*) FROM telegram_suppressed_events"
+        ).fetchone()[0]
+        == 4,
+    )
+    conn.close()
+
     # ------------------------------------------------------------------
     # B — late AI score re-evaluation
     # ------------------------------------------------------------------

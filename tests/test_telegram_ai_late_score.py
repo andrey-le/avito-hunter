@@ -327,7 +327,7 @@ def test_g_suppressed() -> None:
 
 
 # ----------------------------------------------------------------------
-# H — disabled new-listing notifications stop the follow-up
+# H — disabled new-listing notifications do not stop the follow-up
 # ----------------------------------------------------------------------
 def test_h_notify_new_disabled() -> None:
     conn, profile_id, search_id = setup()
@@ -344,8 +344,10 @@ def test_h_notify_new_disabled() -> None:
         add_analysis(conn, profile_id, "late-1", 48, "insufficient_data")
         client = FakeClient()
         telegram_notifier.process_outbox(conn, http_client=client)
-        check("H: no send", len(client.calls) == 0, str(len(client.calls)))
-        check("H: no event", outbox_row(conn, "ai_score:late-1") is None)
+        check("H: follow-up sent", len(client.calls) == 1, str(len(client.calls)))
+        row = outbox_row(conn, "ai_score:late-1")
+        check("H: event exists", row is not None)
+        check("H: event sent", row is not None and row["status"] == "sent")
     finally:
         conn.close()
 
@@ -391,6 +393,37 @@ def test_j_profile_min_score() -> None:
         conn.close()
 
 
+# ----------------------------------------------------------------------
+# K — per-binding new-listing switch does not stop the AI follow-up
+# ----------------------------------------------------------------------
+def test_k_binding_notify_new_disabled() -> None:
+    conn, profile_id, search_id = setup()
+    try:
+        import_listing(conn, search_id)
+        send_fallback(conn)
+        profile = avito_db.list_telegram_profiles(conn)[0]
+        avito_db.set_search_telegram_bindings(
+            conn,
+            search_id,
+            [
+                {
+                    "profile_id": profile["id"],
+                    "notify_new_listings": False,
+                    "notify_ai_analyzed": True,
+                }
+            ],
+        )
+        add_analysis(conn, profile_id, "late-1", 48, "insufficient_data")
+        client = FakeClient()
+        telegram_notifier.process_outbox(conn, http_client=client)
+        check("K: follow-up sent", len(client.calls) == 1, str(len(client.calls)))
+        row = outbox_row(conn, "ai_score:late-1")
+        check("K: event exists", row is not None)
+        check("K: event sent", row is not None and row["status"] == "sent")
+    finally:
+        conn.close()
+
+
 def main() -> int:
     test_a_fallback_without_score()
     test_b_late_score_followup()
@@ -402,6 +435,7 @@ def main() -> int:
     test_h_notify_new_disabled()
     test_i_late_low_score()
     test_j_profile_min_score()
+    test_k_binding_notify_new_disabled()
 
     failed = [item for item in RESULTS if not item[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(failed)}/{len(RESULTS)} passed")
