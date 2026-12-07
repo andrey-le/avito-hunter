@@ -200,28 +200,64 @@ def enqueue_event(
     created_at: str | None = None,
     status: str = "pending",
     next_attempt_at: str | None = None,
+    profile_ids: list[int] | None = None,
 ) -> bool:
-    """Insert an outbox row without committing; caller owns the transaction."""
+    """Insert one outbox row per Telegram profile.
+
+    ``profile_ids=None`` keeps the legacy single-row behaviour (used by
+    callers that do not know about profiles); an explicit empty list means
+    "no recipients" and inserts nothing.
+    """
     now = created_at or utcnow()
     payload = dict(payload)
     payload.setdefault("text", format_message(event_type, payload))
-    cursor = conn.execute(
-        """
-        INSERT OR IGNORE INTO telegram_outbox(
-            event_type, event_key, payload_json, status, attempts,
-            created_at, next_attempt_at
-        ) VALUES(?, ?, ?, ?, 0, ?, ?)
-        """,
-        (
-            event_type,
-            event_key,
-            json.dumps(payload, ensure_ascii=False),
-            status,
-            now,
-            next_attempt_at or now,
-        ),
-    )
-    return cursor.rowcount > 0
+    if profile_ids is None:
+        targets: list[int | None] = [None]
+    else:
+        targets = list(profile_ids)
+        if not targets:
+            return False
+    inserted = False
+    for profile_id in targets:
+        if profile_id is None:
+            # Legacy rows have no profile; keep the old one-row-per-event
+            # behaviour for callers that do not know about profiles.
+            exists = conn.execute(
+                "SELECT 1 FROM telegram_outbox "
+                "WHERE event_key = ? AND profile_id IS NULL",
+                (event_key,),
+            ).fetchone()
+            if exists is not None:
+                continue
+        cursor = conn.execute(
+            """
+            INSERT OR IGNORE INTO telegram_outbox(
+                event_type, event_key, payload_json, status, attempts,
+                created_at, next_attempt_at, profile_id
+            ) VALUES(?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            (
+                event_type,
+                event_key,
+                json.dumps(payload, ensure_ascii=False),
+                status,
+                now,
+                next_attempt_at or now,
+                profile_id,
+            ),
+        )
+        inserted = inserted or cursor.rowcount > 0
+    return inserted
+
+
+def _event_rows(
+    conn: sqlite3.Connection, base_key: str
+) -> list[sqlite3.Row]:
+    """Return all outbox rows of one logical event (all profiles)."""
+    return conn.execute(
+        "SELECT * FROM telegram_outbox WHERE event_key = ? ORDER BY id",
+        (base_key,),
+    ).fetchall()
 
 
 def _search_name(conn: sqlite3.Connection, search_id: int | None) -> str:
@@ -231,6 +267,39 @@ def _search_name(conn: sqlite3.Connection, search_id: int | None) -> str:
         "SELECT name FROM search_queries WHERE id = ?", (search_id,)
     ).fetchone()
     return row["name"] if row else "—"
+
+
+def _search_profile_ids(
+    conn: sqlite3.Connection, search_id: int | None
+) -> list[int]:
+    """Return the Telegram profiles of a search.
+
+    Explicit bindings win.  For backward compatibility a search with the
+    legacy ``telegram_enabled`` flag and no bindings uses the first (main)
+    profile, so old API clients keep their previous behaviour.
+    """
+    if search_id is None:
+        return []
+    bound = avito_db.get_search_telegram_profile_ids(conn, search_id)
+    if bound:
+        # Explicit bindings win, even when every bound profile is disabled:
+        # a disabled profile must not silently fall back to another one.
+        active = avito_db.get_active_search_telegram_profiles(
+            conn, search_id
+        )
+        return [int(profile["id"]) for profile in active]
+    row = conn.execute(
+        "SELECT telegram_enabled FROM search_queries WHERE id = ?",
+        (int(search_id),),
+    ).fetchone()
+    if row is None or int(row["telegram_enabled"] or 0) != 1:
+        return []
+    profiles = [
+        profile
+        for profile in avito_db.list_telegram_profiles(conn)
+        if profile["enabled"]
+    ]
+    return [int(profiles[0]["id"])] if profiles else []
 
 
 def _stored_ai_score(conn: sqlite3.Connection, avito_id: str) -> int | None:
@@ -603,13 +672,20 @@ def enqueue_late_ai_scores(
         if score is None:
             continue
         event_key = f"{AI_SCORE_EVENT}:{avito_id}"
-        if (
-            conn.execute(
-                "SELECT 1 FROM telegram_outbox WHERE event_key = ?",
+        profile_id = row["profile_id"]
+        if profile_id is None:
+            exists = conn.execute(
+                "SELECT 1 FROM telegram_outbox "
+                "WHERE event_key = ? AND profile_id IS NULL",
                 (event_key,),
             ).fetchone()
-            is not None
-        ):
+        else:
+            exists = conn.execute(
+                "SELECT 1 FROM telegram_outbox "
+                "WHERE event_key = ? AND profile_id = ?",
+                (event_key, int(profile_id)),
+            ).fetchone()
+        if exists is not None:
             continue
         summary = ""
         try:
@@ -632,6 +708,9 @@ def enqueue_late_ai_scores(
                     "summary": summary,
                 },
                 created_at=now,
+                profile_ids=(
+                    None if profile_id is None else [int(profile_id)]
+                ),
             )
         if created:
             enqueued += 1
@@ -655,6 +734,7 @@ def enqueue_import_events(
     settings = avito_db.get_telegram_settings(conn)
     if not settings["enabled"]:
         return
+    profile_ids = _search_profile_ids(conn, search_id)
     avito_id = str(announcement.get("id") or "")
     if not avito_id:
         return
@@ -673,11 +753,8 @@ def enqueue_import_events(
 
     if settings["notify_new"] and (existing is None or is_new_link):
         event_key = f"new_listing:{avito_id}"
-        outbox_row = conn.execute(
-            "SELECT id, status, payload_json FROM telegram_outbox "
-            "WHERE event_key = ?",
-            (event_key,),
-        ).fetchone()
+        rows = _event_rows(conn, event_key)
+        outbox_row = rows[0] if rows else None
         if outbox_row is None:
             if existing is None and avito_db.is_event_suppressed(
                 conn, event_key
@@ -717,6 +794,7 @@ def enqueue_import_events(
                             if hold
                             else observed_at
                         ),
+                        profile_ids=profile_ids,
                     )
                 else:
                     avito_db.record_suppressed_event(
@@ -754,10 +832,10 @@ def enqueue_import_events(
                     payload["text"] = format_message("new_listing", payload)
                     conn.execute(
                         "UPDATE telegram_outbox SET payload_json = ? "
-                        "WHERE id = ?",
+                        "WHERE event_key = ?",
                         (
                             json.dumps(payload, ensure_ascii=False),
-                            outbox_row["id"],
+                            event_key,
                         ),
                     )
 
@@ -787,6 +865,7 @@ def enqueue_import_events(
                 f"price_drop:{avito_id}:{old_int}:{new_int}",
                 payload,
                 created_at=observed_at,
+                profile_ids=profile_ids,
             )
 
     if (
@@ -800,6 +879,7 @@ def enqueue_import_events(
             f"reservation:{avito_id}:{observed_at}",
             base,
             created_at=observed_at,
+            profile_ids=profile_ids,
         )
 
 
@@ -814,6 +894,9 @@ def enqueue_search_error(
     if not settings["enabled"] or not settings["notify_errors"]:
         return False
     search_id = int(search["id"])
+    profile_ids = _search_profile_ids(conn, search_id)
+    if not profile_ids:
+        return False
     payload = {
         "search_name": search["name"],
         "error": error,
@@ -827,6 +910,7 @@ def enqueue_search_error(
         f"search_error:{search_id}:{scan_id or observed_at}",
         payload,
         created_at=observed_at,
+        profile_ids=profile_ids,
     )
 
 
@@ -840,6 +924,9 @@ def enqueue_http_429(
     if not settings["enabled"] or not settings["notify_429"]:
         return False
     search_id = int(search["id"])
+    profile_ids = _search_profile_ids(conn, search_id)
+    if not profile_ids:
+        return False
     bucket = observed_at[:13]
     payload = {
         "search_name": search["name"],
@@ -854,6 +941,7 @@ def enqueue_http_429(
         f"http_429:{search_id}:{bucket}",
         payload,
         created_at=observed_at,
+        profile_ids=profile_ids,
     )
 
 
@@ -1160,15 +1248,18 @@ def _insert_delivery_history(
     outbox_id: int,
     status: str,
     result: SendResult,
+    profile_id: int | None = None,
 ) -> None:
     conn.execute(
         """
         INSERT INTO telegram_delivery_history(
-            outbox_id, attempted_at, status, http_status, error, response_json
-        ) VALUES(?, ?, ?, ?, ?, ?)
+            outbox_id, profile_id, attempted_at, status, http_status, error,
+            response_json
+        ) VALUES(?, ?, ?, ?, ?, ?, ?)
         """,
         (
             outbox_id,
+            profile_id,
             utcnow(),
             status,
             result.http_status,
@@ -1196,19 +1287,21 @@ def process_outbox(
     if not settings["enabled"]:
         stats["pending"] = get_outbox_stats(conn)["pending"]
         return stats
-    token = avito_db.get_telegram_token(conn)
-    chat_id = settings["chat_id"]
-    if not token or not chat_id:
-        stats["error"] = "Telegram token or chat_id is not configured"
-        stats["pending"] = get_outbox_stats(conn)["pending"]
-        return stats
+    # Profiles are the recipients; the global settings remain the master
+    # switch and the filter source.  One transport per profile is reused for
+    # the whole batch (the proxy list is shared by all profiles).
+    transports: dict[int, Any] = {}
 
-    # One transport for the whole batch: connections are reused and a route
-    # that just failed is not retried for every message.
-    owns_transport = False
-    if transport is None and http_client is None:
-        transport = build_transport(conn, token=token)
-        owns_transport = True
+    def transport_for(profile_id: int, token: str) -> Any:
+        if http_client is not None:
+            return None
+        if transport is not None:
+            return transport
+        current = transports.get(profile_id)
+        if current is None:
+            current = build_transport(conn, token=token)
+            transports[profile_id] = current
+        return current
 
     recover_stuck_sending(conn)
     now = now or utcnow()
@@ -1216,10 +1309,13 @@ def process_outbox(
     enqueue_late_ai_scores(conn, now)
     rows = conn.execute(
         """
-        SELECT * FROM telegram_outbox
-        WHERE status = 'pending'
-          AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-        ORDER BY id
+        SELECT o.*, p.chat_id AS profile_chat_id, p.enabled AS profile_enabled
+        FROM telegram_outbox o
+        JOIN telegram_profiles p ON p.id = o.profile_id
+        WHERE o.status = 'pending'
+          AND p.enabled = 1
+          AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?)
+        ORDER BY o.id
         LIMIT ?
         """,
         (now, max(1, min(int(limit), 50))),
@@ -1227,6 +1323,24 @@ def process_outbox(
 
     try:
         for row in rows:
+            profile_id = int(row["profile_id"])
+            try:
+                token = avito_db.get_telegram_profile_token(conn, profile_id)
+            except secret_store.SecretStoreError:
+                token = None
+            chat_id = row["profile_chat_id"] or ""
+            if not token or not chat_id:
+                with conn:
+                    conn.execute(
+                        "UPDATE telegram_outbox SET status = 'failed', "
+                        "last_error = ? WHERE id = ?",
+                        (
+                            "profile token or chat_id is not configured",
+                            row["id"],
+                        ),
+                    )
+                stats["failed"] += 1
+                continue
             stats["processed"] += 1
             attempts = int(row["attempts"]) + 1
             with conn:
@@ -1261,7 +1375,7 @@ def process_outbox(
                 chat_id,
                 text,
                 http_client=http_client,
-                transport=transport,
+                transport=transport_for(profile_id, token),
             )
 
             if result.ok:
@@ -1275,7 +1389,9 @@ def process_outbox(
                         """,
                         (utcnow(), result.message_id, row["id"]),
                     )
-                    _insert_delivery_history(conn, row["id"], "sent", result)
+                    _insert_delivery_history(
+                        conn, row["id"], "sent", result, profile_id
+                    )
                 stats["sent"] += 1
                 continue
 
@@ -1286,7 +1402,9 @@ def process_outbox(
                         "last_error = ? WHERE id = ?",
                         (result.error, row["id"]),
                     )
-                    _insert_delivery_history(conn, row["id"], "failed", result)
+                    _insert_delivery_history(
+                        conn, row["id"], "failed", result, profile_id
+                    )
                 stats["failed"] += 1
                 continue
 
@@ -1300,10 +1418,12 @@ def process_outbox(
                     "next_attempt_at = ?, last_error = ? WHERE id = ?",
                     (next_attempt, result.error, row["id"]),
                 )
-                _insert_delivery_history(conn, row["id"], "retry", result)
+                _insert_delivery_history(
+                    conn, row["id"], "retry", result, profile_id
+                )
     finally:
-        if owns_transport and transport is not None:
-            transport.close()
+        for item in transports.values():
+            item.close()
 
     stats["pending"] = get_outbox_stats(conn)["pending"]
     return stats

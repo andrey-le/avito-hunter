@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import random
 import re
@@ -27,7 +28,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
-DB_SCHEMA_VERSION = 1
+DB_SCHEMA_VERSION = 2
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -165,8 +166,193 @@ def _ensure_search_query_columns(conn: sqlite3.Connection) -> None:
             )
 
 
+def _schema_version(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+
+def _db_path(conn: sqlite3.Connection) -> Path | None:
+    for row in conn.execute("PRAGMA database_list").fetchall():
+        if row[1] == "main" and row[2]:
+            return Path(row[2])
+    return None
+
+
+def _backup_before_migration(conn: sqlite3.Connection) -> Path | None:
+    """Create a WAL-safe backup before the schema is changed."""
+    path = _db_path(conn)
+    if path is None or not path.exists():
+        return None
+    # Local import: maintenance imports avito_db, so a module-level import
+    # would create a cycle.
+    import maintenance
+
+    return maintenance.create_backup(path, path.parent / "backups")
+
+
+def _ensure_table_columns(
+    conn: sqlite3.Connection, table: str, additions: dict[str, str]
+) -> None:
+    existing = {
+        row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    for name, declaration in additions.items():
+        if name not in existing:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
+            )
+
+
+def _outbox_has_unique_event_key(conn: sqlite3.Connection) -> bool:
+    """Return True for the legacy outbox schema (UNIQUE event_key)."""
+    for row in conn.execute("PRAGMA index_list(telegram_outbox)").fetchall():
+        if not int(row[2]):
+            continue
+        columns = [
+            info[2]
+            for info in conn.execute(
+                f"PRAGMA index_info({row[1]})"
+            ).fetchall()
+        ]
+        if columns == ["event_key"]:
+            return True
+    return False
+
+
+def _rebuild_telegram_outbox(conn: sqlite3.Connection) -> None:
+    """Rebuild the outbox so one event can target several profiles."""
+    conn.execute("ALTER TABLE telegram_outbox RENAME TO telegram_outbox_old")
+    conn.execute(
+        """
+        CREATE TABLE telegram_outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            event_key TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL,
+            next_attempt_at DATETIME,
+            sent_at DATETIME,
+            last_error TEXT,
+            telegram_message_id TEXT,
+            profile_id INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO telegram_outbox(
+            id, event_type, event_key, payload_json, status, attempts,
+            created_at, next_attempt_at, sent_at, last_error,
+            telegram_message_id, profile_id
+        )
+        SELECT id, event_type, event_key, payload_json, status, attempts,
+               created_at, next_attempt_at, sent_at, last_error,
+               telegram_message_id, profile_id
+        FROM telegram_outbox_old
+        """
+    )
+    conn.execute("DROP TABLE telegram_outbox_old")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_telegram_outbox_event_profile "
+        "ON telegram_outbox(event_key, profile_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_telegram_outbox_status "
+        "ON telegram_outbox(status, next_attempt_at)"
+    )
+
+
+def _migrate_telegram_profiles(conn: sqlite3.Connection) -> None:
+    """Create the multi-profile schema and move the legacy settings.
+
+    Idempotent: the schema version is stored in ``PRAGMA user_version`` and
+    the migration only runs while it is below ``DB_SCHEMA_VERSION``.
+    """
+    if _schema_version(conn) >= DB_SCHEMA_VERSION:
+        return
+    now = utcnow()
+    profile = conn.execute(
+        "SELECT id FROM telegram_profiles ORDER BY id LIMIT 1"
+    ).fetchone()
+    if profile is None:
+        token = None
+        try:
+            token = secret_store.get_secret(conn, secret_store.TELEGRAM_TOKEN)
+        except secret_store.SecretStoreError:
+            token = None
+        chat_id = get_app_setting(conn, "telegram_chat_id") or ""
+        if token and chat_id:
+            cursor = conn.execute(
+                "INSERT INTO telegram_profiles("
+                "name, chat_id, enabled, created_at, updated_at"
+                ") VALUES(?, ?, 1, ?, ?)",
+                ("Основной", chat_id, now, now),
+            )
+            profile_id = int(cursor.lastrowid)
+            secret_store.set_secret(
+                conn,
+                secret_store.telegram_profile_secret_name(profile_id),
+                token,
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO search_telegram_profiles("
+                "search_id, profile_id, created_at"
+                ") SELECT id, ?, ? FROM search_queries "
+                "WHERE telegram_enabled = 1",
+                (profile_id, now),
+            )
+            profile = conn.execute(
+                "SELECT id FROM telegram_profiles WHERE id = ?",
+                (profile_id,),
+            ).fetchone()
+        else:
+            note = (
+                "telegram profile migration skipped: legacy token or chat_id "
+                "is missing; original settings were kept"
+            )
+            _upsert_app_setting(
+                conn, "telegram_profiles_migration_note", note, now
+            )
+            logging.getLogger("avito_db").warning(note)
+    if _outbox_has_unique_event_key(conn):
+        _rebuild_telegram_outbox(conn)
+    if profile is not None:
+        profile_id = int(profile["id"])
+        conn.execute(
+            "UPDATE telegram_outbox SET profile_id = ? "
+            "WHERE profile_id IS NULL",
+            (profile_id,),
+        )
+        conn.execute(
+            "UPDATE telegram_delivery_history SET profile_id = ? "
+            "WHERE profile_id IS NULL",
+            (profile_id,),
+        )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_telegram_outbox_event_profile "
+        "ON telegram_outbox(event_key, profile_id)"
+    )
+    conn.execute(f"PRAGMA user_version = {DB_SCHEMA_VERSION}")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Create or safely migrate the schema. Safe to call repeatedly."""
+    version = _schema_version(conn)
+    if version > DB_SCHEMA_VERSION:
+        raise RuntimeError(
+            "База данных создана более новой версией Avito Hunter "
+            f"(schema {version}, поддерживается до {DB_SCHEMA_VERSION}). "
+            "Обновите приложение; база не изменена."
+        )
+    existing_schema = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'telegram_outbox'"
+    ).fetchone()
+    if existing_schema and version < DB_SCHEMA_VERSION:
+        # The backup is created before any schema change.  A failure here
+        # aborts the migration and leaves the database untouched.
+        _backup_before_migration(conn)
     with conn:
         conn.execute(
             """
@@ -370,7 +556,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             CREATE TABLE IF NOT EXISTS telegram_outbox (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 event_type TEXT NOT NULL,
-                event_key TEXT NOT NULL UNIQUE,
+                event_key TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
                 attempts INTEGER NOT NULL DEFAULT 0,
@@ -378,7 +564,8 @@ def init_db(conn: sqlite3.Connection) -> None:
                 next_attempt_at DATETIME,
                 sent_at DATETIME,
                 last_error TEXT,
-                telegram_message_id TEXT
+                telegram_message_id TEXT,
+                profile_id INTEGER
             )
             """
         )
@@ -552,6 +739,51 @@ def init_db(conn: sqlite3.Connection) -> None:
             END
             """
         )
+        # TG-MULTI-1: independent Telegram profiles and many-to-many bindings.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telegram_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                chat_id TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS search_telegram_profiles (
+                search_id INTEGER NOT NULL
+                    REFERENCES search_queries(id) ON DELETE CASCADE,
+                profile_id INTEGER NOT NULL
+                    REFERENCES telegram_profiles(id) ON DELETE CASCADE,
+                created_at DATETIME NOT NULL,
+                PRIMARY KEY (search_id, profile_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_search_telegram_profiles_profile "
+            "ON search_telegram_profiles(profile_id)"
+        )
+        _ensure_table_columns(
+            conn,
+            "telegram_outbox",
+            {"profile_id": "INTEGER"},
+        )
+        _ensure_table_columns(
+            conn,
+            "telegram_delivery_history",
+            {
+                "profile_id": (
+                    "INTEGER REFERENCES telegram_profiles(id) "
+                    "ON DELETE SET NULL"
+                )
+            },
+        )
+        _migrate_telegram_profiles(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -2617,6 +2849,30 @@ def set_telegram_settings(
             secret_store.set_secret(
                 conn, secret_store.TELEGRAM_TOKEN, bot_token
             )
+    # Backward compatibility: the legacy global token/chat_id create the
+    # "Основной" profile once, so old API clients keep working.  Existing
+    # profiles are never overwritten by the legacy settings.
+    if (bot_token or chat_id) and not list_telegram_profiles(conn):
+        token = bot_token
+        if not token:
+            try:
+                token = secret_store.get_secret(
+                    conn, secret_store.TELEGRAM_TOKEN
+                )
+            except secret_store.SecretStoreError:
+                token = None
+        if chat_id:
+            profile = create_telegram_profile(
+                conn, "Основной", chat_id, token, enabled=True
+            )
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO search_telegram_profiles("
+                    "search_id, profile_id, created_at"
+                    ") SELECT id, ?, ? FROM search_queries "
+                    "WHERE telegram_enabled = 1",
+                    (profile["id"], utcnow()),
+                )
     return get_telegram_settings(conn)
 
 
@@ -2626,6 +2882,223 @@ def clear_telegram_settings(conn: sqlite3.Connection) -> None:
             "DELETE FROM app_settings WHERE key LIKE 'telegram_%'"
         )
         secret_store.delete_secret(conn, secret_store.TELEGRAM_TOKEN)
+
+
+# ----------------------------------------------------------------------
+# Telegram profiles (TG-MULTI-1)
+# ----------------------------------------------------------------------
+def list_telegram_profiles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM telegram_profiles ORDER BY id"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_telegram_profile(
+    conn: sqlite3.Connection, profile_id: int
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM telegram_profiles WHERE id = ?", (int(profile_id),)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def get_telegram_profile_token(
+    conn: sqlite3.Connection, profile_id: int
+) -> str | None:
+    return secret_store.get_secret(
+        conn, secret_store.telegram_profile_secret_name(profile_id)
+    )
+
+
+def create_telegram_profile(
+    conn: sqlite3.Connection,
+    name: str,
+    chat_id: str,
+    token: str | None = None,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    value = (name or "").strip()
+    if not value:
+        raise ValueError("Telegram profile name must not be empty")
+    now = utcnow()
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO telegram_profiles("
+            "name, chat_id, enabled, created_at, updated_at"
+            ") VALUES(?, ?, ?, ?, ?)",
+            (
+                value,
+                (chat_id or "").strip(),
+                1 if enabled else 0,
+                now,
+                now,
+            ),
+        )
+        profile_id = int(cursor.lastrowid)
+        if token:
+            secret_store.set_secret(
+                conn,
+                secret_store.telegram_profile_secret_name(profile_id),
+                token,
+            )
+    return get_telegram_profile(conn, profile_id) or {}
+
+
+def update_telegram_profile(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    name: str | None = None,
+    chat_id: str | None = None,
+    token: str | None = None,
+    enabled: bool | None = None,
+) -> dict[str, Any] | None:
+    profile = get_telegram_profile(conn, profile_id)
+    if profile is None:
+        return None
+    fields: list[str] = []
+    params: list[Any] = []
+    if name is not None:
+        value = name.strip()
+        if not value:
+            raise ValueError("Telegram profile name must not be empty")
+        fields.append("name = ?")
+        params.append(value)
+    if chat_id is not None:
+        fields.append("chat_id = ?")
+        params.append(chat_id.strip())
+    if enabled is not None:
+        fields.append("enabled = ?")
+        params.append(1 if enabled else 0)
+    fields.append("updated_at = ?")
+    params.append(utcnow())
+    params.append(int(profile_id))
+    with conn:
+        conn.execute(
+            f"UPDATE telegram_profiles SET {', '.join(fields)} WHERE id = ?",
+            params,
+        )
+        if token:
+            secret_store.set_secret(
+                conn,
+                secret_store.telegram_profile_secret_name(profile_id),
+                token,
+            )
+    return get_telegram_profile(conn, profile_id)
+
+
+def delete_telegram_profile(
+    conn: sqlite3.Connection, profile_id: int
+) -> bool:
+    profile = get_telegram_profile(conn, profile_id)
+    if profile is None:
+        return False
+    with conn:
+        conn.execute(
+            "DELETE FROM search_telegram_profiles WHERE profile_id = ?",
+            (int(profile_id),),
+        )
+        conn.execute(
+            "DELETE FROM telegram_profiles WHERE id = ?", (int(profile_id),)
+        )
+        secret_store.delete_secret(
+            conn, secret_store.telegram_profile_secret_name(profile_id)
+        )
+    return True
+
+
+def get_search_telegram_profile_ids(
+    conn: sqlite3.Connection, search_id: int
+) -> list[int]:
+    rows = conn.execute(
+        "SELECT profile_id FROM search_telegram_profiles "
+        "WHERE search_id = ? ORDER BY profile_id",
+        (int(search_id),),
+    ).fetchall()
+    return [int(row["profile_id"]) for row in rows]
+
+
+def get_search_telegram_profiles(
+    conn: sqlite3.Connection, search_id: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT p.* FROM search_telegram_profiles sp "
+        "JOIN telegram_profiles p ON p.id = sp.profile_id "
+        "WHERE sp.search_id = ? ORDER BY p.id",
+        (int(search_id),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_active_search_telegram_profiles(
+    conn: sqlite3.Connection, search_id: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT p.* FROM search_telegram_profiles sp "
+        "JOIN telegram_profiles p ON p.id = sp.profile_id "
+        "WHERE sp.search_id = ? AND p.enabled = 1 ORDER BY p.id",
+        (int(search_id),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def set_search_telegram_profiles(
+    conn: sqlite3.Connection,
+    search_id: int,
+    profile_ids: list[int],
+) -> None:
+    now = utcnow()
+    with conn:
+        conn.execute(
+            "DELETE FROM search_telegram_profiles WHERE search_id = ?",
+            (int(search_id),),
+        )
+        for profile_id in dict.fromkeys(int(item) for item in profile_ids):
+            conn.execute(
+                "INSERT OR IGNORE INTO search_telegram_profiles("
+                "search_id, profile_id, created_at"
+                ") VALUES(?, ?, ?)",
+                (int(search_id), profile_id, now),
+            )
+
+
+def set_telegram_profile_check_result(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    ok: bool,
+    error: str | None = None,
+    error_type: str | None = None,
+    route: str | None = None,
+    elapsed_ms: int = 0,
+) -> None:
+    """Remember the last connection check of one Telegram profile."""
+    now = utcnow()
+    prefix = f"telegram_profile_{int(profile_id)}_last_check"
+    values = {
+        f"{prefix}_at": now,
+        f"{prefix}_ok": "1" if ok else "0",
+        f"{prefix}_error": (error or "")[:500],
+        f"{prefix}_error_type": (error_type or "")[:100],
+        f"{prefix}_route": (route or "")[:200],
+        f"{prefix}_ms": str(max(0, int(elapsed_ms))),
+    }
+    with conn:
+        for key, value in values.items():
+            _upsert_app_setting(conn, key, value, now)
+
+
+def get_telegram_profile_check(
+    conn: sqlite3.Connection, profile_id: int
+) -> dict[str, Any]:
+    prefix = f"telegram_profile_{int(profile_id)}_last_check"
+    return {
+        "at": get_app_setting(conn, f"{prefix}_at") or "",
+        "ok": (get_app_setting(conn, f"{prefix}_ok") or "0") == "1",
+        "error": get_app_setting(conn, f"{prefix}_error") or "",
+        "error_type": get_app_setting(conn, f"{prefix}_error_type") or "",
+        "route": get_app_setting(conn, f"{prefix}_route") or "",
+        "elapsed_ms": _setting_int(conn, f"{prefix}_ms", 0),
+    }
 
 
 def set_telegram_check_result(

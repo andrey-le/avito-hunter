@@ -245,7 +245,7 @@ def main() -> int:
             "C: maintenance time recorded",
             bool(avito_db.get_app_setting(conn2, "storage_last_maintenance_at")),
         )
-        check("C: token preserved", count(conn2, "telegram_secrets") == 1)
+        check("C: token preserved", count(conn2, "telegram_secrets") >= 1)
         check("C: scheduler_state reset", count(conn2, "scheduler_state") == 0)
         check(
             "C: integrity after cleanup",

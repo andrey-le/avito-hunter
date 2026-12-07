@@ -690,11 +690,13 @@ def main() -> int:
     configure_telegram(conn, proxy_mode="proxy", proxy_selection="manual",
                        proxy_selected="http://127.0.0.1:8080")
     configure_proxies(conn, "http://127.0.0.1:8080")
+    profile_id = avito_db.list_telegram_profiles(conn)[0]["id"]
     with conn:
         conn.execute(
             "INSERT INTO telegram_outbox(event_type, event_key, payload_json, "
-            "status, attempts, created_at) VALUES('test', 'tg1-t', ?, 'pending', 0, ?)",
-            (json.dumps({"text": "hello"}), avito_db.utcnow()),
+            "status, attempts, created_at, profile_id) "
+            "VALUES('test', 'tg1-t', ?, 'pending', 0, ?, ?)",
+            (json.dumps({"text": "hello"}), avito_db.utcnow(), profile_id),
         )
     transport, clients = build_fake_transport(conn, ok_script)
     stats = telegram_notifier.process_outbox(conn, transport=transport)
@@ -723,8 +725,9 @@ def main() -> int:
     with conn:
         conn.execute(
             "INSERT INTO telegram_outbox(event_type, event_key, payload_json, "
-            "status, attempts, created_at) VALUES('test', 'tg1-t2', ?, 'pending', 0, ?)",
-            (json.dumps({"text": "legacy"}), avito_db.utcnow()),
+            "status, attempts, created_at, profile_id) "
+            "VALUES('test', 'tg1-t2', ?, 'pending', 0, ?, ?)",
+            (json.dumps({"text": "legacy"}), avito_db.utcnow(), profile_id),
         )
     legacy = LegacyClient()
     stats = telegram_notifier.process_outbox(conn, http_client=legacy)

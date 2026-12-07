@@ -233,12 +233,13 @@ def main() -> int:
                 notify_new=True,
             )
             now = avito_db.utcnow()
+            profile_id = avito_db.list_telegram_profiles(conn)[0]["id"]
             conn.execute(
                 "INSERT INTO telegram_outbox("
                 "event_type, event_key, payload_json, status, attempts, "
-                "created_at, next_attempt_at"
-                ") VALUES('new_listing', 'lifecycle:1', ?, 'pending', 0, ?, ?)",
-                (json.dumps({"text": "test"}), now, now),
+                "created_at, next_attempt_at, profile_id"
+                ") VALUES('new_listing', 'lifecycle:1', ?, 'pending', 0, ?, ?, ?)",
+                (json.dumps({"text": "test"}), now, now, profile_id),
             )
             conn.commit()
             fake_result = telegram_notifier.SendResult(

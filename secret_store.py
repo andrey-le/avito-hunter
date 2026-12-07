@@ -60,12 +60,20 @@ PASSWORD_BYTES = 32
 # Logical secret names used by the rest of the application.
 TELEGRAM_TOKEN = "telegram:bot_token"
 AI_API_KEY = "ai:api_key"
+# Per-profile Telegram tokens (TG-MULTI-1): telegram:profile:<id>:token.
+TELEGRAM_PROFILE_PREFIX = "telegram:profile:"
+TELEGRAM_PROFILE_SUFFIX = ":token"
 
 # name -> (table, key column value)
 _SECRET_TARGETS: dict[str, tuple[str, str]] = {
     TELEGRAM_TOKEN: ("telegram_secrets", "bot_token"),
     AI_API_KEY: ("ai_secrets", "api_key"),
 }
+
+
+def telegram_profile_secret_name(profile_id: int) -> str:
+    """Return the logical secret name of one Telegram profile token."""
+    return f"{TELEGRAM_PROFILE_PREFIX}{int(profile_id)}{TELEGRAM_PROFILE_SUFFIX}"
 
 
 # ----------------------------------------------------------------------
@@ -181,7 +189,33 @@ def _target(name: str) -> tuple[str, str]:
     try:
         return _SECRET_TARGETS[name]
     except KeyError:
-        raise ValueError(f"unknown secret name: {name}") from None
+        pass
+    if name.startswith(TELEGRAM_PROFILE_PREFIX) and name.endswith(
+        TELEGRAM_PROFILE_SUFFIX
+    ):
+        raw_id = name[
+            len(TELEGRAM_PROFILE_PREFIX) : -len(TELEGRAM_PROFILE_SUFFIX)
+        ]
+        if raw_id.isdigit():
+            return ("telegram_secrets", f"profile_{int(raw_id)}_token")
+    raise ValueError(f"unknown secret name: {name}")
+
+
+def _all_secret_names(conn: sqlite3.Connection) -> list[str]:
+    """Return fixed and per-profile secret names present in the database."""
+    names = list(_SECRET_TARGETS)
+    try:
+        rows = conn.execute(
+            "SELECT key FROM telegram_secrets WHERE key LIKE 'profile_%_token'"
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    for row in rows:
+        key = str(row["key"] if isinstance(row, sqlite3.Row) else row[0])
+        raw_id = key[len("profile_") : -len("_token")]
+        if raw_id.isdigit():
+            names.append(telegram_profile_secret_name(int(raw_id)))
+    return names
 
 
 def _generate_password() -> str:
@@ -295,7 +329,7 @@ def set_password(conn: sqlite3.Connection, password: str) -> None:
     )
 
     plaintexts: dict[str, str] = {}
-    for name in _SECRET_TARGETS:
+    for name in _all_secret_names(conn):
         blob = _read_secret_blob(conn, name)
         if blob is None:
             continue
@@ -322,7 +356,7 @@ def set_password(conn: sqlite3.Connection, password: str) -> None:
             (password, salt, KDF_ITERATIONS, FORMAT_VERSION, now),
         )
         for name, blob in new_blobs.items():
-            table, key_name = _SECRET_TARGETS[name]
+            table, key_name = _target(name)
             conn.execute(
                 f"UPDATE {table} SET value = ?, updated_at = ? WHERE key = ?",
                 (blob, now, key_name),
@@ -341,7 +375,7 @@ def list_secrets(conn: sqlite3.Connection) -> dict[str, bool]:
     """Return ``{logical_name: configured}`` for every known secret."""
     return {
         name: _read_secret_blob(conn, name) is not None
-        for name in _SECRET_TARGETS
+        for name in _all_secret_names(conn)
     }
 
 

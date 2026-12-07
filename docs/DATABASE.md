@@ -250,6 +250,34 @@ Key/value-таблица обычных настроек.
 
 Та же структура, что `telegram_secrets`; хранит API Key AI-провайдера.
 
+### `telegram_profiles`
+
+Профили Telegram (TG-MULTI-1): отдельный бот и получатель.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `name` | пользовательское название |
+| `chat_id` | получатель |
+| `enabled` | профиль активен |
+| `created_at` | создание |
+| `updated_at` | изменение |
+
+Токен профиля хранится не здесь, а в `telegram_secrets` под ключом
+`profile_<id>_token` (AES-256-GCM).
+
+### `search_telegram_profiles`
+
+Связь many-to-many между поисками и профилями.
+
+| Колонка | Назначение |
+|---|---|
+| `search_id` | FK на `search_queries(id)`, ON DELETE CASCADE |
+| `profile_id` | FK на `telegram_profiles(id)`, ON DELETE CASCADE |
+| `created_at` | создание связи |
+
+PK — `(search_id, profile_id)`; индекс по `profile_id`.
+
 ### `telegram_outbox`
 
 Transactional outbox уведомлений.
@@ -258,7 +286,7 @@ Transactional outbox уведомлений.
 |---|---|
 | `id` | PK |
 | `event_type` | тип события |
-| `event_key` | UNIQUE, ключ дедупликации |
+| `event_key` | ключ дедупликации (не уникален сам по себе) |
 | `payload_json` | данные сообщения |
 | `status` | `pending`, `held`, `sending`, `sent`, `failed` |
 | `attempts` | число попыток |
@@ -267,6 +295,7 @@ Transactional outbox уведомлений.
 | `sent_at` | отправлено |
 | `last_error` | последняя ошибка |
 | `telegram_message_id` | ID сообщения Telegram |
+| `profile_id` | получатель; уникальность пары `(event_key, profile_id)` |
 
 ### `telegram_delivery_history`
 
@@ -274,6 +303,7 @@ Transactional outbox уведомлений.
 |---|---|
 | `id` | PK |
 | `outbox_id` | FK на `telegram_outbox` |
+| `profile_id` | профиль-получатель |
 | `attempted_at` | время попытки |
 | `status` | `sent`, `failed`, `retry` |
 | `http_status` | HTTP-статус |
@@ -378,7 +408,9 @@ telegram_outbox 1 ── N telegram_delivery_history
 | `idx_listing_searches_search` | `listing_searches(search_id)` |
 | `idx_listing_searches_avito` | `listing_searches(avito_id)` |
 | `idx_telegram_outbox_status` | `telegram_outbox(status, next_attempt_at)` |
+| `idx_telegram_outbox_event_profile` | UNIQUE `telegram_outbox(event_key, profile_id)` |
 | `idx_telegram_history_outbox` | `telegram_delivery_history(outbox_id, attempted_at)` |
+| `idx_search_telegram_profiles_profile` | `search_telegram_profiles(profile_id)` |
 | `idx_ai_analyses_verdict` | `ai_analyses(verdict)` |
 | `idx_ai_analyses_score` | `ai_analyses(score)` |
 | `idx_ai_analyses_analyzed_at` | `ai_analyses(analyzed_at)` |
@@ -393,8 +425,27 @@ telegram_outbox 1 ── N telegram_delivery_history
 - создаёт `search_queries`, `ai_profiles`, `ai_analyses`, `listing_searches`,
   `scheduler_state`, `app_settings`, `telegram_secrets`, `ai_secrets`,
   `telegram_outbox`, `telegram_delivery_history`,
-  `telegram_suppressed_events`;
+  `telegram_suppressed_events`, `telegram_profiles`,
+  `search_telegram_profiles`;
 - безопасно вызывается повторно.
+
+Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 2`).
+Миграция TG-MULTI-1 при `user_version < 2`:
+
+1. проверяет `PRAGMA integrity_check`;
+2. создаёт резервную копию в `backups/` через `maintenance.create_backup`;
+3. в одной транзакции создаёт профиль «Основной» из глобальных
+   `bot_token`/`chat_id`, привязывает поиски с `telegram_enabled = 1`,
+   перестраивает `telegram_outbox` (снимает `UNIQUE(event_key)`, добавляет
+   `profile_id` и уникальный индекс `(event_key, profile_id)`), проставляет
+   `profile_id` существующим строкам;
+4. выставляет `user_version = 2`.
+
+При ошибке транзакция откатывается, `user_version` не меняется, резервная
+копия остаётся. Если глобальные токен или Chat ID отсутствуют, профиль не
+создаётся, причина пишется в `app_settings.telegram_profiles_migration_note`.
+База с `user_version` больше поддерживаемой не изменяется: приложение
+сообщает об ошибке и завершает работу.
 
 Существующие записи, история цен и статусов не удаляются. Старые объявления
 после миграции остаются без связей с поисками; фиктивные поиски не создаются.

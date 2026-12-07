@@ -85,6 +85,7 @@ class SearchCreate(BaseModel):
     ai_min_score: int | None = Field(default=None, ge=0, le=100)
     ai_allowed_verdicts: list[str] = Field(default_factory=list)
     ai_unanalyzed_policy: str = "send"
+    telegram_profile_ids: list[int] = Field(default_factory=list)
 
     @field_validator("url")
     @classmethod
@@ -122,6 +123,7 @@ class SearchUpdate(BaseModel):
     ai_min_score: int | None = Field(default=None, ge=0, le=100)
     ai_allowed_verdicts: list[str] | None = None
     ai_unanalyzed_policy: str | None = None
+    telegram_profile_ids: list[int] | None = None
 
     @field_validator("url")
     @classmethod
@@ -169,6 +171,20 @@ class TelegramSettingsUpdate(BaseModel):
     proxy_selection: str | None = None
     proxy_selected: str | None = Field(default=None, max_length=2048)
     proxy_require_check: bool | None = None
+
+
+class TelegramProfileCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    chat_id: str = Field(default="", max_length=100)
+    bot_token: str | None = Field(default=None, max_length=500)
+    enabled: bool = True
+
+
+class TelegramProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    chat_id: str | None = Field(default=None, max_length=100)
+    bot_token: str | None = Field(default=None, max_length=500)
+    enabled: bool | None = None
 
 
 class TimezoneUpdate(BaseModel):
@@ -745,11 +761,18 @@ def create_app(
             conn,
         )
 
+    def _search_payload(conn, row):
+        item = avito_db.search_to_dict(row)
+        item["telegram_profile_ids"] = (
+            avito_db.get_search_telegram_profile_ids(conn, int(row["id"]))
+        )
+        return item
+
     @app.get("/api/searches")
     def api_searches(conn=Depends(get_conn)):
         return localize(
             [
-                avito_db.search_to_dict(row)
+                _search_payload(conn, row)
                 for row in avito_db.list_searches(conn)
             ],
             conn,
@@ -760,7 +783,7 @@ def create_app(
         row = avito_db.get_search(conn, search_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Поиск не найден")
-        return localize(avito_db.search_to_dict(row), conn)
+        return localize(_search_payload(conn, row), conn)
 
     @app.post("/api/searches", status_code=201)
     def api_create_search(payload: SearchCreate, conn=Depends(get_conn)):
@@ -780,8 +803,11 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        avito_db.set_search_telegram_profiles(
+            conn, search_id, payload.telegram_profile_ids
+        )
         return localize(
-            avito_db.search_to_dict(avito_db.get_search(conn, search_id)),
+            _search_payload(conn, avito_db.get_search(conn, search_id)),
             conn,
         )
 
@@ -852,7 +878,11 @@ def create_app(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return localize(avito_db.search_to_dict(row), conn)
+        if "telegram_profile_ids" in payload.model_fields_set:
+            avito_db.set_search_telegram_profiles(
+                conn, search_id, payload.telegram_profile_ids or []
+            )
+        return localize(_search_payload(conn, row), conn)
 
     @app.post("/api/searches/{search_id}/enable")
     def api_enable_search(search_id: int, conn=Depends(get_conn)):
@@ -860,7 +890,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="Поиск не найден")
         avito_db.schedule_search_now(conn, search_id)
         return localize(
-            avito_db.search_to_dict(avito_db.get_search(conn, search_id)),
+            _search_payload(conn, avito_db.get_search(conn, search_id)),
             conn,
         )
 
@@ -869,7 +899,7 @@ def create_app(
         if not avito_db.set_search_enabled(conn, search_id, False):
             raise HTTPException(status_code=404, detail="Поиск не найден")
         return localize(
-            avito_db.search_to_dict(avito_db.get_search(conn, search_id)),
+            _search_payload(conn, avito_db.get_search(conn, search_id)),
             conn,
         )
 
@@ -1595,6 +1625,161 @@ def create_app(
                 detail="Уведомление не найдено или не в статусе failed",
             )
         return {"status": "pending"}
+
+    # -- Telegram profiles (TG-MULTI-1) --------------------------------
+    def _mask_chat_id(value: Any) -> str:
+        text = str(value or "")
+        if not text:
+            return "—"
+        if len(text) <= 4:
+            return "•" * len(text)
+        return "•" * (len(text) - 4) + text[-4:]
+
+    def _profile_payload(conn, profile: dict[str, Any]) -> dict[str, Any]:
+        item = dict(profile)
+        try:
+            token = avito_db.get_telegram_profile_token(
+                conn, int(profile["id"])
+            )
+        except secret_store.SecretStoreError:
+            token = None
+        item["token_configured"] = bool(token)
+        item["token_masked"] = "••••••••" if token else "Не настроено"
+        item["chat_id_masked"] = _mask_chat_id(item.get("chat_id"))
+        row = conn.execute(
+            "SELECT MAX(sent_at) AS last_sent_at FROM telegram_outbox "
+            "WHERE profile_id = ? AND status = 'sent'",
+            (int(profile["id"]),),
+        ).fetchone()
+        item["last_sent_at"] = row["last_sent_at"] if row else None
+        item["last_check"] = avito_db.get_telegram_profile_check(
+            conn, int(profile["id"])
+        )
+        return item
+
+    @app.get("/api/telegram/profiles")
+    def api_telegram_profiles(conn=Depends(get_conn)):
+        return localize(
+            [
+                _profile_payload(conn, profile)
+                for profile in avito_db.list_telegram_profiles(conn)
+            ],
+            conn,
+        )
+
+    @app.get("/api/telegram/profiles/available")
+    def api_telegram_profiles_available(conn=Depends(get_conn)):
+        return [
+            {
+                "id": profile["id"],
+                "name": profile["name"],
+                "chat_id_masked": _mask_chat_id(profile["chat_id"]),
+            }
+            for profile in avito_db.list_telegram_profiles(conn)
+            if profile["enabled"]
+        ]
+
+    @app.post("/api/telegram/profiles", status_code=201)
+    def api_create_telegram_profile(
+        payload: TelegramProfileCreate, conn=Depends(get_conn)
+    ):
+        try:
+            profile = avito_db.create_telegram_profile(
+                conn,
+                payload.name,
+                payload.chat_id,
+                payload.bot_token,
+                payload.enabled,
+            )
+        except (ValueError, secret_store.SecretStoreError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _profile_payload(conn, profile)
+
+    @app.put("/api/telegram/profiles/{profile_id}")
+    def api_update_telegram_profile(
+        profile_id: int,
+        payload: TelegramProfileUpdate,
+        conn=Depends(get_conn),
+    ):
+        try:
+            profile = avito_db.update_telegram_profile(
+                conn,
+                profile_id,
+                name=payload.name,
+                chat_id=payload.chat_id,
+                token=payload.bot_token,
+                enabled=payload.enabled,
+            )
+        except (ValueError, secret_store.SecretStoreError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Профиль не найден")
+        return _profile_payload(conn, profile)
+
+    @app.delete("/api/telegram/profiles/{profile_id}")
+    def api_delete_telegram_profile(
+        profile_id: int, conn=Depends(get_conn)
+    ):
+        if not avito_db.delete_telegram_profile(conn, profile_id):
+            raise HTTPException(status_code=404, detail="Профиль не найден")
+        return {"deleted": True}
+
+    @app.post("/api/telegram/profiles/{profile_id}/check")
+    def api_check_telegram_profile(
+        profile_id: int, conn=Depends(get_conn)
+    ):
+        profile = avito_db.get_telegram_profile(conn, profile_id)
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Профиль не найден")
+        try:
+            token = avito_db.get_telegram_profile_token(conn, profile_id)
+        except secret_store.SecretStoreError as exc:
+            raise secret_error(exc) from exc
+        if not token:
+            raise HTTPException(status_code=400, detail="Bot Token не настроен")
+        transport = telegram_notifier.build_transport(conn, token=token)
+        try:
+            result = telegram_notifier.check_connection(
+                token, transport=transport
+            )
+        finally:
+            transport.close()
+        avito_db.set_telegram_profile_check_result(
+            conn,
+            profile_id,
+            ok=bool(result.get("ok")),
+            error=result.get("error"),
+            error_type=result.get("error_type"),
+            route=result.get("route"),
+            elapsed_ms=int(result.get("elapsed_ms") or 0),
+        )
+        result["profile_id"] = profile_id
+        return result
+
+    @app.post("/api/telegram/profiles/{profile_id}/test")
+    def api_test_telegram_profile(
+        profile_id: int, conn=Depends(get_conn)
+    ):
+        profile = avito_db.get_telegram_profile(conn, profile_id)
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Профиль не найден")
+        try:
+            token = avito_db.get_telegram_profile_token(conn, profile_id)
+        except secret_store.SecretStoreError as exc:
+            raise secret_error(exc) from exc
+        if not token:
+            raise HTTPException(status_code=400, detail="Bot Token не настроен")
+        if not profile["chat_id"]:
+            raise HTTPException(status_code=400, detail="Chat ID не настроен")
+        transport = telegram_notifier.build_transport(conn, token=token)
+        try:
+            result = telegram_notifier.send_test_message(
+                token, profile["chat_id"], transport=transport
+            )
+        finally:
+            transport.close()
+        result["profile_id"] = profile_id
+        return result
 
     @app.get("/api/settings/storage")
     def api_get_storage(conn=Depends(get_conn)):

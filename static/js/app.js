@@ -864,6 +864,35 @@ function populateSearchSelects() {
   }
 }
 
+let telegramProfilesCache = [];
+let telegramProfilesAll = [];
+
+async function loadTelegramProfilesForSearch() {
+  try {
+    telegramProfilesCache = await api("/api/telegram/profiles/available");
+  } catch (error) {
+    telegramProfilesCache = [];
+  }
+  return telegramProfilesCache;
+}
+
+function renderSearchTelegramProfiles(selectedIds) {
+  const root = $("#search-telegram-profiles");
+  if (!root) return;
+  const selected = new Set((selectedIds || []).map(Number));
+  root.innerHTML = telegramProfilesCache.length
+    ? telegramProfilesCache
+        .map(
+          (profile) => `
+        <label class="checkbox">
+          <input type="checkbox" class="search-telegram-profile" value="${profile.id}" ${selected.has(Number(profile.id)) ? "checked" : ""}>
+          ${escapeHtml(profile.name)} <span class="muted">(${escapeHtml(profile.chat_id_masked)})</span>
+        </label>`
+        )
+        .join("")
+    : `<p class="muted">Нет активных Telegram-профилей. Добавьте их в настройках.</p>`;
+}
+
 function openSearchModal(search = null) {
   $("#search-modal").classList.remove("hidden");
   $("#search-modal-title").textContent = search ? "Изменить поиск" : "Добавить поиск";
@@ -887,6 +916,13 @@ function openSearchModal(search = null) {
   $$(".search-ai-verdict").forEach((checkbox) => {
     checkbox.checked = allowed.has(checkbox.value);
   });
+  const selectedProfiles = search ? search.telegram_profile_ids || [] : [];
+  renderSearchTelegramProfiles(selectedProfiles);
+  if (!telegramProfilesCache.length) {
+    loadTelegramProfilesForSearch().then(() =>
+      renderSearchTelegramProfiles(selectedProfiles)
+    );
+  }
 }
 
 function closeSearchModal() {
@@ -912,6 +948,9 @@ async function submitSearchForm(event) {
       .filter((checkbox) => checkbox.checked)
       .map((checkbox) => checkbox.value),
     ai_unanalyzed_policy: $("#search-ai-unanalyzed-policy").value,
+    telegram_profile_ids: $$(".search-telegram-profile")
+      .filter((checkbox) => checkbox.checked)
+      .map((checkbox) => Number(checkbox.value)),
   };
   try {
     if (id) {
@@ -1619,6 +1658,133 @@ async function loadTelegramProxyEntries(selectedRaw) {
   }
 }
 
+function renderTelegramProfiles(profiles) {
+  const root = $("#telegram-profiles-list");
+  if (!root) return;
+  if (!profiles.length) {
+    root.innerHTML = `<p class="muted">Профилей пока нет. Добавьте первый профиль.</p>`;
+    return;
+  }
+  root.innerHTML = `<table><thead><tr><th>Название</th><th>Chat ID</th><th>Активен</th><th>Последняя проверка</th><th>Последняя отправка</th><th></th></tr></thead><tbody>${profiles
+    .map((profile) => {
+      const check = profile.last_check || {};
+      const checkText = check.at
+        ? `${check.ok ? "успешно" : "ошибка"}${check.route ? ` · ${check.route}` : ""}`
+        : "—";
+      return `<tr>
+        <td>${escapeHtml(profile.name)}</td>
+        <td>${escapeHtml(profile.chat_id_masked || "—")}</td>
+        <td>${profile.enabled ? "да" : "нет"}</td>
+        <td>${escapeHtml(checkText)}</td>
+        <td>${fmtDate(profile.last_sent_at)}</td>
+        <td class="actions">
+          <button class="btn small secondary" data-profile-action="edit" data-profile-id="${profile.id}">Изменить</button>
+          <button class="btn small secondary" data-profile-action="check" data-profile-id="${profile.id}">Проверить</button>
+          <button class="btn small secondary" data-profile-action="test" data-profile-id="${profile.id}">Тест</button>
+          <button class="btn small danger" data-profile-action="delete" data-profile-id="${profile.id}">Удалить</button>
+        </td>
+      </tr>`;
+    })
+    .join("")}</tbody></table>`;
+}
+
+async function loadTelegramProfiles() {
+  try {
+    const profiles = await api("/api/telegram/profiles");
+    telegramProfilesAll = profiles;
+    telegramProfilesCache = profiles.filter((profile) => profile.enabled);
+    renderTelegramProfiles(profiles);
+  } catch (error) {
+    const root = $("#telegram-profiles-list");
+    if (root) root.innerHTML = `<p class="muted">Не удалось загрузить профили: ${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function openTelegramProfileForm(profile = null) {
+  const form = $("#telegram-profile-form");
+  if (!form) return;
+  form.classList.remove("hidden");
+  $("#telegram-profile-id").value = profile ? profile.id : "";
+  $("#telegram-profile-name").value = profile ? profile.name : "";
+  $("#telegram-profile-chat-id").value = profile ? profile.chat_id : "";
+  $("#telegram-profile-token").value = "";
+  $("#telegram-profile-token").placeholder = profile && profile.token_configured
+    ? "Сохранён (••••••••)"
+    : "Не настроено";
+  $("#telegram-profile-enabled").checked = profile ? Boolean(profile.enabled) : true;
+  $("#telegram-profile-status").textContent = "";
+}
+
+function closeTelegramProfileForm() {
+  $("#telegram-profile-form")?.classList.add("hidden");
+}
+
+async function saveTelegramProfile(event) {
+  event.preventDefault();
+  const id = $("#telegram-profile-id").value;
+  const token = $("#telegram-profile-token").value.trim();
+  const payload = {
+    name: $("#telegram-profile-name").value.trim(),
+    chat_id: $("#telegram-profile-chat-id").value.trim(),
+    enabled: $("#telegram-profile-enabled").checked,
+  };
+  if (token) payload.bot_token = token;
+  try {
+    if (id) {
+      await api(`/api/telegram/profiles/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+    } else {
+      await api("/api/telegram/profiles", { method: "POST", body: JSON.stringify(payload) });
+    }
+    closeTelegramProfileForm();
+    await loadTelegramProfiles();
+    toast("Профиль сохранён");
+  } catch (error) {
+    $("#telegram-profile-status").textContent = `Ошибка: ${error.message}`;
+  }
+}
+
+async function deleteTelegramProfile(profileId) {
+  if (!confirm("Удалить профиль? Он будет отвязан от всех поисков.")) return;
+  try {
+    await api(`/api/telegram/profiles/${profileId}`, { method: "DELETE" });
+    await loadTelegramProfiles();
+    toast("Профиль удалён");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function checkTelegramProfile(profileId) {
+  const status = $("#telegram-profile-status");
+  if (status) status.textContent = "Проверяю соединение…";
+  try {
+    const result = await api(`/api/telegram/profiles/${profileId}/check`, { method: "POST" });
+    if (status) {
+      status.textContent = result.ok
+        ? `Подключение успешно: ${result.bot_name || ""} @${result.username || ""} · ${result.route || "direct"} · ${result.elapsed_ms ?? 0} мс`
+        : `Ошибка (${result.error_type || "unknown"}): ${result.error || "неизвестная ошибка"}`;
+    }
+    await loadTelegramProfiles();
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+  }
+}
+
+async function testTelegramProfile(profileId) {
+  const status = $("#telegram-profile-status");
+  if (status) status.textContent = "Отправляю тестовое сообщение…";
+  try {
+    const result = await api(`/api/telegram/profiles/${profileId}/test`, { method: "POST" });
+    if (status) {
+      status.textContent = result.ok
+        ? `Тестовое сообщение отправлено (message_id=${result.message_id})`
+        : `Ошибка отправки: ${result.error || "неизвестная ошибка"}`;
+    }
+  } catch (error) {
+    if (status) status.textContent = `Ошибка: ${error.message}`;
+  }
+}
+
 async function loadTelegram() {
   const data = await api("/api/settings/telegram");
   settingsTelegramData = data;
@@ -1646,6 +1812,7 @@ async function loadTelegram() {
   await loadTelegramProxyEntries(data.proxy_selected || "");
   renderTelegramTransportStatus(data);
   renderSettingsSummary();
+  await loadTelegramProfiles();
   await loadTelegramStatus();
   await loadTelegramHistory();
 }
@@ -3092,6 +3259,25 @@ function bindCommon() {
   $("#telegram-proxy-mode")?.addEventListener("change", updateTelegramProxyFields);
   $("#telegram-proxy-selection")?.addEventListener("change", updateTelegramProxyFields);
   $("#telegram-proxy-require-check")?.addEventListener("change", updateTelegramProxyFields);
+  $("#telegram-profile-add")?.addEventListener("click", () => openTelegramProfileForm());
+  $("#telegram-profile-cancel")?.addEventListener("click", closeTelegramProfileForm);
+  $("#telegram-profile-form")?.addEventListener("submit", saveTelegramProfile);
+  $("#telegram-profiles-list")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-profile-action]");
+    if (!button) return;
+    const id = Number(button.dataset.profileId);
+    const action = button.dataset.profileAction;
+    if (action === "edit") {
+      const profile = telegramProfilesAll.find((item) => Number(item.id) === id);
+      openTelegramProfileForm(profile || null);
+    } else if (action === "delete") {
+      deleteTelegramProfile(id);
+    } else if (action === "check") {
+      checkTelegramProfile(id);
+    } else if (action === "test") {
+      testTelegramProfile(id);
+    }
+  });
   $("#timezone-form")?.addEventListener("submit", saveTimezone);
   $("#ai-form")?.addEventListener("submit", saveAI);
   $("#ai-auto-form")?.addEventListener("submit", saveAIAuto);

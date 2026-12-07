@@ -148,6 +148,11 @@
           <label class="checkbox"><input class="search-ai-verdict" type="checkbox" value="insufficient_data"> insufficient_data</label>
         </div>
         <p class="muted">Если AI-фильтр включён, но не заданы score и вердикты, рассылка не ограничивается. Если выбрано «Пропускать» неанализированные объявления, последующий ручной AI-анализ не вызовет повторную отправку уведомления.</p>
+        <div class="settings-subsection">
+          <h3>Telegram-профили для уведомлений</h3>
+          <p class="muted">Выберите один или несколько активных профилей. Если ничего не выбрано, уведомления для этого поиска не отправляются.</p>
+          <div id="search-telegram-profiles" class="toggle-grid"></div>
+        </div>
       </div>
       <label class="checkbox"><input id="search-enabled" type="checkbox" checked> Включён</label>
       <div class="modal-actions">
@@ -597,6 +602,32 @@
               <button type="button" class="btn secondary" id="telegram-check">Проверить подключение</button>
               <button type="button" class="btn secondary" id="telegram-test">Тестовое сообщение</button>
               <button type="button" class="btn danger" id="telegram-clear">Очистить</button>
+            </div>
+          </form>
+        </div>
+        <div class="panel" id="telegram-profiles-panel">
+          <div class="panel-head">
+            <h3>Telegram-профили</h3>
+            <button type="button" class="btn secondary small" id="telegram-profile-add">Добавить профиль</button>
+          </div>
+          <p class="muted">
+            Каждый профиль — отдельный бот и получатель. Поиск может отправлять
+            уведомления нескольким профилям; профиль может обслуживать несколько
+            поисков.
+          </p>
+          <div id="telegram-profiles-list" class="table-wrap"></div>
+          <form id="telegram-profile-form" class="hidden">
+            <input type="hidden" id="telegram-profile-id">
+            <label>Название<input id="telegram-profile-name" maxlength="200" required></label>
+            <label>Chat ID<input id="telegram-profile-chat-id" maxlength="100"></label>
+            <label>Bot Token
+              <input id="telegram-profile-token" type="password" autocomplete="new-password" maxlength="500" placeholder="Не настроено">
+            </label>
+            <label class="checkbox"><input id="telegram-profile-enabled" type="checkbox" checked> Профиль активен</label>
+            <p class="muted" id="telegram-profile-status"></p>
+            <div class="actions">
+              <button type="submit" class="btn">Сохранить</button>
+              <button type="button" class="btn secondary" id="telegram-profile-cancel">Отмена</button>
             </div>
           </form>
         </div>
