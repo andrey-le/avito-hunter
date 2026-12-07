@@ -722,6 +722,106 @@ def test_q_proxy_secrets() -> None:
             conn.close()
 
 
+def test_r_telegram_profiles() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        source = tmp / "source.db"
+        conn = make_db(source)
+        avito_db.set_telegram_settings(
+            conn,
+            bot_name="@test",
+            chat_id="111",
+            bot_token="111:legacy",
+            enabled=True,
+            notify_new=True,
+        )
+        first = avito_db.list_telegram_profiles(conn)[0]
+        second = avito_db.create_telegram_profile(
+            conn, "Роутеры", "222", "222:token"
+        )
+        search_id = avito_db.create_search(
+            conn, "Profiles", "https://example.test/p", 60
+        )
+        avito_db.set_search_telegram_bindings(
+            conn,
+            search_id,
+            [
+                {"profile_id": first["id"]},
+                {
+                    "profile_id": second["id"],
+                    "notify_ai_analyzed": True,
+                    "min_ai_score": 70,
+                    "notify_price_drop": False,
+                },
+            ],
+        )
+        conn.close()
+
+        zip_path = export(source, tmp / "backups")
+        preview = backup_service.inspect_backup(zip_path, PASSWORD)
+        check(
+            "R: preview profiles",
+            preview["telegram_profiles"] == 2,
+            str(preview),
+        )
+        check(
+            "R: preview has telegram",
+            preview["has_telegram_settings"] is True,
+            str(preview),
+        )
+        check(
+            "R: profile secrets listed",
+            "telegram:profile:1:token" in preview["secrets"]
+            and "telegram:profile:2:token" in preview["secrets"],
+            str(preview["secrets"]),
+        )
+
+        target = tmp / "target.db"
+        conn = make_db(target)
+        conn.close()
+        backup_service.import_backup(
+            zip_path, PASSWORD, target, tmp / "backups"
+        )
+        conn = avito_db.connect(target)
+        try:
+            profiles = avito_db.list_telegram_profiles(conn)
+            check(
+                "R: profiles restored",
+                [(p["name"], p["chat_id"]) for p in profiles]
+                == [("Основной", "111"), ("Роутеры", "222")],
+                str(profiles),
+            )
+            bindings = avito_db.get_search_telegram_bindings(conn, 1)
+            check(
+                "R: bindings restored",
+                len(bindings) == 2,
+                str(bindings),
+            )
+            check(
+                "R: filters restored",
+                bindings[1]["notify_ai_analyzed"] == 1
+                and bindings[1]["min_ai_score"] == 70
+                and bindings[1]["notify_price_drop"] == 0,
+                str(bindings[1]),
+            )
+            check(
+                "R: profile 1 token",
+                avito_db.get_telegram_profile_token(
+                    conn, profiles[0]["id"]
+                )
+                == "111:legacy",
+            )
+            check(
+                "R: profile 2 token",
+                avito_db.get_telegram_profile_token(
+                    conn, profiles[1]["id"]
+                )
+                == "222:token",
+            )
+        finally:
+            conn.close()
+
+
 def main() -> int:
     test_a_export_empty()
     test_b_export_data()
@@ -740,6 +840,7 @@ def main() -> int:
     test_o_backup_events()
     test_p_web_endpoints()
     test_q_proxy_secrets()
+    test_r_telegram_profiles()
 
     failed = [item for item in RESULTS if not item[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(failed)}/{len(RESULTS)} passed")

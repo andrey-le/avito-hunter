@@ -560,11 +560,24 @@ def _preview(
     conn = sqlite3.connect(str(work / DB_NAME))
     conn.row_factory = sqlite3.Row
     try:
+        def table_count(table: str) -> int:
+            try:
+                return int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM {table}"
+                    ).fetchone()[0]
+                )
+            except sqlite3.Error:
+                return 0
+
         counts = {
-            table: int(
-                conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            table: table_count(table)
+            for table in (
+                "search_queries",
+                "listings",
+                "ai_analyses",
+                "telegram_profiles",
             )
-            for table in ("search_queries", "listings", "ai_analyses")
         }
         settings = _read_settings(conn)
     finally:
@@ -582,10 +595,14 @@ def _preview(
         "search_queries": counts["search_queries"],
         "listings": counts["listings"],
         "ai_analyses": counts["ai_analyses"],
+        "telegram_profiles": counts["telegram_profiles"],
         "has_ai_settings": bool(
             settings.get("ai_base_url") and settings.get("ai_model")
         ),
-        "has_telegram_settings": bool(settings.get("telegram_chat_id")),
+        "has_telegram_settings": bool(
+            settings.get("telegram_chat_id")
+            or counts["telegram_profiles"]
+        ),
         "has_proxy_settings": bool(config.get("proxy_configured")),
         "secrets": sorted(secrets_payload),
     }
@@ -631,6 +648,18 @@ def _restore_secrets(
                 secret_store.set_secret(conn, name, value)
             else:
                 secret_store.delete_secret(conn, name)
+        # Per-profile tokens are not present in the stripped archive database,
+        # so ``known`` cannot discover them.  Restore every valid secret name
+        # from the encrypted payload as well.
+        for name, value in payload.items():
+            if name in (PROXY_SECRET, PROXY_SELECTED_SECRET):
+                continue
+            if name in known or not value:
+                continue
+            try:
+                secret_store.set_secret(conn, name, value)
+            except ValueError:
+                continue
         avito_db.set_app_setting(
             conn, "proxy_list_text", payload.get(PROXY_SECRET, "")
         )
