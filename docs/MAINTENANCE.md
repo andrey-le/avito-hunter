@@ -119,12 +119,14 @@ WAL и lock.
 ### Что сохраняется
 
 - `search_queries` — URL, `enabled`, интервалы, `next_run_at`, `created_at`;
-- `app_settings` — настройки приложения, Telegram, часовой пояс и
-  AI-провайдер;
-- `telegram_secrets` — зашифрованный Bot Token;
+- `app_settings` — настройки приложения, глобальные Telegram-настройки,
+  часовой пояс и AI-провайдер;
+- `telegram_profiles` — профили Telegram (имя, Chat ID, активность);
+- `search_telegram_profiles` — привязки поисков к профилям и индивидуальные
+  фильтры;
+- `telegram_secrets` — зашифрованные Bot Token профилей (и legacy-токен);
 - `ai_secrets` — зашифрованный API Key;
-- `ai_profiles` — пользовательские AI-профили;
-- Chat ID и имя бота (в `app_settings`).
+- `ai_profiles` — пользовательские AI-профили.
 
 У `search_queries` сбрасываются только `last_run_at`, `last_status` и
 `last_error`. `scheduler_state` очищается, но файл блокировки работающего

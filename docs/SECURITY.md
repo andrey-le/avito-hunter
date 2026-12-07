@@ -1,15 +1,16 @@
 # Безопасность и хранение секретов
 
-Назначение: описать, как Avito Hunter хранит пароль приложения, Bot Token и
-API Key, какие гарантии даёт шифрование и где его границы. Пользовательская
-инструкция — в [README.md](../README.md).
+Назначение: описать, как Avito Hunter хранит пароль приложения, токены
+Telegram-профилей и API Key, какие гарантии даёт шифрование и где его границы.
+Пользовательская инструкция — в [README.md](../README.md).
 
 ## Что считается секретом
 
 | Секрет | Где хранится | Как используется |
 |---|---|---|
 | Пароль приложения | `secret_settings.app_password` | ключ для расшифровки секретов |
-| Telegram Bot Token | `telegram_secrets` | отправка уведомлений |
+| Bot Token профиля Telegram | `telegram_secrets`, ключ `profile_<id>_token` | отправка уведомлений профиля |
+| Legacy Bot Token | `telegram_secrets`, ключ `bot_token` | совместимость и миграция |
 | API Key AI-провайдера | `ai_secrets` | запросы к OpenAI Compatible API |
 
 Все секреты хранятся в одной SQLite-базе. Отдельных файлов мастер-ключей,
@@ -101,9 +102,9 @@ b"AHSE" | version(1) | nonce(12) | ciphertext + tag(16)
 - храните резервные копии в защищённом месте;
 - не публикуйте `avito_hunter.db` и `backups/` в Git;
 - не передавайте базу третьим лицам;
-- при подозрении на утечку замените Bot Token и API Key.
+- при подозрении на утечку замените токены профилей и API Key.
 
-## Защита API Key и Bot Token
+## Защита API Key и токенов Telegram
 
 - значения не возвращаются через API: вместо них передаётся
   `api_key_configured` / `token_configured` и статус;
@@ -114,8 +115,11 @@ b"AHSE" | version(1) | nonce(12) | ciphertext + tag(16)
   сохраняется;
 - удалить ключ можно кнопкой «Удалить ключ» или
   `DELETE /api/settings/ai/key`;
-- очистить Telegram-настройки можно кнопкой «Очистить» или
-  `DELETE /api/settings/telegram`.
+- очистить глобальные Telegram-настройки и legacy-токен можно кнопкой
+  «Очистить» или `DELETE /api/settings/telegram`; токены профилей при этом
+  не удаляются;
+- токен профиля удаляется вместе с профилем
+  (`DELETE /api/telegram/profiles/{id}`).
 
 ## Неподдерживаемый формат
 
@@ -160,7 +164,7 @@ b"AHSE" | version(1) | nonce(12) | ciphertext + tag(16)
 
 - [DATABASE.md](DATABASE.md) — таблицы `secret_settings`, `telegram_secrets`,
   `ai_secrets`.
-- [TELEGRAM.md](TELEGRAM.md) — настройка бота.
+- [TELEGRAM.md](TELEGRAM.md) — профили, токены и миграция.
 - [AI.md](AI.md) — настройка AI-провайдера.
 - [MAINTENANCE.md](MAINTENANCE.md) — резервные копии.
 - [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md) — этап SECRETS-1.

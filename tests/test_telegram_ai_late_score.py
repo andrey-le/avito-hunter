@@ -351,7 +351,7 @@ def test_h_notify_new_disabled() -> None:
 
 
 # ----------------------------------------------------------------------
-# I — a late low score is still delivered
+# I — a late low score is filtered by the global AI filter
 # ----------------------------------------------------------------------
 def test_i_late_low_score() -> None:
     conn, profile_id, search_id = setup()
@@ -361,10 +361,32 @@ def test_i_late_low_score() -> None:
         add_analysis(conn, profile_id, "late-1", 8, "uninteresting")
         client = FakeClient()
         telegram_notifier.process_outbox(conn, http_client=client)
-        check("I: follow-up sent", len(client.calls) == 1, str(len(client.calls)))
-        text = client.calls[0].get("text", "")
-        check("I: low score", "8/100" in text, text)
-        check("I: verdict", "uninteresting" in text, text)
+        check("I: no follow-up", len(client.calls) == 0, str(len(client.calls)))
+        check("I: no event", outbox_row(conn, "ai_score:late-1") is None)
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------------------------
+# J — a late score that passes the search filter but fails the profile
+#     minimum is not delivered
+# ----------------------------------------------------------------------
+def test_j_profile_min_score() -> None:
+    conn, profile_id, search_id = setup()
+    try:
+        profile = avito_db.list_telegram_profiles(conn)[0]
+        avito_db.set_search_telegram_bindings(
+            conn,
+            search_id,
+            [{"profile_id": profile["id"], "min_ai_score": 70}],
+        )
+        import_listing(conn, search_id)
+        send_fallback(conn)
+        add_analysis(conn, profile_id, "late-1", 48, "insufficient_data")
+        client = FakeClient()
+        telegram_notifier.process_outbox(conn, http_client=client)
+        check("J: no follow-up", len(client.calls) == 0, str(len(client.calls)))
+        check("J: no event", outbox_row(conn, "ai_score:late-1") is None)
     finally:
         conn.close()
 
@@ -379,6 +401,7 @@ def main() -> int:
     test_g_suppressed()
     test_h_notify_new_disabled()
     test_i_late_low_score()
+    test_j_profile_min_score()
 
     failed = [item for item in RESULTS if not item[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(failed)}/{len(RESULTS)} passed")

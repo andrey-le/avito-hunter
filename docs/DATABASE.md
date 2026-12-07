@@ -203,7 +203,9 @@ Key/value-таблица обычных настроек.
 
 - Telegram: `telegram_bot_name`, `telegram_chat_id`, `telegram_enabled`,
   `telegram_notify_*`, `telegram_exclude_reserved`,
-  `telegram_exclude_delivery`;
+  `telegram_exclude_delivery`, `telegram_proxy_*`, `telegram_last_check_*`,
+  `telegram_profiles_migration_note`; профили и привязки хранятся в
+  отдельных таблицах `telegram_profiles` и `search_telegram_profiles`;
 - часовой пояс: `display_timezone`;
 - AI-провайдер: `ai_provider_name`, `ai_base_url`, `ai_model`,
   `ai_temperature`, `ai_max_tokens`, `ai_timeout_seconds`;
@@ -268,15 +270,26 @@ Key/value-таблица обычных настроек.
 
 ### `search_telegram_profiles`
 
-Связь many-to-many между поисками и профилями.
+Связь many-to-many между поисками и профилями. С TG-MULTI-2 здесь же
+хранятся индивидуальные фильтры уведомлений для пары «поиск — профиль».
 
 | Колонка | Назначение |
 |---|---|
 | `search_id` | FK на `search_queries(id)`, ON DELETE CASCADE |
 | `profile_id` | FK на `telegram_profiles(id)`, ON DELETE CASCADE |
 | `created_at` | создание связи |
+| `notify_new_listings` | присылать новые объявления (по умолчанию `1`) |
+| `notify_ai_analyzed` | только после появления AI-анализа (`0`) |
+| `notify_ai_passed` | только прошедшие активный AI-фильтр поиска с критериями (`0`) |
+| `min_ai_score` | минимальный AI score, `NULL` — без ограничения |
+| `notify_price_drop` | присылать снижение цены (`1`) |
+| `notify_reserved` | присылать резервирование (`1`) |
+| `notify_errors` | присылать ошибки поиска (`1`) |
+| `notify_429` | присылать HTTP 429 (`1`) |
 
-PK — `(search_id, profile_id)`; индекс по `profile_id`.
+PK — `(search_id, profile_id)`; индекс по `profile_id`. Значения по
+умолчанию сохраняют поведение TG-MULTI-1: все типы событий включены,
+AI-фильтры выключены.
 
 ### `telegram_outbox`
 
@@ -312,13 +325,21 @@ Transactional outbox уведомлений.
 
 ### `telegram_suppressed_events`
 
+Терминальные маркеры подавления. С TG-MULTI-2.1 событие подавляется
+отдельно для каждой пары «событие — профиль».
+
 | Колонка | Назначение |
 |---|---|
-| `event_key` | PK |
+| `event_key` | ключ события, часть составного PK |
+| `profile_id` | получатель, часть составного PK; `0` — legacy-запись |
 | `event_type` | тип события |
 | `avito_id` | ID объявления |
 | `reason` | причина подавления |
 | `created_at` | время |
+
+PK — `(event_key, profile_id)`. Записи с `profile_id = 0` — старые
+«глобальные» маркеры; они учитываются только legacy-фолбэком на первый
+профиль и не блокируют явные привязки.
 
 Запись создаётся в той же транзакции, что и импорт объявления; событие не
 попадает в `telegram_outbox` и не отправляется.
@@ -429,7 +450,7 @@ telegram_outbox 1 ── N telegram_delivery_history
   `search_telegram_profiles`;
 - безопасно вызывается повторно.
 
-Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 2`).
+Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 4`).
 Миграция TG-MULTI-1 при `user_version < 2`:
 
 1. проверяет `PRAGMA integrity_check`;
@@ -440,6 +461,31 @@ telegram_outbox 1 ── N telegram_delivery_history
    `profile_id` и уникальный индекс `(event_key, profile_id)`), проставляет
    `profile_id` существующим строкам;
 4. выставляет `user_version = 2`.
+
+Миграция TG-MULTI-2 при `user_version < 3`:
+
+1. идемпотентно добавляет в `search_telegram_profiles` колонки
+   `notify_new_listings`, `notify_ai_analyzed`, `notify_ai_passed`,
+   `min_ai_score`, `notify_price_drop`, `notify_reserved`, `notify_errors`,
+   `notify_429` с значениями по умолчанию;
+2. выставляет `user_version = 3`.
+
+Миграция TG-MULTI-2.1 при `user_version < 4`:
+
+1. перестраивает `telegram_suppressed_events` с составным PK
+   `(event_key, profile_id)`;
+2. для каждой старой записи берёт `profile_id` из соответствующей строки
+   `telegram_outbox`; если строки нет и в базе ровно один профиль — привязывает
+   к нему, иначе оставляет `profile_id = 0`;
+3. выставляет `user_version = 4`.
+
+Старые записи не удаляются и не трактуются как подавление для всех профилей.
+Перед миграцией создаётся резервная копия; при ошибке транзакция
+откатывается, `user_version` не меняется.
+
+Существующие привязки сохраняются и получают поведение TG-MULTI-1. Перед
+любой миграцией создаётся резервная копия; при ошибке транзакция
+откатывается, `user_version` не меняется.
 
 При ошибке транзакция откатывается, `user_version` не меняется, резервная
 копия остаётся. Если глобальные токен или Chat ID отсутствуют, профиль не

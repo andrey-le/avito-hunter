@@ -449,6 +449,36 @@ def should_hold_for_ai(conn: sqlite3.Connection, avito_id: str) -> bool:
     )
 
 
+def _should_hold_for_search(
+    conn: sqlite3.Connection, search_id: int | None, avito_id: str
+) -> bool:
+    """Return True when this search's AI filter wants to wait for analysis."""
+    if search_id is None:
+        return False
+    if not avito_db.get_ai_auto_settings(conn)["enabled"]:
+        return False
+    ai = avito_db.get_ai_settings(conn)
+    if not ai["base_url"] or not ai["model"]:
+        return False
+    if (
+        conn.execute(
+            "SELECT 1 FROM ai_analyses WHERE listing_id = ?", (avito_id,)
+        ).fetchone()
+        is not None
+    ):
+        return False
+    row = conn.execute(
+        "SELECT ai_filter_enabled, ai_unanalyzed_policy "
+        "FROM search_queries WHERE id = ?",
+        (int(search_id),),
+    ).fetchone()
+    return bool(
+        row
+        and row["ai_filter_enabled"]
+        and (row["ai_unanalyzed_policy"] or "send") == "send"
+    )
+
+
 def evaluate_ai_filter(
     conn: sqlite3.Connection, avito_id: str
 ) -> dict[str, Any]:
@@ -494,6 +524,82 @@ def evaluate_ai_filter(
         "reason": ",".join(dict.fromkeys(reasons)) or "no_allowed_search",
         "search_names": [],
     }
+
+
+def _search_ai_filter_config(
+    conn: sqlite3.Connection, search_id: int | None
+) -> dict[str, Any]:
+    """Return whether the search has an active, non-empty AI filter."""
+    if search_id is None:
+        return {"applicable": False, "reason": "no_search"}
+    row = conn.execute(
+        "SELECT ai_filter_enabled, ai_min_score, ai_allowed_verdicts "
+        "FROM search_queries WHERE id = ?",
+        (int(search_id),),
+    ).fetchone()
+    if row is None:
+        return {"applicable": False, "reason": "no_search"}
+    if not row["ai_filter_enabled"]:
+        return {"applicable": False, "reason": "ai_filter_disabled"}
+    if row["ai_min_score"] is None and not _parse_allowed_verdicts(
+        row["ai_allowed_verdicts"]
+    ):
+        return {"applicable": False, "reason": "ai_filter_no_criteria"}
+    return {"applicable": True, "reason": None}
+
+
+def evaluate_search_ai_filter(
+    conn: sqlite3.Connection, search_id: int | None, avito_id: str
+) -> dict[str, Any]:
+    """Evaluate the AI filter of one search against the stored analysis.
+
+    ``applicable`` is False when the search has no active AI filter or no
+    criteria.  In that state the filter does not restrict notifications, and
+    ``notify_ai_passed`` must not treat an arbitrary analysis as passed.
+    """
+    config = _search_ai_filter_config(conn, search_id)
+    if not config["applicable"]:
+        return {
+            "applicable": False,
+            "allowed": False,
+            "reason": config["reason"],
+        }
+    analysis = conn.execute(
+        "SELECT score, verdict FROM ai_analyses WHERE listing_id = ?",
+        (avito_id,),
+    ).fetchone()
+    if analysis is None:
+        return {
+            "applicable": True,
+            "allowed": False,
+            "reason": "no_analysis",
+        }
+    row = conn.execute(
+        "SELECT ai_min_score, ai_allowed_verdicts "
+        "FROM search_queries WHERE id = ?",
+        (int(search_id),),
+    ).fetchone()
+    if row is None:
+        return {
+            "applicable": False,
+            "allowed": False,
+            "reason": "no_search",
+        }
+    min_score = row["ai_min_score"]
+    allowed_verdicts = _parse_allowed_verdicts(row["ai_allowed_verdicts"])
+    if min_score is not None and analysis["score"] < min_score:
+        return {
+            "applicable": True,
+            "allowed": False,
+            "reason": "ai_score_low",
+        }
+    if allowed_verdicts and analysis["verdict"] not in allowed_verdicts:
+        return {
+            "applicable": True,
+            "allowed": False,
+            "reason": "ai_verdict_not_allowed",
+        }
+    return {"applicable": True, "allowed": True, "reason": None}
 
 
 def _load_payload(row: Any) -> dict[str, Any]:
@@ -543,6 +649,141 @@ def _hold_deadline(created_at: str) -> str:
     )
 
 
+def _mark_filtered(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    reason: str,
+    now: str,
+) -> None:
+    """Terminally filter one outbox row and record the reason."""
+    with conn:
+        conn.execute(
+            "UPDATE telegram_outbox SET status = 'failed', last_error = ? "
+            "WHERE id = ?",
+            (f"ai_filtered:{reason}", row["id"]),
+        )
+        avito_db.record_suppressed_event(
+            conn,
+            row["event_key"],
+            row["event_type"],
+            _payload_avito_id(row),
+            reason,
+            now,
+            int(row["profile_id"] or 0),
+        )
+
+
+def _mark_failed(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    reason: str,
+    now: str,
+) -> None:
+    """Terminally fail one outbox row because its binding is gone."""
+    with conn:
+        conn.execute(
+            "UPDATE telegram_outbox SET status = 'failed', last_error = ? "
+            "WHERE id = ?",
+            (reason, row["id"]),
+        )
+        avito_db.record_suppressed_event(
+            conn,
+            row["event_key"],
+            row["event_type"],
+            _payload_avito_id(row),
+            reason,
+            now,
+            int(row["profile_id"] or 0),
+        )
+
+
+def _resolve_search_id_for_row(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    payload: dict[str, Any],
+) -> int | None:
+    """Resolve the search that produced an outbox row.
+
+    New rows carry ``search_id`` in the payload.  Older rows are resolved via
+    ``listing_searches``; when a listing belongs to several searches, the
+    stored search name and the profile binding disambiguate.
+    """
+    stored = payload.get("search_id")
+    if stored is not None:
+        try:
+            return int(stored)
+        except (TypeError, ValueError):
+            pass
+    avito_id = str(payload.get("avito_id") or "")
+    if not avito_id:
+        return None
+    rows = conn.execute(
+        "SELECT sq.id, sq.name FROM listing_searches ls "
+        "JOIN search_queries sq ON sq.id = ls.search_id "
+        "WHERE ls.avito_id = ? ORDER BY sq.id",
+        (avito_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    if len(rows) == 1:
+        return int(rows[0]["id"])
+    search_name = payload.get("search_name")
+    if search_name:
+        for item in rows:
+            if item["name"] == search_name:
+                return int(item["id"])
+    profile_id = row["profile_id"]
+    if profile_id is not None:
+        for item in rows:
+            binding = conn.execute(
+                "SELECT 1 FROM search_telegram_profiles "
+                "WHERE search_id = ? AND profile_id = ?",
+                (int(item["id"]), int(profile_id)),
+            ).fetchone()
+            if binding is not None:
+                return int(item["id"])
+    return int(rows[0]["id"])
+
+
+def _current_binding_for_profile(
+    conn: sqlite3.Connection,
+    search_id: int | None,
+    profile_id: int | None,
+    explicit_hint: bool | None = None,
+) -> dict[str, Any] | None:
+    """Return the current binding of one profile, or None when it is gone.
+
+    Explicit bindings win.  The legacy fallback is used only when the search
+    has no explicit bindings and the row was not created from one.
+    """
+    if search_id is None or profile_id is None:
+        return None
+    bindings = avito_db.get_search_telegram_bindings(conn, int(search_id))
+    if bindings:
+        for binding in bindings:
+            if int(binding["id"]) == int(profile_id):
+                return binding if binding["enabled"] else None
+        return None
+    if explicit_hint:
+        return None
+    row = conn.execute(
+        "SELECT telegram_enabled FROM search_queries WHERE id = ?",
+        (int(search_id),),
+    ).fetchone()
+    if row is None or int(row["telegram_enabled"] or 0) != 1:
+        return None
+    profiles = [
+        profile
+        for profile in avito_db.list_telegram_profiles(conn)
+        if profile["enabled"]
+    ]
+    if not profiles or int(profiles[0]["id"]) != int(profile_id):
+        return None
+    binding = dict(profiles[0])
+    binding.update(avito_db.BINDING_FILTER_DEFAULTS)
+    return binding
+
+
 def release_held_events(
     conn: sqlite3.Connection, now: str | None = None
 ) -> dict[str, int]:
@@ -560,54 +801,115 @@ def release_held_events(
     suppressed = 0
     for row in rows:
         avito_id = _payload_avito_id(row)
-        analysis = conn.execute(
-            "SELECT 1 FROM ai_analyses WHERE listing_id = ?", (avito_id,)
-        ).fetchone()
-        if analysis is not None:
-            decision = evaluate_ai_filter(conn, avito_id)
-            if decision["allowed"]:
-                # Freeze the score of the analysis that released the event.
-                payload = _load_payload(row)
-                payload.pop("ai_fallback", None)
-                score = _stored_ai_score(conn, avito_id)
-                if score is not None:
-                    payload["ai_score"] = score
-                else:
-                    payload.pop("ai_score", None)
-                payload["text"] = format_message(row["event_type"], payload)
-                with conn:
-                    conn.execute(
-                        "UPDATE telegram_outbox SET status = 'pending', "
-                        "next_attempt_at = ?, last_error = NULL, "
-                        "payload_json = ? WHERE id = ?",
-                        (
-                            now,
-                            json.dumps(payload, ensure_ascii=False),
-                            row["id"],
-                        ),
-                    )
-                released += 1
-            else:
-                with conn:
-                    conn.execute(
-                        "UPDATE telegram_outbox SET status = 'failed', "
-                        "last_error = ? WHERE id = ?",
-                        (f"ai_filtered:{decision['reason']}", row["id"]),
-                    )
-                    avito_db.record_suppressed_event(
-                        conn,
-                        row["event_key"],
-                        row["event_type"],
-                        avito_id,
-                        decision["reason"],
-                        now,
-                    )
+        payload = _load_payload(row)
+        profile_id = row["profile_id"]
+        if profile_id is None:
+            # Legacy row without a profile: keep the old payload-based path.
+            binding = dict(avito_db.BINDING_FILTER_DEFAULTS)
+            binding.update(payload.get("binding") or {})
+            search_id = None
+        else:
+            search_id = _resolve_search_id_for_row(conn, row, payload)
+            binding = _current_binding_for_profile(
+                conn,
+                search_id,
+                profile_id,
+                payload.get("binding_explicit"),
+            )
+            if binding is None:
+                _mark_failed(conn, row, "binding_removed", now)
                 suppressed += 1
-        elif row["next_attempt_at"] and row["next_attempt_at"] <= now:
-            # Fallback send without an analysis: never show an AI score.
-            payload = _load_payload(row)
+                continue
+        if not int(binding.get("notify_new_listings", 1)):
+            _mark_failed(conn, row, "notify_disabled", now)
+            suppressed += 1
+            continue
+
+        # ``notify_ai_passed`` is meaningless without an active, non-empty
+        # search AI filter.  Keep the event held until the deadline so the
+        # user can still enable the criteria, then filter it.
+        if int(binding.get("notify_ai_passed", 0)) and search_id is not None:
+            config = _search_ai_filter_config(conn, search_id)
+            if not config["applicable"]:
+                if row["next_attempt_at"] and row["next_attempt_at"] <= now:
+                    _mark_filtered(conn, row, "ai_passed_unavailable", now)
+                    suppressed += 1
+                continue
+
+        analysis = _ai_state(conn, avito_id)
+        requires_ai = (
+            bool(int(binding.get("notify_ai_analyzed", 0)))
+            or bool(int(binding.get("notify_ai_passed", 0)))
+            or binding.get("min_ai_score") is not None
+        )
+        if analysis is not None:
+            if search_id is not None:
+                global_filter = evaluate_search_ai_filter(
+                    conn, search_id, avito_id
+                )
+            else:
+                decision = evaluate_ai_filter(conn, avito_id)
+                global_filter = {
+                    "applicable": True,
+                    "allowed": decision["allowed"],
+                    "reason": decision["reason"],
+                }
+            if global_filter["applicable"] and not global_filter["allowed"]:
+                _mark_filtered(conn, row, global_filter["reason"], now)
+                suppressed += 1
+                continue
+            min_score = binding.get("min_ai_score")
+            if min_score is not None:
+                score = _stored_ai_score(conn, avito_id)
+                if score is None or int(score) < int(min_score):
+                    _mark_filtered(conn, row, "ai_score", now)
+                    suppressed += 1
+                    continue
+            # Freeze the score of the analysis that released the event.
+            payload.pop("ai_fallback", None)
+            payload.pop("ai_required", None)
+            payload.pop("binding", None)
+            payload.pop("hold_reason", None)
+            score = _stored_ai_score(conn, avito_id)
+            if score is not None:
+                payload["ai_score"] = score
+            else:
+                payload.pop("ai_score", None)
+            payload["text"] = format_message(row["event_type"], payload)
+            with conn:
+                conn.execute(
+                    "UPDATE telegram_outbox SET status = 'pending', "
+                    "next_attempt_at = ?, last_error = NULL, "
+                    "payload_json = ? WHERE id = ?",
+                    (
+                        now,
+                        json.dumps(payload, ensure_ascii=False),
+                        row["id"],
+                    ),
+                )
+            released += 1
+        elif requires_ai:
+            if row["next_attempt_at"] and row["next_attempt_at"] <= now:
+                # The profile still requires an AI analysis; without one the
+                # event is filtered instead of being sent as a fallback.
+                _mark_filtered(conn, row, "ai_unavailable", now)
+                suppressed += 1
+        else:
+            hold_reason = payload.get("hold_reason") or (
+                "ai" if payload.get("ai_required") else "global"
+            )
+            if hold_reason == "global" and not (
+                row["next_attempt_at"] and row["next_attempt_at"] <= now
+            ):
+                # The search-level AI hold is still waiting for its deadline.
+                continue
+            # The profile no longer requires AI (or the global hold expired):
+            # release the held event as a fallback.
             payload["ai_fallback"] = True
             payload.pop("ai_score", None)
+            payload.pop("binding", None)
+            payload.pop("ai_required", None)
+            payload.pop("hold_reason", None)
             payload["text"] = format_message(row["event_type"], payload)
             with conn:
                 conn.execute(
@@ -671,8 +973,35 @@ def enqueue_late_ai_scores(
         score = _stored_ai_score(conn, avito_id)
         if score is None:
             continue
-        event_key = f"{AI_SCORE_EVENT}:{avito_id}"
         profile_id = row["profile_id"]
+        if profile_id is not None:
+            search_id = _resolve_search_id_for_row(conn, row, payload)
+            if search_id is None:
+                continue
+            binding = _current_binding_for_profile(
+                conn,
+                search_id,
+                profile_id,
+                payload.get("binding_explicit"),
+            )
+            if binding is None:
+                continue
+            if not int(binding.get("notify_new_listings", 1)):
+                continue
+            global_filter = evaluate_search_ai_filter(
+                conn, search_id, avito_id
+            )
+            if global_filter["applicable"] and not global_filter["allowed"]:
+                continue
+            if int(binding.get("notify_ai_passed", 0)):
+                if not global_filter["applicable"]:
+                    continue
+            min_score = binding.get("min_ai_score")
+            if min_score is not None and (
+                score is None or int(score) < int(min_score)
+            ):
+                continue
+        event_key = f"{AI_SCORE_EVENT}:{avito_id}"
         if profile_id is None:
             exists = conn.execute(
                 "SELECT 1 FROM telegram_outbox "
@@ -717,6 +1046,148 @@ def enqueue_late_ai_scores(
     return enqueued
 
 
+def _search_bindings(
+    conn: sqlite3.Connection, search_id: int | None
+) -> list[dict[str, Any]]:
+    """Return active bindings with their per-profile filters."""
+    if search_id is None:
+        return []
+    bindings = avito_db.get_search_telegram_bindings(conn, search_id)
+    if bindings:
+        # Explicit bindings win, even when every bound profile is disabled:
+        # a disabled profile must not silently fall back to another one.
+        return [binding for binding in bindings if binding["enabled"]]
+    row = conn.execute(
+        "SELECT telegram_enabled FROM search_queries WHERE id = ?",
+        (int(search_id),),
+    ).fetchone()
+    if row is None or int(row["telegram_enabled"] or 0) != 1:
+        return []
+    profiles = [
+        profile
+        for profile in avito_db.list_telegram_profiles(conn)
+        if profile["enabled"]
+    ]
+    if not profiles:
+        return []
+    binding = dict(profiles[0])
+    binding.update(avito_db.BINDING_FILTER_DEFAULTS)
+    return [binding]
+
+
+def _insert_outbox_row(
+    conn: sqlite3.Connection,
+    event_type: str,
+    event_key: str,
+    payload: dict[str, Any],
+    profile_id: int,
+    status: str = "pending",
+    next_attempt_at: str | None = None,
+    created_at: str | None = None,
+    last_error: str | None = None,
+) -> bool:
+    now = created_at or utcnow()
+    payload = dict(payload)
+    payload.setdefault("text", format_message(event_type, payload))
+    cursor = conn.execute(
+        """
+        INSERT OR IGNORE INTO telegram_outbox(
+            event_type, event_key, payload_json, status, attempts,
+            created_at, next_attempt_at, profile_id, last_error
+        ) VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?)
+        """,
+        (
+            event_type,
+            event_key,
+            json.dumps(payload, ensure_ascii=False),
+            status,
+            now,
+            next_attempt_at or now,
+            int(profile_id),
+            last_error,
+        ),
+    )
+    return cursor.rowcount > 0
+
+
+def _ai_state(
+    conn: sqlite3.Connection, avito_id: str
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT score, verdict FROM ai_analyses WHERE listing_id = ?",
+        (avito_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {"score": row["score"], "verdict": row["verdict"]}
+
+
+def _binding_decision(
+    binding: dict[str, Any],
+    analysis: dict[str, Any] | None,
+    global_filter: dict[str, Any],
+    global_hold: bool,
+) -> str:
+    """Decide what to do with a new listing for one binding.
+
+    Returns ``skip``, ``send``, ``hold_global`` (fallback send after the AI
+    hold timeout), ``hold_ai`` (filter if the analysis never appears or the
+    criteria stay unavailable), ``filtered_global`` or ``filtered_score``.
+    """
+    if not int(binding.get("notify_new_listings", 1)):
+        return "skip"
+    min_score = binding.get("min_ai_score")
+    requires_ai = (
+        bool(int(binding.get("notify_ai_analyzed", 0)))
+        or bool(int(binding.get("notify_ai_passed", 0)))
+        or min_score is not None
+    )
+    if not requires_ai:
+        return "hold_global" if (global_hold and analysis is None) else "send"
+    if analysis is None:
+        return "hold_ai"
+    if global_filter["applicable"] and not global_filter["allowed"]:
+        return "filtered_global"
+    if int(binding.get("notify_ai_passed", 0)):
+        if not global_filter["applicable"]:
+            # Wait for the user to enable the search AI criteria; the event is
+            # filtered only when the hold deadline expires.
+            return "hold_ai"
+    if min_score is not None:
+        score = analysis.get("score")
+        if score is None or int(score) < int(min_score):
+            return "filtered_score"
+    return "send"
+
+
+def _enrich_pending_search_names(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    search_names: list[str],
+    avito_id: str,
+) -> None:
+    """Merge new search names into a pending outbox row."""
+    payload = _load_payload(row)
+    existing_names = payload.get("search_names")
+    if not isinstance(existing_names, list):
+        existing_names = (
+            [payload["search_name"]] if payload.get("search_name") else []
+        )
+    merged = list(dict.fromkeys(existing_names + list(search_names)))
+    if merged == existing_names:
+        return
+    payload["search_names"] = merged
+    if not payload.get("ai_fallback"):
+        score = _stored_ai_score(conn, avito_id)
+        if score is not None:
+            payload["ai_score"] = score
+    payload["text"] = format_message("new_listing", payload)
+    conn.execute(
+        "UPDATE telegram_outbox SET payload_json = ? WHERE id = ?",
+        (json.dumps(payload, ensure_ascii=False), row["id"]),
+    )
+
+
 def enqueue_import_events(
     conn: sqlite3.Connection,
     announcement: dict[str, Any],
@@ -734,7 +1205,13 @@ def enqueue_import_events(
     settings = avito_db.get_telegram_settings(conn)
     if not settings["enabled"]:
         return
-    profile_ids = _search_profile_ids(conn, search_id)
+    bindings = _search_bindings(conn, search_id)
+    all_bindings = (
+        avito_db.get_search_telegram_bindings(conn, search_id)
+        if search_id is not None
+        else []
+    )
+    explicit_bindings = bool(all_bindings)
     avito_id = str(announcement.get("id") or "")
     if not avito_id:
         return
@@ -753,50 +1230,13 @@ def enqueue_import_events(
 
     if settings["notify_new"] and (existing is None or is_new_link):
         event_key = f"new_listing:{avito_id}"
-        rows = _event_rows(conn, event_key)
-        outbox_row = rows[0] if rows else None
-        if outbox_row is None:
-            if existing is None and avito_db.is_event_suppressed(
-                conn, event_key
-            ):
-                # A re-created listing keeps its terminal suppression marker.
-                # A genuinely new search link on an existing listing is
-                # handled below and may re-evaluate the filters.
-                pass
-            else:
-                decision = evaluate_new_listing_filters(
-                    conn, avito_id, settings, new_reserved, new_shipping
-                )
-                if decision["allowed"]:
-                    # A later search may allow a listing that was previously
-                    # suppressed.  The outbox event_key still guarantees one
-                    # notification per listing.
-                    conn.execute(
-                        "DELETE FROM telegram_suppressed_events "
-                        "WHERE event_key = ?",
-                        (event_key,),
-                    )
-                    payload = dict(base)
-                    payload["search_names"] = decision["search_names"]
-                    score = _stored_ai_score(conn, avito_id)
-                    if score is not None:
-                        payload["ai_score"] = score
-                    hold = should_hold_for_ai(conn, avito_id)
-                    enqueue_event(
-                        conn,
-                        "new_listing",
-                        event_key,
-                        payload,
-                        created_at=observed_at,
-                        status="held" if hold else "pending",
-                        next_attempt_at=(
-                            _hold_deadline(observed_at)
-                            if hold
-                            else observed_at
-                        ),
-                        profile_ids=profile_ids,
-                    )
-                else:
+        decision = evaluate_new_listing_filters(
+            conn, avito_id, settings, new_reserved, new_shipping
+        )
+        if not decision["allowed"]:
+            targets = bindings or all_bindings
+            if targets:
+                for binding in targets:
                     avito_db.record_suppressed_event(
                         conn,
                         event_key,
@@ -804,39 +1244,159 @@ def enqueue_import_events(
                         avito_id,
                         decision["reason"],
                         observed_at,
+                        int(binding["id"]),
                     )
-        elif outbox_row["status"] == "pending":
-            # A new search may allow the same listing while the notification
-            # is still pending.  Keep one event, but enrich its search names.
-            decision = evaluate_new_listing_filters(
-                conn, avito_id, settings, new_reserved, new_shipping
-            )
-            if decision["allowed"]:
-                payload = json.loads(outbox_row["payload_json"] or "{}")
-                existing_names = payload.get("search_names")
-                if not isinstance(existing_names, list):
-                    existing_names = (
-                        [payload["search_name"]]
-                        if payload.get("search_name")
-                        else []
-                    )
-                merged = list(
-                    dict.fromkeys(existing_names + decision["search_names"])
+            else:
+                avito_db.record_suppressed_event(
+                    conn,
+                    event_key,
+                    "new_listing",
+                    avito_id,
+                    decision["reason"],
+                    observed_at,
+                    0,
                 )
-                if merged != existing_names:
-                    payload["search_names"] = merged
-                    if not payload.get("ai_fallback"):
-                        score = _stored_ai_score(conn, avito_id)
-                        if score is not None:
-                            payload["ai_score"] = score
-                    payload["text"] = format_message("new_listing", payload)
+        else:
+            payload = dict(base)
+            payload["search_id"] = search_id
+            payload["search_names"] = decision["search_names"]
+            score = _stored_ai_score(conn, avito_id)
+            if score is not None:
+                payload["ai_score"] = score
+            analysis = _ai_state(conn, avito_id)
+            global_filter = (
+                evaluate_search_ai_filter(conn, search_id, avito_id)
+                if analysis is not None
+                else {
+                    "applicable": False,
+                    "allowed": False,
+                    "reason": "no_analysis",
+                }
+            )
+            global_hold = _should_hold_for_search(
+                conn, search_id, avito_id
+            )
+            for binding in bindings:
+                profile_id = int(binding["id"])
+                # A terminal suppression is per profile.  A genuinely new
+                # search link may re-evaluate the filters.
+                if existing is None and avito_db.is_event_suppressed(
+                    conn, event_key, profile_id
+                ):
+                    continue
+                if (
+                    existing is None
+                    and not explicit_bindings
+                    and avito_db.is_event_suppressed(conn, event_key, 0)
+                ):
+                    continue
+                row = conn.execute(
+                    "SELECT * FROM telegram_outbox "
+                    "WHERE event_key = ? AND profile_id = ?",
+                    (event_key, profile_id),
+                ).fetchone()
+                if row is not None:
+                    if row["status"] == "pending":
+                        _enrich_pending_search_names(
+                            conn, row, decision["search_names"], avito_id
+                        )
+                    continue
+                outcome = _binding_decision(
+                    binding, analysis, global_filter, global_hold
+                )
+                if outcome == "skip":
+                    continue
+                # This profile is allowed now: clear only its own marker.
+                conn.execute(
+                    "DELETE FROM telegram_suppressed_events "
+                    "WHERE event_key = ? AND profile_id = ?",
+                    (event_key, profile_id),
+                )
+                if not explicit_bindings:
                     conn.execute(
-                        "UPDATE telegram_outbox SET payload_json = ? "
-                        "WHERE event_key = ?",
-                        (
-                            json.dumps(payload, ensure_ascii=False),
-                            event_key,
-                        ),
+                        "DELETE FROM telegram_suppressed_events "
+                        "WHERE event_key = ? AND profile_id = 0",
+                        (event_key,),
+                    )
+                if outcome == "hold_global":
+                    hold_payload = dict(payload)
+                    hold_payload["binding_explicit"] = explicit_bindings
+                    hold_payload["hold_reason"] = "global"
+                    _insert_outbox_row(
+                        conn,
+                        "new_listing",
+                        event_key,
+                        hold_payload,
+                        profile_id,
+                        status="held",
+                        next_attempt_at=_hold_deadline(observed_at),
+                        created_at=observed_at,
+                    )
+                elif outcome == "hold_ai":
+                    hold_payload = dict(payload)
+                    hold_payload["ai_required"] = True
+                    hold_payload["binding_explicit"] = explicit_bindings
+                    hold_payload["hold_reason"] = "ai"
+                    _insert_outbox_row(
+                        conn,
+                        "new_listing",
+                        event_key,
+                        hold_payload,
+                        profile_id,
+                        status="held",
+                        next_attempt_at=_hold_deadline(observed_at),
+                        created_at=observed_at,
+                    )
+                elif outcome == "filtered_global":
+                    reason = global_filter["reason"] or "ai_filter"
+                    _insert_outbox_row(
+                        conn,
+                        "new_listing",
+                        event_key,
+                        payload,
+                        profile_id,
+                        status="failed",
+                        created_at=observed_at,
+                        last_error=f"ai_filtered:{reason}",
+                    )
+                    avito_db.record_suppressed_event(
+                        conn,
+                        event_key,
+                        "new_listing",
+                        avito_id,
+                        reason,
+                        observed_at,
+                        profile_id,
+                    )
+                elif outcome == "filtered_score":
+                    _insert_outbox_row(
+                        conn,
+                        "new_listing",
+                        event_key,
+                        payload,
+                        profile_id,
+                        status="failed",
+                        created_at=observed_at,
+                        last_error="ai_filtered:ai_score",
+                    )
+                    avito_db.record_suppressed_event(
+                        conn,
+                        event_key,
+                        "new_listing",
+                        avito_id,
+                        "ai_score",
+                        observed_at,
+                        profile_id,
+                    )
+                else:
+                    _insert_outbox_row(
+                        conn,
+                        "new_listing",
+                        event_key,
+                        payload,
+                        profile_id,
+                        status="pending",
+                        created_at=observed_at,
                     )
 
     if (
@@ -859,28 +1419,36 @@ def enqueue_import_events(
                     "change": old_int - new_int,
                 }
             )
-            enqueue_event(
-                conn,
-                "price_drop",
-                f"price_drop:{avito_id}:{old_int}:{new_int}",
-                payload,
-                created_at=observed_at,
-                profile_ids=profile_ids,
-            )
+            event_key = f"price_drop:{avito_id}:{old_int}:{new_int}"
+            for binding in bindings:
+                if not int(binding.get("notify_price_drop", 1)):
+                    continue
+                _insert_outbox_row(
+                    conn,
+                    "price_drop",
+                    event_key,
+                    payload,
+                    int(binding["id"]),
+                    created_at=observed_at,
+                )
 
     if (
         settings["notify_reserved"]
         and old_reserved is not True
         and new_reserved is True
     ):
-        enqueue_event(
-            conn,
-            "reservation",
-            f"reservation:{avito_id}:{observed_at}",
-            base,
-            created_at=observed_at,
-            profile_ids=profile_ids,
-        )
+        event_key = f"reservation:{avito_id}:{observed_at}"
+        for binding in bindings:
+            if not int(binding.get("notify_reserved", 1)):
+                continue
+            _insert_outbox_row(
+                conn,
+                "reservation",
+                event_key,
+                base,
+                int(binding["id"]),
+                created_at=observed_at,
+            )
 
 
 def enqueue_search_error(
@@ -894,8 +1462,8 @@ def enqueue_search_error(
     if not settings["enabled"] or not settings["notify_errors"]:
         return False
     search_id = int(search["id"])
-    profile_ids = _search_profile_ids(conn, search_id)
-    if not profile_ids:
+    bindings = _search_bindings(conn, search_id)
+    if not bindings:
         return False
     payload = {
         "search_name": search["name"],
@@ -904,14 +1472,23 @@ def enqueue_search_error(
             observed_at, avito_db.get_display_timezone(conn)
         ),
     }
-    return enqueue_event(
-        conn,
-        "search_error",
-        f"search_error:{search_id}:{scan_id or observed_at}",
-        payload,
-        created_at=observed_at,
-        profile_ids=profile_ids,
-    )
+    event_key = f"search_error:{search_id}:{scan_id or observed_at}"
+    inserted = False
+    for binding in bindings:
+        if not int(binding.get("notify_errors", 1)):
+            continue
+        inserted = (
+            _insert_outbox_row(
+                conn,
+                "search_error",
+                event_key,
+                payload,
+                int(binding["id"]),
+                created_at=observed_at,
+            )
+            or inserted
+        )
+    return inserted
 
 
 def enqueue_http_429(
@@ -924,8 +1501,8 @@ def enqueue_http_429(
     if not settings["enabled"] or not settings["notify_429"]:
         return False
     search_id = int(search["id"])
-    profile_ids = _search_profile_ids(conn, search_id)
-    if not profile_ids:
+    bindings = _search_bindings(conn, search_id)
+    if not bindings:
         return False
     bucket = observed_at[:13]
     payload = {
@@ -935,14 +1512,23 @@ def enqueue_http_429(
             observed_at, avito_db.get_display_timezone(conn)
         ),
     }
-    return enqueue_event(
-        conn,
-        "http_429",
-        f"http_429:{search_id}:{bucket}",
-        payload,
-        created_at=observed_at,
-        profile_ids=profile_ids,
-    )
+    event_key = f"http_429:{search_id}:{bucket}"
+    inserted = False
+    for binding in bindings:
+        if not int(binding.get("notify_429", 1)):
+            continue
+        inserted = (
+            _insert_outbox_row(
+                conn,
+                "http_429",
+                event_key,
+                payload,
+                int(binding["id"]),
+                created_at=observed_at,
+            )
+            or inserted
+        )
+    return inserted
 
 
 def recover_stuck_sending(

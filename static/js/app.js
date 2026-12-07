@@ -876,21 +876,75 @@ async function loadTelegramProfilesForSearch() {
   return telegramProfilesCache;
 }
 
-function renderSearchTelegramProfiles(selectedIds) {
+const TELEGRAM_BINDING_DEFAULTS = {
+  notify_new_listings: true,
+  notify_ai_analyzed: false,
+  notify_ai_passed: false,
+  min_ai_score: null,
+  notify_price_drop: true,
+  notify_reserved: true,
+  notify_errors: true,
+  notify_429: true,
+};
+
+function telegramBindingFor(profileId, bindings) {
+  const found = (bindings || []).find(
+    (item) => Number(item.id ?? item.profile_id) === Number(profileId)
+  );
+  return { ...TELEGRAM_BINDING_DEFAULTS, ...(found || {}) };
+}
+
+function renderSearchTelegramProfiles(selectedBindings) {
   const root = $("#search-telegram-profiles");
   if (!root) return;
-  const selected = new Set((selectedIds || []).map(Number));
+  const bindings = Array.isArray(selectedBindings) ? selectedBindings : [];
+  const selected = new Set(
+    bindings.map((item) => Number(item.id ?? item.profile_id))
+  );
   root.innerHTML = telegramProfilesCache.length
     ? telegramProfilesCache
-        .map(
-          (profile) => `
-        <label class="checkbox">
-          <input type="checkbox" class="search-telegram-profile" value="${profile.id}" ${selected.has(Number(profile.id)) ? "checked" : ""}>
-          ${escapeHtml(profile.name)} <span class="muted">(${escapeHtml(profile.chat_id_masked)})</span>
-        </label>`
-        )
+        .map((profile) => {
+          const binding = telegramBindingFor(profile.id, bindings);
+          const checked = selected.has(Number(profile.id));
+          return `
+        <div class="telegram-binding" data-profile-id="${profile.id}">
+          <label class="checkbox">
+            <input type="checkbox" class="search-telegram-profile" value="${profile.id}" ${checked ? "checked" : ""}>
+            ${escapeHtml(profile.name)} <span class="muted">(${escapeHtml(profile.chat_id_masked)})</span>
+          </label>
+          <details class="telegram-binding-details ${checked ? "" : "hidden"}">
+            <summary>Настройки уведомлений</summary>
+            <label class="checkbox"><input type="checkbox" class="binding-new" ${binding.notify_new_listings ? "checked" : ""}> Новые объявления</label>
+            <label class="checkbox"><input type="checkbox" class="binding-ai-analyzed" ${binding.notify_ai_analyzed ? "checked" : ""}> Только после AI-анализа</label>
+            <label class="checkbox"><input type="checkbox" class="binding-ai-passed" ${binding.notify_ai_passed ? "checked" : ""}> Только прошедшие AI-фильтр</label>
+            <span class="binding-hint muted">Требует включённого AI-фильтра поиска с заданными критериями</span>
+            <label>Минимальный AI Score
+              <input type="number" class="binding-min-score" min="0" max="100" value="${binding.min_ai_score ?? ""}" placeholder="нет ограничения">
+            </label>
+            <label class="checkbox"><input type="checkbox" class="binding-price-drop" ${binding.notify_price_drop ? "checked" : ""}> Снижение цены</label>
+            <label class="checkbox"><input type="checkbox" class="binding-reserved" ${binding.notify_reserved ? "checked" : ""}> Резервирование</label>
+            <label class="checkbox"><input type="checkbox" class="binding-errors" ${binding.notify_errors ? "checked" : ""}> Ошибки поиска</label>
+            <label class="checkbox"><input type="checkbox" class="binding-429" ${binding.notify_429 ? "checked" : ""}> HTTP 429</label>
+          </details>
+        </div>`;
+        })
         .join("")
     : `<p class="muted">Нет активных Telegram-профилей. Добавьте их в настройках.</p>`;
+}
+
+function updateBindingAiPassedState() {
+  const enabled = Boolean($("#search-ai-filter-enabled")?.checked);
+  const hasCriteria =
+    Boolean($("#search-ai-min-score")?.value) ||
+    $$(".search-ai-verdict").some((checkbox) => checkbox.checked);
+  const applicable = enabled && hasCriteria;
+  $$(".binding-ai-passed").forEach((checkbox) => {
+    checkbox.disabled = !applicable;
+    const hint = checkbox.closest("label")?.nextElementSibling;
+    if (hint && hint.classList.contains("binding-hint")) {
+      hint.classList.toggle("hidden", applicable);
+    }
+  });
 }
 
 function openSearchModal(search = null) {
@@ -916,12 +970,18 @@ function openSearchModal(search = null) {
   $$(".search-ai-verdict").forEach((checkbox) => {
     checkbox.checked = allowed.has(checkbox.value);
   });
-  const selectedProfiles = search ? search.telegram_profile_ids || [] : [];
-  renderSearchTelegramProfiles(selectedProfiles);
+  const selectedBindings = search
+    ? search.telegram_bindings && search.telegram_bindings.length
+      ? search.telegram_bindings
+      : (search.telegram_profile_ids || []).map((id) => ({ id }))
+    : [];
+  renderSearchTelegramProfiles(selectedBindings);
+  updateBindingAiPassedState();
   if (!telegramProfilesCache.length) {
-    loadTelegramProfilesForSearch().then(() =>
-      renderSearchTelegramProfiles(selectedProfiles)
-    );
+    loadTelegramProfilesForSearch().then(() => {
+      renderSearchTelegramProfiles(selectedBindings);
+      updateBindingAiPassedState();
+    });
   }
 }
 
@@ -951,6 +1011,30 @@ async function submitSearchForm(event) {
     telegram_profile_ids: $$(".search-telegram-profile")
       .filter((checkbox) => checkbox.checked)
       .map((checkbox) => Number(checkbox.value)),
+    telegram_bindings: $$(".telegram-binding")
+      .filter(
+        (wrapper) =>
+          wrapper.querySelector(".search-telegram-profile")?.checked
+      )
+      .map((wrapper) => {
+        const field = (selector) => wrapper.querySelector(selector);
+        const minScore = field(".binding-min-score")?.value;
+        return {
+          profile_id: Number(wrapper.dataset.profileId),
+          notify_new_listings: Boolean(field(".binding-new")?.checked),
+          notify_ai_analyzed: Boolean(
+            field(".binding-ai-analyzed")?.checked
+          ),
+          notify_ai_passed: Boolean(field(".binding-ai-passed")?.checked),
+          min_ai_score: minScore ? Number(minScore) : null,
+          notify_price_drop: Boolean(
+            field(".binding-price-drop")?.checked
+          ),
+          notify_reserved: Boolean(field(".binding-reserved")?.checked),
+          notify_errors: Boolean(field(".binding-errors")?.checked),
+          notify_429: Boolean(field(".binding-429")?.checked),
+        };
+      }),
   };
   try {
     if (id) {
@@ -3244,6 +3328,23 @@ function bindCommon() {
   $("#add-search")?.addEventListener("click", () => openSearchModal());
   $("#search-cancel")?.addEventListener("click", closeSearchModal);
   $("#search-form")?.addEventListener("submit", submitSearchForm);
+  $("#search-telegram-profiles")?.addEventListener("change", (event) => {
+    if (!event.target.classList.contains("search-telegram-profile")) return;
+    const wrapper = event.target.closest(".telegram-binding");
+    const details = wrapper?.querySelector(".telegram-binding-details");
+    if (details) details.classList.toggle("hidden", !event.target.checked);
+  });
+  $("#search-ai-filter-enabled")?.addEventListener(
+    "change",
+    updateBindingAiPassedState
+  );
+  $("#search-ai-min-score")?.addEventListener(
+    "input",
+    updateBindingAiPassedState
+  );
+  $$(".search-ai-verdict").forEach((checkbox) =>
+    checkbox.addEventListener("change", updateBindingAiPassedState)
+  );
   $("#searches-table")?.addEventListener("click", handleSearchAction);
   $("#listing-filters")?.addEventListener("submit", (event) => { event.preventDefault(); loadListings(1).catch((e) => toast(e.message, true)); });
   $("#listing-filters")?.addEventListener("input", updateFilterCount);

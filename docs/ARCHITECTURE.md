@@ -42,7 +42,7 @@ flowchart TD
 | AI-схема | `ai_analysis.py` | Промпт, JSON-схема, валидация результата |
 | AI-сервис | `ai_analysis_service.py` | Ручной анализ, выбор профиля, блокировки, сохранение |
 | Авто-AI | `ai_auto_analysis.py` | Фоновый поток автоматического анализа |
-| Telegram | `telegram_notifier.py` | Outbox, фильтры, отправка, история |
+| Telegram | `telegram_notifier.py` | Профили, привязки, outbox, фильтры, отправка, история |
 | Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
 | Перенос | `backup_service.py` | Полный экспорт/импорт установки (ZIP, секреты, откат) |
 | Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
@@ -228,8 +228,10 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
 
 После сбора и при пустой очереди планировщик вызывает
 `telegram_notifier.process_outbox()`. Отправка последовательная, без
-параллельных отправителей. При недоступности Telegram сбор завершается
-успешно, уведомление остаётся в очереди.
+параллельных отправителей. Outbox содержит отдельную строку на каждый
+активный профиль привязки; ошибка одного профиля не блокирует остальные.
+При недоступности Telegram сбор завершается успешно, уведомление остаётся в
+очереди.
 
 Если включён автоматический AI-анализ, после сбора вызывается
 `AutoAnalysisRunner.trigger()`. Анализ идёт в отдельном потоке и не блокирует
@@ -278,15 +280,15 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
 | Поиски | `/api/searches`, `/api/searches/{id}`, `/enable`, `/disable`, `/run` |
 | Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history` |
 | AI | `/api/settings/ai`, `/api/settings/ai/auto`, `/api/ai/profiles`, `/api/listings/{id}/ai-analysis`, `/api/ai/stats` |
-| Telegram | `/api/settings/telegram`, `/api/telegram/status`, `/history`, `/check`, `/test`, `/outbox/{id}/retry` |
+| Telegram | `/api/settings/telegram`, `/api/telegram/profiles`, `/api/telegram/profiles/{id}`, `/api/telegram/profiles/{id}/check`, `/api/telegram/profiles/{id}/test`, `/api/telegram/status`, `/history`, `/check`, `/test`, `/outbox/{id}/retry` |
 | Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |
 | Обслуживание | `/api/maintenance/status`, `/prune`, `/cleanup`, `/api/settings/storage` |
 | Перенос | `/api/backup/export`, `/inspect`, `/import`, `/events` |
 | Браузер (эксперим.) | `/api/settings/browser`, `/api/browser/manual`, `/api/browser/diagnostics` |
 | Прокси (NET-1) | `/api/settings/proxy`, `/parse`, `/check`, `/check-one`, `/events` |
 
-Секреты (Bot Token, API Key) никогда не возвращаются через API: вместо
-значения передаётся только признак `configured`/`status`.
+Секреты (токены Telegram-профилей, API Key) никогда не возвращаются через
+API: вместо значения передаётся только признак `configured`/`status`.
 
 ## Логи
 
@@ -316,7 +318,7 @@ YYYY-MM-DD HH:MM:SS+HHMM LEVEL [component] [run=...] [search=...] [source=...] m
 
 - [COLLECTOR.md](COLLECTOR.md) — сбор и разметка Avito.
 - [AI.md](AI.md) — AI-провайдер, профили, анализ.
-- [TELEGRAM.md](TELEGRAM.md) — уведомления и outbox.
+- [TELEGRAM.md](TELEGRAM.md) — профили, привязки, уведомления и outbox.
 - [DATABASE.md](DATABASE.md) — схема SQLite.
 - [SECURITY.md](SECURITY.md) — секреты.
 - [MAINTENANCE.md](MAINTENANCE.md) — резервные копии и ротация.

@@ -28,7 +28,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
-DB_SCHEMA_VERSION = 2
+DB_SCHEMA_VERSION = 4
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -267,9 +267,9 @@ def _migrate_telegram_profiles(conn: sqlite3.Connection) -> None:
     """Create the multi-profile schema and move the legacy settings.
 
     Idempotent: the schema version is stored in ``PRAGMA user_version`` and
-    the migration only runs while it is below ``DB_SCHEMA_VERSION``.
+    the migration only runs while it is below 2.
     """
-    if _schema_version(conn) >= DB_SCHEMA_VERSION:
+    if _schema_version(conn) >= 2:
         return
     now = utcnow()
     profile = conn.execute(
@@ -333,7 +333,102 @@ def _migrate_telegram_profiles(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_telegram_outbox_event_profile "
         "ON telegram_outbox(event_key, profile_id)"
     )
-    conn.execute(f"PRAGMA user_version = {DB_SCHEMA_VERSION}")
+    conn.execute("PRAGMA user_version = 2")
+
+
+def _migrate_telegram_binding_filters(conn: sqlite3.Connection) -> None:
+    """Add per-binding notification filters (TG-MULTI-2)."""
+    if _schema_version(conn) >= 3:
+        return
+    _ensure_table_columns(
+        conn,
+        "search_telegram_profiles",
+        {
+            "notify_new_listings": "INTEGER NOT NULL DEFAULT 1",
+            "notify_ai_analyzed": "INTEGER NOT NULL DEFAULT 0",
+            "notify_ai_passed": "INTEGER NOT NULL DEFAULT 0",
+            "min_ai_score": "INTEGER",
+            "notify_price_drop": "INTEGER NOT NULL DEFAULT 1",
+            "notify_reserved": "INTEGER NOT NULL DEFAULT 1",
+            "notify_errors": "INTEGER NOT NULL DEFAULT 1",
+            "notify_429": "INTEGER NOT NULL DEFAULT 1",
+        },
+    )
+    conn.execute("PRAGMA user_version = 3")
+
+
+def _migrate_telegram_suppressed_events(conn: sqlite3.Connection) -> None:
+    """Key suppressed Telegram events by ``(event_key, profile_id)``.
+
+    Legacy rows have no profile.  They are mapped to the profile of the
+    matching outbox row when one exists; otherwise they keep ``profile_id = 0``
+    and are only consulted by the legacy single-profile fallback.  They are
+    never treated as suppression for every profile.
+    """
+    if _schema_version(conn) >= 4:
+        return
+    columns = {
+        row[1]
+        for row in conn.execute(
+            "PRAGMA table_info(telegram_suppressed_events)"
+        ).fetchall()
+    }
+    if "profile_id" not in columns:
+        conn.execute(
+            "ALTER TABLE telegram_suppressed_events "
+            "RENAME TO telegram_suppressed_events_old"
+        )
+        conn.execute(
+            """
+            CREATE TABLE telegram_suppressed_events (
+                event_key TEXT NOT NULL,
+                profile_id INTEGER NOT NULL DEFAULT 0,
+                event_type TEXT NOT NULL,
+                avito_id TEXT,
+                reason TEXT,
+                created_at DATETIME NOT NULL,
+                PRIMARY KEY (event_key, profile_id)
+            )
+            """
+        )
+        rows = conn.execute(
+            "SELECT * FROM telegram_suppressed_events_old"
+        ).fetchall()
+        for row in rows:
+            outbox = conn.execute(
+                "SELECT profile_id FROM telegram_outbox "
+                "WHERE event_key = ? AND profile_id IS NOT NULL "
+                "ORDER BY id LIMIT 1",
+                (row["event_key"],),
+            ).fetchone()
+            if outbox is not None:
+                profile_id = int(outbox["profile_id"])
+            else:
+                # Without an outbox row the recipient is unknown.  A single
+                # profile is unambiguous; with several profiles keep the
+                # legacy marker at 0 so it cannot block any explicit binding.
+                profiles = conn.execute(
+                    "SELECT id FROM telegram_profiles ORDER BY id"
+                ).fetchall()
+                profile_id = (
+                    int(profiles[0]["id"]) if len(profiles) == 1 else 0
+                )
+            conn.execute(
+                "INSERT OR IGNORE INTO telegram_suppressed_events("
+                "event_key, profile_id, event_type, avito_id, reason, "
+                "created_at"
+                ") VALUES(?, ?, ?, ?, ?, ?)",
+                (
+                    row["event_key"],
+                    profile_id,
+                    row["event_type"],
+                    row["avito_id"],
+                    row["reason"],
+                    row["created_at"],
+                ),
+            )
+        conn.execute("DROP TABLE telegram_suppressed_events_old")
+    conn.execute("PRAGMA user_version = 4")
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -585,11 +680,13 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS telegram_suppressed_events (
-                event_key TEXT PRIMARY KEY,
+                event_key TEXT NOT NULL,
+                profile_id INTEGER NOT NULL DEFAULT 0,
                 event_type TEXT NOT NULL,
                 avito_id TEXT,
                 reason TEXT,
-                created_at DATETIME NOT NULL
+                created_at DATETIME NOT NULL,
+                PRIMARY KEY (event_key, profile_id)
             )
             """
         )
@@ -760,6 +857,14 @@ def init_db(conn: sqlite3.Connection) -> None:
                 profile_id INTEGER NOT NULL
                     REFERENCES telegram_profiles(id) ON DELETE CASCADE,
                 created_at DATETIME NOT NULL,
+                notify_new_listings INTEGER NOT NULL DEFAULT 1,
+                notify_ai_analyzed INTEGER NOT NULL DEFAULT 0,
+                notify_ai_passed INTEGER NOT NULL DEFAULT 0,
+                min_ai_score INTEGER,
+                notify_price_drop INTEGER NOT NULL DEFAULT 1,
+                notify_reserved INTEGER NOT NULL DEFAULT 1,
+                notify_errors INTEGER NOT NULL DEFAULT 1,
+                notify_429 INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY (search_id, profile_id)
             )
             """
@@ -784,6 +889,8 @@ def init_db(conn: sqlite3.Connection) -> None:
             },
         )
         _migrate_telegram_profiles(conn)
+        _migrate_telegram_binding_filters(conn)
+        _migrate_telegram_suppressed_events(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -1236,28 +1343,55 @@ def record_suppressed_event(
     avito_id: str | None,
     reason: str,
     created_at: str,
+    profile_id: int = 0,
 ) -> bool:
-    """Remember that an event was finally suppressed by a Telegram filter.
+    """Remember that an event was finally suppressed for one profile.
 
     The row is written in the same transaction as the listing import.  It is a
-    terminal marker: a later scan must not create the same event again.
+    terminal marker for the pair ``(event_key, profile_id)``: a later scan must
+    not create the same event for that profile again.  ``profile_id = 0`` is
+    reserved for legacy rows that predate per-profile suppression.
     """
     cursor = conn.execute(
         """
         INSERT OR IGNORE INTO telegram_suppressed_events(
-            event_key, event_type, avito_id, reason, created_at
-        ) VALUES(?, ?, ?, ?, ?)
+            event_key, profile_id, event_type, avito_id, reason, created_at
+        ) VALUES(?, ?, ?, ?, ?, ?)
         """,
-        (event_key, event_type, avito_id, reason, created_at),
+        (
+            event_key,
+            int(profile_id or 0),
+            event_type,
+            avito_id,
+            reason,
+            created_at,
+        ),
     )
     return cursor.rowcount > 0
 
 
-def is_event_suppressed(conn: sqlite3.Connection, event_key: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM telegram_suppressed_events WHERE event_key = ?",
-        (event_key,),
-    ).fetchone()
+def is_event_suppressed(
+    conn: sqlite3.Connection,
+    event_key: str,
+    profile_id: int | None = None,
+) -> bool:
+    """Return True when the event is suppressed for the given profile.
+
+    ``profile_id=None`` keeps the old any-profile check for callers that do
+    not know about profiles.  Explicit profile checks never consult legacy
+    ``profile_id = 0`` rows.
+    """
+    if profile_id is None:
+        row = conn.execute(
+            "SELECT 1 FROM telegram_suppressed_events WHERE event_key = ?",
+            (event_key,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT 1 FROM telegram_suppressed_events "
+            "WHERE event_key = ? AND profile_id = ?",
+            (event_key, int(profile_id)),
+        ).fetchone()
     return row is not None
 
 
@@ -3042,24 +3176,109 @@ def get_active_search_telegram_profiles(
     return [dict(row) for row in rows]
 
 
-def set_search_telegram_profiles(
+# Per-binding notification filters (TG-MULTI-2).  Defaults keep the
+# TG-MULTI-1 behaviour: every event type is sent, AI filters are off.
+BINDING_FILTER_DEFAULTS: dict[str, Any] = {
+    "notify_new_listings": 1,
+    "notify_ai_analyzed": 0,
+    "notify_ai_passed": 0,
+    "min_ai_score": None,
+    "notify_price_drop": 1,
+    "notify_reserved": 1,
+    "notify_errors": 1,
+    "notify_429": 1,
+}
+
+_BINDING_SELECT = (
+    "SELECT p.*, sp.notify_new_listings, sp.notify_ai_analyzed, "
+    "sp.notify_ai_passed, sp.min_ai_score, sp.notify_price_drop, "
+    "sp.notify_reserved, sp.notify_errors, sp.notify_429 "
+    "FROM search_telegram_profiles sp "
+    "JOIN telegram_profiles p ON p.id = sp.profile_id "
+)
+
+
+def get_search_telegram_bindings(
+    conn: sqlite3.Connection, search_id: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        _BINDING_SELECT + "WHERE sp.search_id = ? ORDER BY p.id",
+        (int(search_id),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_active_search_telegram_bindings(
+    conn: sqlite3.Connection, search_id: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        _BINDING_SELECT
+        + "WHERE sp.search_id = ? AND p.enabled = 1 ORDER BY p.id",
+        (int(search_id),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def set_search_telegram_bindings(
     conn: sqlite3.Connection,
     search_id: int,
-    profile_ids: list[int],
+    bindings: list[dict[str, Any]],
 ) -> None:
+    """Replace the bindings of a search, including per-binding filters."""
     now = utcnow()
     with conn:
         conn.execute(
             "DELETE FROM search_telegram_profiles WHERE search_id = ?",
             (int(search_id),),
         )
-        for profile_id in dict.fromkeys(int(item) for item in profile_ids):
+        for item in bindings:
+            profile_id = int(item["profile_id"])
+            values = dict(BINDING_FILTER_DEFAULTS)
+            values.update(
+                {
+                    key: item[key]
+                    for key in BINDING_FILTER_DEFAULTS
+                    if key in item
+                }
+            )
+            score = values["min_ai_score"]
+            if score is not None:
+                score = int(score)
+                if not 0 <= score <= 100:
+                    raise ValueError("min_ai_score must be between 0 and 100")
             conn.execute(
                 "INSERT OR IGNORE INTO search_telegram_profiles("
-                "search_id, profile_id, created_at"
-                ") VALUES(?, ?, ?)",
-                (int(search_id), profile_id, now),
+                "search_id, profile_id, created_at, notify_new_listings, "
+                "notify_ai_analyzed, notify_ai_passed, min_ai_score, "
+                "notify_price_drop, notify_reserved, notify_errors, "
+                "notify_429"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(search_id),
+                    profile_id,
+                    now,
+                    1 if values["notify_new_listings"] else 0,
+                    1 if values["notify_ai_analyzed"] else 0,
+                    1 if values["notify_ai_passed"] else 0,
+                    score,
+                    1 if values["notify_price_drop"] else 0,
+                    1 if values["notify_reserved"] else 0,
+                    1 if values["notify_errors"] else 0,
+                    1 if values["notify_429"] else 0,
+                ),
             )
+
+
+def set_search_telegram_profiles(
+    conn: sqlite3.Connection,
+    search_id: int,
+    profile_ids: list[int],
+) -> None:
+    set_search_telegram_bindings(
+        conn,
+        search_id,
+        [{"profile_id": profile_id} for profile_id in profile_ids],
+    )
 
 
 def set_telegram_profile_check_result(

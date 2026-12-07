@@ -86,6 +86,9 @@ class SearchCreate(BaseModel):
     ai_allowed_verdicts: list[str] = Field(default_factory=list)
     ai_unanalyzed_policy: str = "send"
     telegram_profile_ids: list[int] = Field(default_factory=list)
+    telegram_bindings: list[TelegramBindingUpdate] = Field(
+        default_factory=list
+    )
 
     @field_validator("url")
     @classmethod
@@ -124,6 +127,7 @@ class SearchUpdate(BaseModel):
     ai_allowed_verdicts: list[str] | None = None
     ai_unanalyzed_policy: str | None = None
     telegram_profile_ids: list[int] | None = None
+    telegram_bindings: list[TelegramBindingUpdate] | None = None
 
     @field_validator("url")
     @classmethod
@@ -185,6 +189,18 @@ class TelegramProfileUpdate(BaseModel):
     chat_id: str | None = Field(default=None, max_length=100)
     bot_token: str | None = Field(default=None, max_length=500)
     enabled: bool | None = None
+
+
+class TelegramBindingUpdate(BaseModel):
+    profile_id: int
+    notify_new_listings: bool = True
+    notify_ai_analyzed: bool = False
+    notify_ai_passed: bool = False
+    min_ai_score: int | None = Field(default=None, ge=0, le=100)
+    notify_price_drop: bool = True
+    notify_reserved: bool = True
+    notify_errors: bool = True
+    notify_429: bool = True
 
 
 class TimezoneUpdate(BaseModel):
@@ -763,9 +779,35 @@ def create_app(
 
     def _search_payload(conn, row):
         item = avito_db.search_to_dict(row)
-        item["telegram_profile_ids"] = (
-            avito_db.get_search_telegram_profile_ids(conn, int(row["id"]))
+        bindings = avito_db.get_search_telegram_bindings(
+            conn, int(row["id"])
         )
+        # Never expose the raw Chat ID here: the profiles API masks it, and
+        # the search form only needs the profile identity and its filters.
+        item["telegram_bindings"] = [
+            {
+                "id": int(binding["id"]),
+                "profile_id": int(binding["id"]),
+                "name": binding["name"],
+                "enabled": bool(binding["enabled"]),
+                "notify_new_listings": bool(
+                    binding["notify_new_listings"]
+                ),
+                "notify_ai_analyzed": bool(
+                    binding["notify_ai_analyzed"]
+                ),
+                "notify_ai_passed": bool(binding["notify_ai_passed"]),
+                "min_ai_score": binding["min_ai_score"],
+                "notify_price_drop": bool(binding["notify_price_drop"]),
+                "notify_reserved": bool(binding["notify_reserved"]),
+                "notify_errors": bool(binding["notify_errors"]),
+                "notify_429": bool(binding["notify_429"]),
+            }
+            for binding in bindings
+        ]
+        item["telegram_profile_ids"] = [
+            int(binding["id"]) for binding in bindings
+        ]
         return item
 
     @app.get("/api/searches")
@@ -803,9 +845,19 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        avito_db.set_search_telegram_profiles(
-            conn, search_id, payload.telegram_profile_ids
-        )
+        if payload.telegram_bindings:
+            avito_db.set_search_telegram_bindings(
+                conn,
+                search_id,
+                [
+                    binding.model_dump()
+                    for binding in payload.telegram_bindings
+                ],
+            )
+        else:
+            avito_db.set_search_telegram_profiles(
+                conn, search_id, payload.telegram_profile_ids
+            )
         return localize(
             _search_payload(conn, avito_db.get_search(conn, search_id)),
             conn,
@@ -878,7 +930,16 @@ def create_app(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if "telegram_profile_ids" in payload.model_fields_set:
+        if "telegram_bindings" in payload.model_fields_set:
+            avito_db.set_search_telegram_bindings(
+                conn,
+                search_id,
+                [
+                    binding.model_dump()
+                    for binding in payload.telegram_bindings or []
+                ],
+            )
+        elif "telegram_profile_ids" in payload.model_fields_set:
             avito_db.set_search_telegram_profiles(
                 conn, search_id, payload.telegram_profile_ids or []
             )

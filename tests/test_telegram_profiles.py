@@ -166,7 +166,7 @@ def main() -> int:
     )
     check(
         "A: schema version",
-        conn.execute("PRAGMA user_version").fetchone()[0] == 2,
+        conn.execute("PRAGMA user_version").fetchone()[0] == 4,
     )
     backups = list(BACKUPS_DIR.glob("*.db"))
     check("A: backup created", len(backups) == 1, str(backups))

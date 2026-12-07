@@ -95,7 +95,7 @@ python app.py --show-browser
 | БД и миграции | `test_db.py`, `test_search_db.py`, `test_stale_scans.py` |
 | Планировщик | `test_scheduler.py`, `test_scheduler_manager.py`, `test_app_lifecycle.py` |
 | Web API | `test_web.py`, `test_integration.py` |
-| Telegram | `test_telegram.py`, `test_telegram_filters.py`, `test_telegram_ai_score.py`, `test_telegram_ai_hold.py`, `test_telegram_ai_late_score.py`, `test_telegram_history_ui.py` |
+| Telegram | `test_telegram.py`, `test_telegram_filters.py`, `test_telegram_ai_score.py`, `test_telegram_ai_hold.py`, `test_telegram_ai_late_score.py`, `test_telegram_profiles.py`, `test_telegram_binding_filters.py`, `test_telegram_binding_ui.py`, `test_telegram_multi21.py`, `test_telegram_proxy.py`, `test_telegram_proxy_ui.py`, `test_telegram_history_ui.py` |
 | Обслуживание | `test_maintenance.py`, `test_storage_maintenance.py`, `test_storage_ui.py` |
 | Перенос установки (BK-1) | `test_backup.py` |
 | Диагностика логов (PL-1) | `test_logging_diagnostics.py` |
@@ -164,7 +164,8 @@ python app.py --show-browser
 - очередь планировщика, блокировки, остановка, восстановление зависших
   сканов;
 - Web API, страницы, навигация, темы;
-- Telegram outbox, фильтры, повторы, AI-балл, отложенная отправка;
+- Telegram: профили, привязки, outbox, индивидуальные фильтры, повторы,
+  AI-балл, отложенная отправка, поздние AI-события и миграция подавлений;
 - AI-провайдер, профили, схема результата, ручной и автоматический анализ;
 - секреты: шифрование, формат `AHSE`, ошибки, отсутствие утечек;
 - прокси: парсер, режимы, переключение, проверка, журнал, отсутствие
