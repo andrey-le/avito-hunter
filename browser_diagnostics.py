@@ -246,6 +246,8 @@ class SuperDebugSession:
         self._network_by_request: dict[int, dict[str, Any]] = {}
         self._network_seq = 0
         self._network_dropped = 0
+        self._request_state: dict[int, str] = {}
+        self._completed = 0
         self.subframe_documents: list[dict[str, Any]] = []
         self.websockets: list[dict[str, Any]] = []
         self.cdp_available = False
@@ -382,7 +384,8 @@ class SuperDebugSession:
             0,
             self.counts["requests"]
             - self.counts["responses"]
-            - self.counts["request_failed"],
+            - self.counts["request_failed"]
+            - self.counts["request_finished"],
         )
 
     # -- CDP (optional) ------------------------------------------------
@@ -592,6 +595,7 @@ class SuperDebugSession:
     def _on_request(self, request: Any) -> None:
         try:
             self._request_started[id(request)] = time.monotonic()
+            self._request_state[id(request)] = "pending"
             self.counts["requests"] += 1
             self.counts[f"request:{request.resource_type}"] += 1
             is_main = self._is_main_document(request)
@@ -660,7 +664,16 @@ class SuperDebugSession:
             headers = response.headers or {}
             size = headers.get("content-length")
             status = int(response.status)
-            self.counts["responses"] += 1
+            state = self._request_state.get(id(request))
+            if state in (None, "pending"):
+                self.counts["responses"] += 1
+                self._completed += 1
+                self.counts[f"resource:{request.resource_type}"] += 1
+                self._request_state[id(request)] = "response"
+            else:
+                # A response after a failure is recorded separately and does
+                # not complete the request twice.
+                self.counts["response_after_failure"] += 1
             record = {
                 "url": sanitize_url(response.url),
                 "type": request.resource_type,
@@ -761,6 +774,7 @@ class SuperDebugSession:
             "frame": self._frame_label(request),
             "is_main_document": is_main,
             "status": 429,
+            "retry_after": (response.headers or {}).get("retry-after"),
         }
         self.http_429_events.append(record)
         self.logger.warning(
@@ -790,7 +804,18 @@ class SuperDebugSession:
                 "error": sanitize_text(failure),
             }
             self._record_resource(record)
-            self.counts["request_failed"] += 1
+            state = self._request_state.get(id(request))
+            if state in (None, "pending"):
+                self.counts["request_failed"] += 1
+                self._completed += 1
+                self.counts[f"resource:{request.resource_type}"] += 1
+                self._request_state[id(request)] = "failed"
+            elif state == "response":
+                # The request already completed with a response; a later
+                # failure is diagnostic, not a second completion.
+                self.counts["request_failed_after_response"] += 1
+            else:
+                self.counts["duplicate_failure"] += 1
             event = self._network_by_request.pop(id(request), None)
             if event is not None:
                 event["finished_ms"] = self._elapsed_ms()
@@ -825,6 +850,12 @@ class SuperDebugSession:
     def _on_request_finished(self, request: Any) -> None:
         """Fallback completion for requests without a response event."""
         try:
+            state = self._request_state.get(id(request))
+            if state in (None, "pending"):
+                self.counts["request_finished"] += 1
+                self._completed += 1
+                self.counts[f"resource:{request.resource_type}"] += 1
+                self._request_state[id(request)] = "finished"
             event = self._network_by_request.pop(id(request), None)
             if event is None:
                 return
@@ -841,8 +872,6 @@ class SuperDebugSession:
             pass
 
     def _record_resource(self, record: dict[str, Any]) -> None:
-        self.counts["resources"] += 1
-        self.counts[f"resource:{record['type']}"] += 1
         if record["type"] == "script":
             self.scripts.append(record)
         if record["result"] != "ok":
@@ -1037,7 +1066,7 @@ class SuperDebugSession:
             "requests": self.counts["requests"],
             "responses": self.counts["responses"],
             "in_flight": self._in_flight(),
-            "resources": self.counts["resources"],
+            "resources": self._completed,
             "errors": len(self.failed_resources) + len(self.page_errors),
         }
         self.snapshots.append(record)
@@ -1278,8 +1307,14 @@ class SuperDebugSession:
             "requests": self.counts["requests"],
             "responses": self.counts["responses"],
             "request_failed": self.counts["request_failed"],
+            "request_finished": self.counts["request_finished"],
+            "request_failed_after_response": self.counts[
+                "request_failed_after_response"
+            ],
+            "response_after_failure": self.counts["response_after_failure"],
+            "duplicate_failure": self.counts["duplicate_failure"],
             "in_flight": self._in_flight(),
-            "resources": self.counts["resources"],
+            "resources": self._completed,
             "by_type": by_type,
             "scripts": len(self.scripts),
             "failed_resources": len(self.failed_resources),
