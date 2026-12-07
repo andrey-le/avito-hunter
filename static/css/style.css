@@ -1170,6 +1170,68 @@ textarea { resize: vertical; }
   font-size: var(--text-sm);
 }
 
+.telegram-profile-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--space-3);
+}
+.telegram-profile-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  background: var(--surface-muted);
+  min-width: 0;
+}
+.telegram-profile-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.telegram-profile-counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: var(--space-2);
+}
+.telegram-profile-counters b { color: var(--text-primary); }
+.telegram-profile-meta {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: var(--space-2);
+}
+.telegram-profile-card .actions { flex-wrap: wrap; }
+.compact-select { max-width: 130px; }
+
+.telegram-history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.telegram-history-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.telegram-history-filters select,
+.telegram-history-filters input {
+  min-width: 120px;
+  max-width: 180px;
+}
+.telegram-attempts-body { max-height: 60vh; overflow: auto; }
+.telegram-attempts-table { min-width: 760px; }
+.telegram-attempts-table th,
+.telegram-attempts-table td { padding: 6px 8px; font-size: 12px; }
+
 .telegram-history-panel { overflow: hidden; }
 .telegram-history-scroll {
   max-height: 380px;
@@ -1180,7 +1242,7 @@ textarea { resize: vertical; }
 }
 .telegram-history-table {
   width: 100%;
-  min-width: 1256px;
+  min-width: 1584px;
   table-layout: fixed;
 }
 .telegram-history-table thead th {
@@ -1192,14 +1254,16 @@ textarea { resize: vertical; }
 .telegram-history-table td { padding: 7px 8px; vertical-align: middle; }
 .telegram-history-table .col-id { width: 52px; }
 .telegram-history-table .col-created { width: 138px; }
+.telegram-history-table .col-profile { width: 110px; }
+.telegram-history-table .col-search { width: 130px; }
 .telegram-history-table .col-type { width: 112px; }
 .telegram-history-table .col-object { width: 170px; }
 .telegram-history-table .col-status { width: 88px; }
 .telegram-history-table .col-attempts { width: 64px; }
-.telegram-history-table .col-sent { width: 140px; }
+.telegram-history-table .col-last-attempt { width: 170px; }
 .telegram-history-table .col-error { width: 160px; }
 .telegram-history-table .col-text { width: 240px; }
-.telegram-history-table .col-action { width: 92px; }
+.telegram-history-table .col-action { width: 150px; }
 .telegram-history-table td.cell-ellipsis {
   overflow: hidden;
   text-overflow: ellipsis;

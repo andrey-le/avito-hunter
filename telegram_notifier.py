@@ -22,6 +22,7 @@ import httpx
 import app_time
 import avito_db
 import proxy_manager
+import secret_store
 import telegram_transport
 
 MAX_ATTEMPTS = 5
@@ -1562,24 +1563,30 @@ def get_outbox_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         conn.execute(
             "SELECT COUNT(*) FROM telegram_outbox "
             "WHERE status = 'failed' "
-            "AND (last_error IS NULL OR last_error NOT LIKE 'ai_filtered:%')"
+            "AND (last_error IS NULL OR NOT ("
+            "last_error LIKE 'ai_filtered:%' OR "
+            "last_error IN ('binding_removed', 'notify_disabled')))"
         ).fetchone()[0]
     )
     filtered_count = int(
         conn.execute(
             "SELECT COUNT(*) FROM telegram_outbox "
-            "WHERE status = 'failed' AND last_error LIKE 'ai_filtered:%'"
+            "WHERE status = 'failed' "
+            "AND (last_error LIKE 'ai_filtered:%' OR "
+            "last_error IN ('binding_removed', 'notify_disabled'))"
         ).fetchone()[0]
     )
     last_error_row = conn.execute(
         "SELECT last_error FROM telegram_outbox "
         "WHERE last_error IS NOT NULL AND last_error != '' "
-        "AND last_error NOT LIKE 'ai_filtered:%' "
+        "AND NOT (last_error LIKE 'ai_filtered:%' OR "
+        "last_error IN ('binding_removed', 'notify_disabled')) "
         "ORDER BY id DESC LIMIT 1"
     ).fetchone()
     last_filtered_row = conn.execute(
         "SELECT last_error FROM telegram_outbox "
-        "WHERE last_error LIKE 'ai_filtered:%' "
+        "WHERE last_error LIKE 'ai_filtered:%' OR "
+        "last_error IN ('binding_removed', 'notify_disabled') "
         "ORDER BY id DESC LIMIT 1"
     ).fetchone()
     return {
@@ -1598,41 +1605,358 @@ def get_outbox_stats(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def _normalize_period(
+    since: str | None, until: str | None
+) -> tuple[str | None, str | None]:
+    if since and len(since) == 10:
+        since = since + "T00:00:00"
+    if until and len(until) == 10:
+        until = until + "T23:59:59"
+    return since, until
+
+
+def _is_filtered_error(value: str | None) -> bool:
+    if not value:
+        return False
+    return value.startswith("ai_filtered:") or value in (
+        "binding_removed",
+        "notify_disabled",
+    )
+
+
+def _is_permanent_error(
+    error_type: str | None,
+    http_status: int | None,
+    error: str | None,
+) -> bool:
+    if error_type == telegram_transport.ERROR_TOKEN:
+        return True
+    if http_status in (400, 401, 403, 404):
+        return True
+    text = (error or "").lower()
+    return any(
+        marker in text
+        for marker in (
+            "chat not found",
+            "bot was blocked",
+            "user is deactivated",
+            "not enough rights",
+            "forbidden",
+            "unauthorized",
+            "chat_id is empty",
+        )
+    )
+
+
+def _error_hint(
+    error_type: str | None,
+    http_status: int | None,
+    error: str | None,
+) -> str | None:
+    text = (error or "").lower()
+    if error_type == telegram_transport.ERROR_TOKEN or "unauthorized" in text:
+        return "Проверьте Bot Token профиля: Telegram отклонил авторизацию."
+    if "chat not found" in text:
+        return "Проверьте Chat ID: бот не видит этот чат."
+    if "bot was blocked" in text:
+        return "Получатель заблокировал бота. Разблокируйте бота в Telegram."
+    if "not enough rights" in text or "forbidden" in text:
+        return "У бота недостаточно прав в этом чате."
+    if http_status == 429 or error_type == telegram_transport.ERROR_RATE_LIMIT:
+        return "Telegram ограничил отправку. Повторите позже с учётом retry_after."
+    if error_type in (
+        telegram_transport.ERROR_PROXY_UNAVAILABLE,
+        telegram_transport.ERROR_PROXY_AUTH,
+        telegram_transport.ERROR_TLS,
+        telegram_transport.ERROR_NETWORK,
+        telegram_transport.ERROR_TIMEOUT,
+    ):
+        return "Проверьте прокси и сетевое соединение."
+    if error_type == telegram_transport.ERROR_CONFIG:
+        return "Проверьте настройки профиля и маршрут Telegram."
+    return None
+
+
+def get_profile_stats(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    since: str | None = None,
+    until: str | None = None,
+) -> dict[str, Any] | None:
+    """Return delivery counters and a human state for one profile."""
+    profile = avito_db.get_telegram_profile(conn, profile_id)
+    if profile is None:
+        return None
+    since, until = _normalize_period(since, until)
+    where = ["o.profile_id = ?"]
+    params: list[Any] = [int(profile_id)]
+    if since:
+        where.append("o.created_at >= ?")
+        params.append(since)
+    if until:
+        where.append("o.created_at <= ?")
+        params.append(until)
+    rows = conn.execute(
+        "SELECT o.status, o.last_error FROM telegram_outbox o "
+        f"WHERE {' AND '.join(where)}",
+        params,
+    ).fetchall()
+    counts = {
+        "pending": 0,
+        "held": 0,
+        "sending": 0,
+        "sent": 0,
+        "failed": 0,
+        "filtered": 0,
+    }
+    for row in rows:
+        status = str(row["status"])
+        if status == "failed":
+            if _is_filtered_error(row["last_error"]):
+                counts["filtered"] += 1
+            else:
+                counts["failed"] += 1
+        elif status in counts:
+            counts[status] += 1
+    suppressed_where = ["profile_id = ?"]
+    suppressed_params: list[Any] = [int(profile_id)]
+    if since:
+        suppressed_where.append("created_at >= ?")
+        suppressed_params.append(since)
+    if until:
+        suppressed_where.append("created_at <= ?")
+        suppressed_params.append(until)
+    suppressed = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM telegram_suppressed_events "
+            f"WHERE {' AND '.join(suppressed_where)}",
+            suppressed_params,
+        ).fetchone()[0]
+    )
+    last_sent_row = conn.execute(
+        "SELECT MAX(sent_at) AS last_sent_at FROM telegram_outbox "
+        "WHERE profile_id = ? AND status = 'sent'",
+        (int(profile_id),),
+    ).fetchone()
+    last_sent_at = last_sent_row["last_sent_at"] if last_sent_row else None
+    last_error_row = conn.execute(
+        "SELECT h.error, h.error_type, h.http_status, h.route, "
+        "h.attempted_at, h.attempt "
+        "FROM telegram_delivery_history h "
+        "JOIN telegram_outbox o ON o.id = h.outbox_id "
+        "WHERE o.profile_id = ? AND h.status = 'failed' "
+        "ORDER BY h.id DESC LIMIT 1",
+        (int(profile_id),),
+    ).fetchone()
+    last_error = last_error_row["error"] if last_error_row else None
+    last_error_at = last_error_row["attempted_at"] if last_error_row else None
+    last_error_type = last_error_row["error_type"] if last_error_row else None
+    last_http_status = last_error_row["http_status"] if last_error_row else None
+    last_route = last_error_row["route"] if last_error_row else None
+    last_attempt = last_error_row["attempt"] if last_error_row else None
+    if last_error is None:
+        fallback = conn.execute(
+            "SELECT last_error FROM telegram_outbox "
+            "WHERE profile_id = ? AND status = 'failed' "
+            "AND last_error IS NOT NULL AND last_error != '' "
+            "AND NOT (last_error LIKE 'ai_filtered:%' OR "
+            "last_error IN ('binding_removed', 'notify_disabled')) "
+            "ORDER BY id DESC LIMIT 1",
+            (int(profile_id),),
+        ).fetchone()
+        last_error = fallback["last_error"] if fallback else None
+    try:
+        token = avito_db.get_telegram_profile_token(conn, int(profile_id))
+    except secret_store.SecretStoreError:
+        token = None
+    configured = bool(token and profile["chat_id"])
+    if not profile["enabled"]:
+        state = "disabled"
+    elif not configured:
+        state = "unconfigured"
+    elif (
+        counts["failed"] > 0
+        and last_error_at
+        and (not last_sent_at or last_error_at > last_sent_at)
+    ):
+        state = "error"
+    elif counts["pending"] + counts["held"] + counts["sending"] > 0:
+        state = "pending"
+    else:
+        state = "ok"
+    return {
+        "profile_id": int(profile_id),
+        "name": profile["name"],
+        "enabled": bool(profile["enabled"]),
+        "configured": configured,
+        "state": state,
+        "counts": counts,
+        "suppressed": suppressed,
+        "last_sent_at": last_sent_at,
+        "last_error": last_error,
+        "last_error_at": last_error_at,
+        "last_error_type": last_error_type,
+        "last_http_status": last_http_status,
+        "last_route": last_route,
+        "last_attempt": last_attempt,
+        "error_hint": _error_hint(
+            last_error_type, last_http_status, last_error
+        ),
+    }
+
+
+def get_profiles_overview(
+    conn: sqlite3.Connection,
+    since: str | None = None,
+    until: str | None = None,
+) -> list[dict[str, Any]]:
+    result = []
+    for profile in avito_db.list_telegram_profiles(conn):
+        stats = get_profile_stats(conn, int(profile["id"]), since, until)
+        if stats is not None:
+            result.append(stats)
+    return result
+
+
+def _outbox_item(row: sqlite3.Row) -> dict[str, Any]:
+    item = dict(row)
+    profile_chat_id = item.pop("profile_chat_id", None)
+    try:
+        payload = json.loads(item.get("payload_json") or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    item["payload"] = payload
+    item["search_id"] = payload.get("search_id")
+    item["search_name"] = payload.get("search_name")
+    last_attempt = None
+    if item.get("last_attempt_at"):
+        last_attempt = {
+            "status": item.get("last_attempt_status"),
+            "http_status": item.get("last_http_status"),
+            "error_type": item.get("last_error_type"),
+            "route": item.get("last_route"),
+            "elapsed_ms": item.get("last_elapsed_ms"),
+            "attempted_at": item.get("last_attempt_at"),
+            "attempt": item.get("last_attempt"),
+        }
+    item["last_attempt"] = last_attempt
+    filtered = _is_filtered_error(item.get("last_error"))
+    permanent = _is_permanent_error(
+        item.get("last_error_type"),
+        item.get("last_http_status"),
+        item.get("last_error"),
+    )
+    item["filtered"] = filtered
+    item["permanent_error"] = permanent
+    item["error_hint"] = _error_hint(
+        item.get("last_error_type"),
+        item.get("last_http_status"),
+        item.get("last_error"),
+    )
+    status = item.get("status")
+    if status == "sent":
+        block = "already_sent"
+    elif status in ("pending", "held", "sending"):
+        block = "already_queued"
+    elif filtered:
+        block = "filtered"
+    elif permanent:
+        block = "permanent"
+    elif not item.get("profile_enabled"):
+        block = "profile_disabled"
+    elif not profile_chat_id:
+        block = "profile_unconfigured"
+    else:
+        block = None
+    item["retryable"] = status == "failed" and block is None
+    item["retry_block_reason"] = block
+    return item
+
+
 def list_outbox(
     conn: sqlite3.Connection,
     status: str | None = None,
     page: int = 1,
     page_size: int = 25,
+    profile_id: int | None = None,
+    search_id: int | None = None,
+    event_type: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
 ) -> dict[str, Any]:
     page = max(1, int(page))
     page_size = max(1, min(int(page_size), 100))
-    where = "1 = 1"
+    since, until = _normalize_period(since, until)
+    where = ["1 = 1"]
     params: list[Any] = []
-    if status:
-        where = "status = ?"
-        params.append(status)
-    total = int(
-        conn.execute(
-            f"SELECT COUNT(*) FROM telegram_outbox WHERE {where}", params
-        ).fetchone()[0]
+    filtered_sql = (
+        "(o.last_error LIKE 'ai_filtered:%' OR "
+        "o.last_error IN ('binding_removed', 'notify_disabled'))"
     )
-    rows = conn.execute(
-        f"""
-        SELECT * FROM telegram_outbox
-        WHERE {where}
-        ORDER BY id DESC
-        LIMIT ? OFFSET ?
-        """,
-        params + [page_size, (page - 1) * page_size],
-    ).fetchall()
-    items = []
-    for row in rows:
-        item = dict(row)
-        try:
-            item["payload"] = json.loads(item["payload_json"])
-        except (TypeError, ValueError):
-            item["payload"] = {}
-        items.append(item)
+    if status == "failed":
+        where.append(f"o.status = 'failed' AND NOT {filtered_sql}")
+    elif status == "filtered":
+        where.append(f"o.status = 'failed' AND {filtered_sql}")
+    elif status:
+        where.append("o.status = ?")
+        params.append(status)
+    if profile_id is not None:
+        where.append("o.profile_id = ?")
+        params.append(int(profile_id))
+    if event_type:
+        where.append("o.event_type = ?")
+        params.append(event_type)
+    if since:
+        where.append("o.created_at >= ?")
+        params.append(since)
+    if until:
+        where.append("o.created_at <= ?")
+        params.append(until)
+    where_sql = " AND ".join(where)
+    select_sql = f"""
+        SELECT o.*, p.name AS profile_name,
+               p.enabled AS profile_enabled,
+               p.chat_id AS profile_chat_id,
+               h.status AS last_attempt_status,
+               h.http_status AS last_http_status,
+               h.error_type AS last_error_type,
+               h.route AS last_route,
+               h.elapsed_ms AS last_elapsed_ms,
+               h.attempted_at AS last_attempt_at,
+               h.attempt AS last_attempt
+        FROM telegram_outbox o
+        LEFT JOIN telegram_profiles p ON p.id = o.profile_id
+        LEFT JOIN telegram_delivery_history h ON h.id = (
+            SELECT h2.id FROM telegram_delivery_history h2
+            WHERE h2.outbox_id = o.id ORDER BY h2.id DESC LIMIT 1
+        )
+        WHERE {where_sql}
+        ORDER BY o.id DESC
+    """
+    if search_id is not None:
+        all_rows = conn.execute(select_sql, params).fetchall()
+        items = []
+        for row in all_rows:
+            item = _outbox_item(row)
+            if str(item.get("search_id")) == str(search_id):
+                items.append(item)
+        total = len(items)
+        start = (page - 1) * page_size
+        items = items[start : start + page_size]
+    else:
+        total = int(
+            conn.execute(
+                f"SELECT COUNT(*) FROM telegram_outbox o WHERE {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+        rows = conn.execute(
+            select_sql + " LIMIT ? OFFSET ?",
+            params + [page_size, (page - 1) * page_size],
+        ).fetchall()
+        items = [_outbox_item(row) for row in rows]
     pages = (total + page_size - 1) // page_size if total else 0
     return {
         "items": items,
@@ -1643,17 +1967,153 @@ def list_outbox(
     }
 
 
-def retry_outbox(conn: sqlite3.Connection, outbox_id: int) -> bool:
+def list_outbox_attempts(
+    conn: sqlite3.Connection, outbox_id: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM telegram_delivery_history "
+        "WHERE outbox_id = ? ORDER BY id",
+        (int(outbox_id),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def retry_outbox_detailed(
+    conn: sqlite3.Connection, outbox_id: int
+) -> dict[str, Any]:
+    row = conn.execute(
+        """
+        SELECT o.*, p.name AS profile_name, p.enabled AS profile_enabled,
+               p.chat_id AS profile_chat_id,
+               h.http_status AS last_http_status,
+               h.error_type AS last_error_type,
+               h.response_json AS last_response_json
+        FROM telegram_outbox o
+        LEFT JOIN telegram_profiles p ON p.id = o.profile_id
+        LEFT JOIN telegram_delivery_history h ON h.id = (
+            SELECT h2.id FROM telegram_delivery_history h2
+            WHERE h2.outbox_id = o.id ORDER BY h2.id DESC LIMIT 1
+        )
+        WHERE o.id = ?
+        """,
+        (int(outbox_id),),
+    ).fetchone()
+    if row is None:
+        return {
+            "ok": False,
+            "reason": "not_found",
+            "message": "Уведомление не найдено.",
+        }
+    status = str(row["status"])
+    if status == "sent":
+        return {
+            "ok": False,
+            "reason": "already_sent",
+            "message": "Уведомление уже доставлено.",
+        }
+    if status in ("pending", "held", "sending"):
+        return {
+            "ok": False,
+            "reason": "already_queued",
+            "message": "Уведомление уже находится в очереди.",
+        }
+    if status != "failed":
+        return {
+            "ok": False,
+            "reason": "not_failed",
+            "message": "Повтор доступен только для неудачных уведомлений.",
+        }
+    if _is_filtered_error(row["last_error"]):
+        return {
+            "ok": False,
+            "reason": "filtered",
+            "message": "Уведомление подавлено фильтром, а не ошибкой доставки.",
+        }
+    if row["profile_id"] is None:
+        return {
+            "ok": False,
+            "reason": "no_profile",
+            "message": "У уведомления нет Telegram-профиля.",
+        }
+    if not row["profile_enabled"]:
+        return {
+            "ok": False,
+            "reason": "profile_disabled",
+            "message": "Профиль отключён. Включите его перед повтором.",
+        }
+    if not row["profile_chat_id"]:
+        return {
+            "ok": False,
+            "reason": "profile_unconfigured",
+            "message": "У профиля не настроен Chat ID.",
+        }
+    try:
+        token = avito_db.get_telegram_profile_token(
+            conn, int(row["profile_id"])
+        )
+    except secret_store.SecretStoreError:
+        token = None
+    if not token:
+        return {
+            "ok": False,
+            "reason": "profile_unconfigured",
+            "message": "У профиля не настроен Bot Token.",
+        }
+    if _is_permanent_error(
+        row["last_error_type"],
+        row["last_http_status"],
+        row["last_error"],
+    ):
+        return {
+            "ok": False,
+            "reason": "permanent",
+            "message": _error_hint(
+                row["last_error_type"],
+                row["last_http_status"],
+                row["last_error"],
+            )
+            or "Эта ошибка не исправится повторной попыткой.",
+        }
+    delay = 0
+    if row["last_http_status"] == 429 and row["last_response_json"]:
+        try:
+            data = json.loads(row["last_response_json"])
+            delay = int(
+                (data.get("parameters") or {}).get("retry_after") or 0
+            )
+        except (TypeError, ValueError):
+            delay = 0
+    next_attempt = (
+        datetime.now(timezone.utc) + timedelta(seconds=max(0, delay))
+    ).isoformat(timespec="seconds")
     with conn:
         cursor = conn.execute(
             """
             UPDATE telegram_outbox
-            SET status = 'pending', next_attempt_at = ?, last_error = NULL
+            SET status = 'pending', attempts = 0,
+                next_attempt_at = ?, last_error = NULL
             WHERE id = ? AND status = 'failed'
             """,
-            (utcnow(), outbox_id),
+            (next_attempt, int(outbox_id)),
         )
-        return cursor.rowcount > 0
+    if cursor.rowcount == 0:
+        return {
+            "ok": False,
+            "reason": "already_queued",
+            "message": "Уведомление уже изменено другой операцией.",
+        }
+    return {
+        "ok": True,
+        "reason": "queued",
+        "message": "Уведомление возвращено в очередь.",
+        "outbox_id": int(outbox_id),
+        "profile_id": int(row["profile_id"]),
+        "next_attempt_at": next_attempt,
+    }
+
+
+def retry_outbox(conn: sqlite3.Connection, outbox_id: int) -> bool:
+    return bool(retry_outbox_detailed(conn, outbox_id)["ok"])
 
 
 @dataclass
@@ -1836,13 +2296,14 @@ def _insert_delivery_history(
     status: str,
     result: SendResult,
     profile_id: int | None = None,
+    attempt: int | None = None,
 ) -> None:
     conn.execute(
         """
         INSERT INTO telegram_delivery_history(
             outbox_id, profile_id, attempted_at, status, http_status, error,
-            response_json
-        ) VALUES(?, ?, ?, ?, ?, ?, ?)
+            response_json, error_type, route, elapsed_ms, attempt
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             outbox_id,
@@ -1852,6 +2313,10 @@ def _insert_delivery_history(
             result.http_status,
             result.error,
             result.response_json,
+            result.error_type,
+            result.route,
+            result.elapsed_ms,
+            attempt,
         ),
     )
 
@@ -1916,20 +2381,30 @@ def process_outbox(
             except secret_store.SecretStoreError:
                 token = None
             chat_id = row["profile_chat_id"] or ""
+            attempts = int(row["attempts"]) + 1
             if not token or not chat_id:
+                result = SendResult(
+                    False,
+                    None,
+                    None,
+                    "profile token or chat_id is not configured",
+                    None,
+                    True,
+                    None,
+                    error_type=telegram_transport.ERROR_CONFIG,
+                )
                 with conn:
                     conn.execute(
                         "UPDATE telegram_outbox SET status = 'failed', "
-                        "last_error = ? WHERE id = ?",
-                        (
-                            "profile token or chat_id is not configured",
-                            row["id"],
-                        ),
+                        "attempts = ?, last_error = ? WHERE id = ?",
+                        (attempts, result.error, row["id"]),
+                    )
+                    _insert_delivery_history(
+                        conn, row["id"], "failed", result, profile_id, attempts
                     )
                 stats["failed"] += 1
                 continue
             stats["processed"] += 1
-            attempts = int(row["attempts"]) + 1
             with conn:
                 conn.execute(
                     "UPDATE telegram_outbox SET status = 'sending', attempts = ?, "
@@ -1977,7 +2452,7 @@ def process_outbox(
                         (utcnow(), result.message_id, row["id"]),
                     )
                     _insert_delivery_history(
-                        conn, row["id"], "sent", result, profile_id
+                        conn, row["id"], "sent", result, profile_id, attempts
                     )
                 stats["sent"] += 1
                 continue
@@ -1990,7 +2465,7 @@ def process_outbox(
                         (result.error, row["id"]),
                     )
                     _insert_delivery_history(
-                        conn, row["id"], "failed", result, profile_id
+                        conn, row["id"], "failed", result, profile_id, attempts
                     )
                 stats["failed"] += 1
                 continue
@@ -2006,7 +2481,7 @@ def process_outbox(
                     (next_attempt, result.error, row["id"]),
                 )
                 _insert_delivery_history(
-                    conn, row["id"], "retry", result, profile_id
+                    conn, row["id"], "retry", result, profile_id, attempts
                 )
     finally:
         for item in transports.values():

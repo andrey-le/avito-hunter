@@ -42,7 +42,7 @@ flowchart TD
 | AI-схема | `ai_analysis.py` | Промпт, JSON-схема, валидация результата |
 | AI-сервис | `ai_analysis_service.py` | Ручной анализ, выбор профиля, блокировки, сохранение |
 | Авто-AI | `ai_auto_analysis.py` | Фоновый поток автоматического анализа |
-| Telegram | `telegram_notifier.py` | Профили, привязки, outbox, фильтры, отправка, история |
+| Telegram | `telegram_notifier.py` | Профили, привязки, outbox, фильтры, отправка, история, мониторинг |
 | Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
 | Перенос | `backup_service.py` | Полный экспорт/импорт установки (ZIP, секреты, откат) |
 | Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
@@ -280,7 +280,7 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
 | Поиски | `/api/searches`, `/api/searches/{id}`, `/enable`, `/disable`, `/run` |
 | Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history` |
 | AI | `/api/settings/ai`, `/api/settings/ai/auto`, `/api/ai/profiles`, `/api/listings/{id}/ai-analysis`, `/api/ai/stats` |
-| Telegram | `/api/settings/telegram`, `/api/telegram/profiles`, `/api/telegram/profiles/{id}`, `/api/telegram/profiles/{id}/check`, `/api/telegram/profiles/{id}/test`, `/api/telegram/status`, `/history`, `/check`, `/test`, `/outbox/{id}/retry` |
+| Telegram | `/api/settings/telegram`, `/api/telegram/profiles`, `/api/telegram/profiles/{id}`, `/stats`, `/check`, `/test`, `/api/telegram/status`, `/history`, `/outbox/{id}/history`, `/outbox/{id}/retry` |
 | Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |
 | Обслуживание | `/api/maintenance/status`, `/prune`, `/cleanup`, `/api/settings/storage` |
 | Перенос | `/api/backup/export`, `/inspect`, `/import`, `/events` |

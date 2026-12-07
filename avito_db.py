@@ -28,7 +28,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
-DB_SCHEMA_VERSION = 4
+DB_SCHEMA_VERSION = 5
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -437,6 +437,23 @@ def _migrate_telegram_suppressed_events(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 4")
 
 
+def _migrate_telegram_delivery_history(conn: sqlite3.Connection) -> None:
+    """Add safe transport diagnostics to delivery history (TG-MULTI-3)."""
+    if _schema_version(conn) >= 5:
+        return
+    _ensure_table_columns(
+        conn,
+        "telegram_delivery_history",
+        {
+            "error_type": "TEXT",
+            "route": "TEXT",
+            "elapsed_ms": "INTEGER",
+            "attempt": "INTEGER",
+        },
+    )
+    conn.execute("PRAGMA user_version = 5")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Create or safely migrate the schema. Safe to call repeatedly."""
     version = _schema_version(conn)
@@ -679,7 +696,11 @@ def init_db(conn: sqlite3.Connection) -> None:
                 status TEXT NOT NULL,
                 http_status INTEGER,
                 error TEXT,
-                response_json TEXT
+                response_json TEXT,
+                error_type TEXT,
+                route TEXT,
+                elapsed_ms INTEGER,
+                attempt INTEGER
             )
             """
         )
@@ -891,12 +912,17 @@ def init_db(conn: sqlite3.Connection) -> None:
                 "profile_id": (
                     "INTEGER REFERENCES telegram_profiles(id) "
                     "ON DELETE SET NULL"
-                )
+                ),
+                "error_type": "TEXT",
+                "route": "TEXT",
+                "elapsed_ms": "INTEGER",
+                "attempt": "INTEGER",
             },
         )
         _migrate_telegram_profiles(conn)
         _migrate_telegram_binding_filters(conn)
         _migrate_telegram_suppressed_events(conn)
+        _migrate_telegram_delivery_history(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:

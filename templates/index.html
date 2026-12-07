@@ -608,7 +608,14 @@
         <div class="panel" id="telegram-profiles-panel">
           <div class="panel-head">
             <h3>Telegram-профили</h3>
-            <button type="button" class="btn secondary small" id="telegram-profile-add">Добавить профиль</button>
+            <div class="actions">
+              <select id="telegram-profiles-period" class="compact-select" title="Период счётчиков">
+                <option value="">Всё время</option>
+                <option value="7">7 дней</option>
+                <option value="30">30 дней</option>
+              </select>
+              <button type="button" class="btn secondary small" id="telegram-profile-add">Добавить профиль</button>
+            </div>
           </div>
           <p class="muted">
             Каждый профиль — отдельный бот и получатель. Поиск может отправлять
@@ -639,25 +646,62 @@
         </div>
         <div class="panel telegram-history-panel">
           <h3>История Telegram</h3>
+          <div class="telegram-history-filters">
+            <label>Профиль<select id="telegram-history-profile"><option value="">Все</option></select></label>
+            <label>Поиск<select id="telegram-history-search"><option value="">Все</option></select></label>
+            <label>Статус<select id="telegram-history-status">
+              <option value="">Все</option>
+              <option value="pending">Ожидает</option>
+              <option value="held">Ожидает AI</option>
+              <option value="sending">Отправляется</option>
+              <option value="sent">Отправлено</option>
+              <option value="failed">Ошибка</option>
+              <option value="filtered">Подавлено фильтром</option>
+            </select></label>
+            <label>Тип<select id="telegram-history-event">
+              <option value="">Все</option>
+              <option value="new_listing">Новое объявление</option>
+              <option value="price_drop">Снижение цены</option>
+              <option value="reservation">Резервирование</option>
+              <option value="search_error">Ошибка поиска</option>
+              <option value="http_429">HTTP 429</option>
+              <option value="ai_score">AI-оценка</option>
+            </select></label>
+            <label>С даты<input type="date" id="telegram-history-since"></label>
+            <label>По дату<input type="date" id="telegram-history-until"></label>
+            <button type="button" class="btn secondary small" id="telegram-history-apply">Применить</button>
+            <button type="button" class="btn secondary small" id="telegram-history-reset">Сбросить</button>
+          </div>
           <div class="telegram-history-scroll">
             <table class="telegram-history-table">
               <colgroup>
                 <col class="col-id">
                 <col class="col-created">
+                <col class="col-profile">
+                <col class="col-search">
                 <col class="col-type">
                 <col class="col-object">
                 <col class="col-status">
                 <col class="col-attempts">
-                <col class="col-sent">
+                <col class="col-last-attempt">
                 <col class="col-error">
                 <col class="col-text">
                 <col class="col-action">
               </colgroup>
               <thead>
-                <tr><th>ID</th><th>Создано</th><th>Тип</th><th>Объект</th><th>Статус</th><th>Попытки</th><th>Отправлено</th><th>Ошибка</th><th>Текст</th><th></th></tr>
+                <tr><th>ID</th><th>Создано</th><th>Профиль</th><th>Поиск</th><th>Тип</th><th>Объект</th><th>Статус</th><th>Попытки</th><th>Последняя попытка</th><th>Ошибка</th><th>Текст</th><th></th></tr>
               </thead>
               <tbody id="telegram-history-table"></tbody>
             </table>
+          </div>
+        </div>
+        <div class="modal hidden" id="telegram-attempts-modal">
+          <div class="modal-card">
+            <button type="button" class="modal-close" data-close-modal title="Закрыть" aria-label="Закрыть">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <h2>Попытки доставки</h2>
+            <div id="telegram-attempts-body" class="telegram-attempts-body"></div>
           </div>
         </div>
       </section>

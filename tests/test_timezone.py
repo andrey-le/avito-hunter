@@ -451,16 +451,20 @@ def main() -> int:
 
     # L — the browser must not convert the already-localized value again.
     js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    check("L: fmtDate has no Date parsing", "new Date(" not in js)
-    check("L: fmtDate has no Intl conversion", "Intl.DateTimeFormat" not in js)
-    check("L: fmtDate has no toLocaleString", "toLocaleString" not in js)
+    fmt_date = js.split("function fmtDate", 1)[1].split("function ", 1)[0]
+    check("L: fmtDate has no Date parsing", "new Date(" not in fmt_date)
+    check(
+        "L: fmtDate has no Intl conversion",
+        "Intl.DateTimeFormat" not in fmt_date,
+    )
+    check("L: fmtDate has no toLocaleString", "toLocaleString" not in fmt_date)
     check(
         "L: fmtDate documents server conversion",
-        "server already converted" in js,
+        "server already converted" in fmt_date,
     )
     check(
         "L: fmtDate formats ISO",
-        r"/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/" in js,
+        r"/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/" in fmt_date,
     )
 
     # M — all user-facing pages use fmtDate.

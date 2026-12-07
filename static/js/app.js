@@ -329,9 +329,11 @@ function listingStatus(status) {
 function telegramStatusBadge(status) {
   const classes = {
     pending: "warn",
+    held: "warn",
     sending: "warn",
     sent: "ok",
     failed: "danger",
+    filtered: "muted",
   };
   const cls = classes[status] || "unknown";
   return `<span class="badge ${cls}">${escapeHtml(status || "unknown")}</span>`;
@@ -1742,6 +1744,18 @@ async function loadTelegramProxyEntries(selectedRaw) {
   }
 }
 
+const TELEGRAM_PROFILE_STATES = {
+  ok: { label: "Работает", cls: "ok" },
+  disabled: { label: "Отключён", cls: "muted" },
+  pending: { label: "Ожидает отправки", cls: "warn" },
+  error: { label: "Есть ошибки", cls: "danger" },
+  unconfigured: { label: "Не настроен", cls: "warn" },
+};
+
+function telegramProfileState(profile) {
+  return TELEGRAM_PROFILE_STATES[profile.state] || TELEGRAM_PROFILE_STATES.ok;
+}
+
 function renderTelegramProfiles(profiles) {
   const root = $("#telegram-profiles-list");
   if (!root) return;
@@ -1749,35 +1763,66 @@ function renderTelegramProfiles(profiles) {
     root.innerHTML = `<p class="muted">Профилей пока нет. Добавьте первый профиль.</p>`;
     return;
   }
-  root.innerHTML = `<table><thead><tr><th>Название</th><th>Chat ID</th><th>Активен</th><th>Последняя проверка</th><th>Последняя отправка</th><th></th></tr></thead><tbody>${profiles
+  root.innerHTML = `<div class="telegram-profile-cards">${profiles
     .map((profile) => {
+      const state = telegramProfileState(profile);
+      const counts = profile.counts || {};
       const check = profile.last_check || {};
       const checkText = check.at
         ? `${check.ok ? "успешно" : "ошибка"}${check.route ? ` · ${check.route}` : ""}`
         : "—";
-      return `<tr>
-        <td>${escapeHtml(profile.name)}</td>
-        <td>${escapeHtml(profile.chat_id_masked || "—")}</td>
-        <td>${profile.enabled ? "да" : "нет"}</td>
-        <td>${escapeHtml(checkText)}</td>
-        <td>${fmtDate(profile.last_sent_at)}</td>
-        <td class="actions">
+      const lastError = profile.last_error
+        ? `${profile.last_error}${profile.last_error_type ? ` · ${profile.last_error_type}` : ""}`
+        : "—";
+      return `<article class="telegram-profile-card" data-profile-id="${profile.id}">
+        <div class="telegram-profile-head">
+          <div>
+            <strong>${escapeHtml(profile.name)}</strong>
+            <div class="muted">${escapeHtml(profile.chat_id_masked || "—")}</div>
+          </div>
+          <span class="badge ${state.cls}">${state.label}</span>
+        </div>
+        <div class="telegram-profile-counters">
+          <span>Отправлено <b>${fmt(counts.sent)}</b></span>
+          <span>Ожидает <b>${fmt(counts.pending)}</b></span>
+          <span>Отправляется <b>${fmt(counts.sending)}</b></span>
+          <span>Ошибки <b>${fmt(counts.failed)}</b></span>
+          <span>Подавлено <b>${fmt(profile.suppressed)}</b></span>
+        </div>
+        <div class="telegram-profile-meta">
+          <div>Последняя отправка: ${fmtDate(profile.last_sent_at)}</div>
+          <div>Последняя проверка: ${escapeHtml(checkText)}</div>
+          <div class="cell-ellipsis" title="${escapeHtml(lastError)}">Последняя ошибка: ${fmt(lastError)}</div>
+          ${profile.error_hint ? `<div class="muted">${escapeHtml(profile.error_hint)}</div>` : ""}
+        </div>
+        <div class="actions">
           <button class="btn small secondary" data-profile-action="edit" data-profile-id="${profile.id}">Изменить</button>
           <button class="btn small secondary" data-profile-action="check" data-profile-id="${profile.id}">Проверить</button>
           <button class="btn small secondary" data-profile-action="test" data-profile-id="${profile.id}">Тест</button>
+          <button class="btn small secondary" data-profile-action="details" data-profile-id="${profile.id}">Детали</button>
           <button class="btn small danger" data-profile-action="delete" data-profile-id="${profile.id}">Удалить</button>
-        </td>
-      </tr>`;
+        </div>
+      </article>`;
     })
-    .join("")}</tbody></table>`;
+    .join("")}</div>`;
 }
 
 async function loadTelegramProfiles() {
   try {
-    const profiles = await api("/api/telegram/profiles");
+    const period = $("#telegram-profiles-period")?.value || "";
+    const params = new URLSearchParams();
+    if (period) {
+      const since = new Date(Date.now() - Number(period) * 86400000)
+        .toISOString()
+        .slice(0, 10);
+      params.set("since", since);
+    }
+    const suffix = params.toString() ? `?${params}` : "";
+    const profiles = await api(`/api/telegram/profiles${suffix}`);
     telegramProfilesAll = profiles;
     telegramProfilesCache = profiles.filter((profile) => profile.enabled);
     renderTelegramProfiles(profiles);
+    renderTelegramHistoryProfileOptions(profiles);
   } catch (error) {
     const root = $("#telegram-profiles-list");
     if (root) root.innerHTML = `<p class="muted">Не удалось загрузить профили: ${escapeHtml(error.message)}</p>`;
@@ -1897,6 +1942,7 @@ async function loadTelegram() {
   renderTelegramTransportStatus(data);
   renderSettingsSummary();
   await loadTelegramProfiles();
+  await loadTelegramHistoryFilters();
   await loadTelegramStatus();
   await loadTelegramHistory();
 }
@@ -1918,42 +1964,155 @@ async function loadTelegramStatus() {
     : "";
 }
 
+function renderTelegramHistoryProfileOptions(profiles) {
+  const select = $("#telegram-history-profile");
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML =
+    `<option value="">Все</option>` +
+    (profiles || [])
+      .map(
+        (profile) =>
+          `<option value="${profile.id}">${escapeHtml(profile.name)}</option>`
+      )
+      .join("");
+  if ([...select.options].some((option) => option.value === current)) {
+    select.value = current;
+  }
+}
+
+async function loadTelegramHistoryFilters() {
+  if (!searchesCache.length) {
+    try {
+      searchesCache = await api("/api/searches");
+    } catch (_) {
+      searchesCache = [];
+    }
+  }
+  const select = $("#telegram-history-search");
+  if (select) {
+    const current = select.value;
+    select.innerHTML =
+      `<option value="">Все</option>` +
+      searchesCache
+        .map(
+          (search) =>
+            `<option value="${search.id}">${escapeHtml(search.name)}</option>`
+        )
+        .join("");
+    if ([...select.options].some((option) => option.value === current)) {
+      select.value = current;
+    }
+  }
+  renderTelegramHistoryProfileOptions(telegramProfilesAll);
+}
+
+function telegramHistoryQuery() {
+  const params = new URLSearchParams({ page_size: "50" });
+  const add = (key, selector) => {
+    const value = $(selector)?.value;
+    if (value) params.set(key, value);
+  };
+  add("profile_id", "#telegram-history-profile");
+  add("search_id", "#telegram-history-search");
+  add("status", "#telegram-history-status");
+  add("event_type", "#telegram-history-event");
+  add("since", "#telegram-history-since");
+  add("until", "#telegram-history-until");
+  return params.toString();
+}
+
+function telegramLastAttempt(item) {
+  const attempt = item.last_attempt;
+  if (!attempt) return "—";
+  const parts = [attempt.status || "—"];
+  if (attempt.http_status) parts.push(`HTTP ${attempt.http_status}`);
+  if (attempt.error_type) parts.push(attempt.error_type);
+  if (attempt.route) parts.push(attempt.route);
+  if (attempt.attempt) parts.push(`#${attempt.attempt}`);
+  return parts.join(" · ");
+}
+
+function telegramRetryCell(item) {
+  if (item.retryable) {
+    return `<button class="btn small secondary" data-retry="${item.id}">Повторить</button>`;
+  }
+  if (item.status === "failed" && item.filtered) {
+    return `<span class="muted">Подавлено фильтром</span>`;
+  }
+  if (item.status === "failed" && item.permanent_error) {
+    return `<span class="muted" title="${escapeHtml(item.error_hint || "")}">Не исправится повтором</span>`;
+  }
+  if (item.status === "failed") {
+    return `<span class="muted" title="${escapeHtml(item.error_hint || "")}">Повтор недоступен</span>`;
+  }
+  return "";
+}
+
 async function loadTelegramHistory() {
-  const data = await api("/api/telegram/history?page_size=50");
+  const data = await api(`/api/telegram/history?${telegramHistoryQuery()}`);
   $("#telegram-history-table").innerHTML = data.items.map((item) => {
     const text = item.payload?.text || "";
     const objectName = historyObject(item);
     const preview = historyPreview(text);
-    const sentMeta = item.telegram_message_id
-      ? `<div class="history-sent-meta">msg #${escapeHtml(item.telegram_message_id)}</div>`
-      : "";
+    const lastAttempt = telegramLastAttempt(item);
     return `
       <tr>
         <td>${item.id}</td>
         <td>${fmtDate(item.created_at)}</td>
+        <td>${escapeHtml(item.profile_name || "—")}</td>
+        <td>${escapeHtml(item.search_name || "—")}</td>
         <td>${fmt(item.event_type)}</td>
-        <td class="cell-ellipsis" title="${escapeHtml(objectName)}">${fmt(objectName)}</td>
-        <td>${telegramStatusBadge(item.status)}</td>
+        <td class="cell-ellipsis history-object" title="${escapeHtml(objectName)}">${fmt(objectName)}</td>
+        <td>${telegramStatusBadge(item.filtered ? "filtered" : item.status)}</td>
         <td>${fmt(item.attempts)}</td>
-        <td>${fmtDate(item.sent_at)}${sentMeta}</td>
-        <td class="cell-ellipsis" title="${escapeHtml(item.last_error || "")}">${fmt(item.last_error)}</td>
+        <td class="cell-ellipsis history-last-attempt" title="${escapeHtml(lastAttempt)}">${fmt(lastAttempt)}</td>
+        <td class="cell-ellipsis history-error" title="${escapeHtml(item.last_error || "")}">${fmt(item.last_error)}</td>
         <td class="history-text"><details><summary title="${escapeHtml(text)}">${escapeHtml(preview)}</summary><pre class="log">${escapeHtml(text)}</pre></details></td>
-        <td>${item.status === "failed" ? `<button class="btn small secondary" data-retry="${item.id}">Повторить</button>` : ""}</td>
+        <td class="actions">${telegramRetryCell(item)} <button class="btn small secondary" data-attempts="${item.id}">Детали</button></td>
       </tr>
     `;
-  }).join("") || `<tr><td colspan="10" class="muted">История пуста</td></tr>`;
+  }).join("") || `<tr><td colspan="12" class="muted">История пуста</td></tr>`;
   $$("#telegram-history-table button[data-retry]").forEach((button) => {
     button.addEventListener("click", async () => {
+      button.disabled = true;
       try {
         await api(`/api/telegram/outbox/${button.dataset.retry}/retry`, { method: "POST" });
         await loadTelegramStatus();
+        await loadTelegramProfiles();
         await loadTelegramHistory();
         toast("Уведомление возвращено в очередь");
       } catch (error) {
         toast(error.message, true);
+        button.disabled = false;
       }
     });
   });
+  $$("#telegram-history-table button[data-attempts]").forEach((button) => {
+    button.addEventListener("click", () =>
+      showTelegramAttempts(button.dataset.attempts)
+    );
+  });
+}
+
+async function showTelegramAttempts(outboxId) {
+  const modal = $("#telegram-attempts-modal");
+  const body = $("#telegram-attempts-body");
+  if (!modal || !body) return;
+  body.innerHTML = `<p class="muted">Загрузка…</p>`;
+  modal.classList.remove("hidden");
+  try {
+    const items = await api(`/api/telegram/outbox/${outboxId}/history`);
+    body.innerHTML = items.length
+      ? `<div class="table-wrap"><table class="telegram-attempts-table"><thead><tr><th>#</th><th>Время</th><th>Статус</th><th>HTTP</th><th>Тип</th><th>Маршрут</th><th>мс</th><th>Ошибка</th></tr></thead><tbody>${items
+          .map(
+            (item) => `<tr><td>${fmt(item.attempt)}</td><td>${fmtDate(item.attempted_at)}</td><td>${fmt(item.status)}</td><td>${fmt(item.http_status)}</td><td>${fmt(item.error_type)}</td><td>${fmt(item.route)}</td><td>${fmt(item.elapsed_ms)}</td><td class="cell-ellipsis" title="${escapeHtml(item.error || "")}">${fmt(item.error)}</td></tr>`
+          )
+          .join("")}</tbody></table></div>`
+      : `<p class="muted">Попыток пока нет.</p>`;
+  } catch (error) {
+    body.innerHTML = `<p class="muted">Не удалось загрузить попытки: ${escapeHtml(error.message)}</p>`;
+  }
 }
 
 async function saveTelegram(event) {
@@ -3377,7 +3536,31 @@ function bindCommon() {
       checkTelegramProfile(id);
     } else if (action === "test") {
       testTelegramProfile(id);
+    } else if (action === "details") {
+      const select = $("#telegram-history-profile");
+      if (select) select.value = String(id);
+      loadTelegramHistory().catch((error) => toast(error.message, true));
+      document
+        .querySelector(".telegram-history-panel")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
+  });
+  $("#telegram-profiles-period")?.addEventListener("change", () =>
+    loadTelegramProfiles().catch((error) => toast(error.message, true))
+  );
+  $("#telegram-history-apply")?.addEventListener("click", () =>
+    loadTelegramHistory().catch((error) => toast(error.message, true))
+  );
+  $("#telegram-history-reset")?.addEventListener("click", () => {
+    ["#telegram-history-profile", "#telegram-history-search",
+     "#telegram-history-status", "#telegram-history-event",
+     "#telegram-history-since", "#telegram-history-until"].forEach(
+      (selector) => {
+        const field = $(selector);
+        if (field) field.value = "";
+      }
+    );
+    loadTelegramHistory().catch((error) => toast(error.message, true));
   });
   $("#timezone-form")?.addEventListener("submit", saveTimezone);
   $("#ai-form")?.addEventListener("submit", saveAI);

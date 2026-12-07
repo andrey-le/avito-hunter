@@ -375,15 +375,16 @@ def main() -> int:
     check("S: settings persist", settings2["enabled"] is True and settings2["notify_new"] is True)
 
     # T — retry failed.
+    profile = avito_db.list_telegram_profiles(conn)[0]
     with conn:
         conn.execute(
             """
             INSERT INTO telegram_outbox(
                 event_type, event_key, payload_json, status, attempts,
-                created_at, next_attempt_at, last_error
-            ) VALUES('new_listing', 'failed:1', '{}', 'failed', 5, ?, ?, 'bad')
+                created_at, next_attempt_at, last_error, profile_id
+            ) VALUES('new_listing', 'failed:1', '{}', 'failed', 5, ?, ?, 'bad', ?)
             """,
-            (avito_db.utcnow(), avito_db.utcnow()),
+            (avito_db.utcnow(), avito_db.utcnow(), profile["id"]),
         )
     failed_id = conn.execute(
         "SELECT id FROM telegram_outbox WHERE event_key = 'failed:1'"

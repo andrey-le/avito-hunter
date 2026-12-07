@@ -62,6 +62,7 @@ def remove_db(path: Path) -> None:
 
 def insert_history(conn, count: int, start_id: int = 1) -> None:
     statuses = ["pending", "sending", "sent", "failed"]
+    profile = avito_db.list_telegram_profiles(conn)[0]
     with conn:
         for index in range(count):
             row_id = start_id + index
@@ -75,13 +76,13 @@ def insert_history(conn, count: int, start_id: int = 1) -> None:
             sent_at = UTC_STAMP if status == "sent" else None
             message_id = str(1000 + row_id) if status == "sent" else None
             last_error = LONG_ERROR if status == "failed" else None
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO telegram_outbox(
                     event_type, event_key, payload_json, status, attempts,
                     created_at, next_attempt_at, sent_at, last_error,
-                    telegram_message_id
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    telegram_message_id, profile_id
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     "new_listing",
@@ -94,8 +95,31 @@ def insert_history(conn, count: int, start_id: int = 1) -> None:
                     sent_at,
                     last_error,
                     message_id,
+                    profile["id"],
                 ),
             )
+            if status in ("sent", "failed"):
+                conn.execute(
+                    """
+                    INSERT INTO telegram_delivery_history(
+                        outbox_id, profile_id, attempted_at, status,
+                        http_status, error, error_type, route, elapsed_ms,
+                        attempt
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(cursor.lastrowid),
+                        profile["id"],
+                        UTC_STAMP,
+                        status,
+                        200 if status == "sent" else 500,
+                        None if status == "sent" else LONG_ERROR,
+                        None if status == "sent" else "api",
+                        "direct",
+                        5 if status == "sent" else 10,
+                        1,
+                    ),
+                )
 
 
 def prepare_db() -> None:
@@ -107,6 +131,7 @@ def prepare_db() -> None:
         conn,
         bot_name="@TestBot",
         chat_id="12345",
+        bot_token="123:test-token",
         enabled=True,
         notify_new=True,
     )
@@ -233,18 +258,65 @@ def main() -> int:
 
             # D — object and error cells are compact.
             object_cell = page.locator(
-                "#telegram-history-table td.cell-ellipsis"
+                "#telegram-history-table td.history-object"
             ).first
             check(
                 "D: object cell has tooltip",
                 bool(object_cell.get_attribute("title")),
             )
             error_cell = page.locator(
-                "#telegram-history-table td.cell-ellipsis"
-            ).nth(1)
+                "#telegram-history-table td.history-error"
+            ).first
             check(
                 "D: error cell has tooltip",
                 bool(error_cell.get_attribute("title")),
+            )
+
+            # D2 — profile cards, filters and attempt details.
+            page.wait_for_selector(".telegram-profile-card")
+            check(
+                "D2: profile cards",
+                page.locator(".telegram-profile-card").count() >= 1,
+            )
+            check(
+                "D2: profile state badge",
+                page.locator(".telegram-profile-card .badge").count() >= 1,
+            )
+            check(
+                "D2: profile counters",
+                page.locator(".telegram-profile-counters").count() >= 1,
+            )
+            check(
+                "D2: history profile filter",
+                page.locator("#telegram-history-profile option").count() >= 2,
+            )
+            page.select_option("#telegram-history-profile", "1")
+            page.click("#telegram-history-apply")
+            page.wait_for_timeout(500)
+            check(
+                "D2: history filtered by profile",
+                page.evaluate(
+                    """() => Array.from(
+                      document.querySelectorAll('#telegram-history-table tr')
+                    ).every((row) => row.children[2]?.textContent.trim() === 'Основной')"""
+                ),
+            )
+            page.locator(
+                "#telegram-history-table tr:has(.badge.ok) button[data-attempts]"
+            ).first.click()
+            page.wait_for_selector("#telegram-attempts-modal:not(.hidden)")
+            page.wait_for_selector(".telegram-attempts-table tbody tr")
+            check(
+                "D2: attempts modal",
+                page.locator(".telegram-attempts-table tbody tr").count() >= 1,
+            )
+            page.click("#telegram-attempts-modal [data-close-modal]")
+            page.locator(
+                ".telegram-profile-card [data-profile-action=details]"
+            ).first.click()
+            check(
+                "D2: details selects profile",
+                page.input_value("#telegram-history-profile") == "1",
             )
 
             # E — retry action still works.

@@ -322,6 +322,10 @@ Transactional outbox уведомлений.
 | `http_status` | HTTP-статус |
 | `error` | ошибка |
 | `response_json` | ответ Telegram |
+| `error_type` | категория ошибки (`network`, `proxy_unavailable`, `token`, `api`, `rate_limit`, `timeout`, `tls`, `config`) |
+| `route` | `direct` или `scheme://host:port` |
+| `elapsed_ms` | длительность попытки |
+| `attempt` | номер попытки |
 
 ### `telegram_suppressed_events`
 
@@ -450,7 +454,7 @@ telegram_outbox 1 ── N telegram_delivery_history
   `search_telegram_profiles`;
 - безопасно вызывается повторно.
 
-Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 4`).
+Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 5`).
 Миграция TG-MULTI-1 при `user_version < 2`:
 
 1. проверяет `PRAGMA integrity_check`;
@@ -479,6 +483,13 @@ telegram_outbox 1 ── N telegram_delivery_history
    ровно один профиль — привязывает к нему, иначе оставляет
    `profile_id = 0`;
 3. выставляет `user_version = 4`.
+
+Миграция TG-MULTI-3 при `user_version < 5`:
+
+1. идемпотентно добавляет в `telegram_delivery_history` колонки
+   `error_type`, `route`, `elapsed_ms`, `attempt`;
+2. существующие записи истории сохраняются, новые поля остаются `NULL`;
+3. выставляет `user_version = 5`.
 
 Старые записи не удаляются и не трактуются как подавление для всех профилей.
 Перед миграцией создаётся резервная копия; при ошибке транзакция

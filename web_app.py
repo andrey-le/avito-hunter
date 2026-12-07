@@ -1608,22 +1608,67 @@ def create_app(
         return {
             "settings": avito_db.get_telegram_settings(conn),
             "queue": telegram_notifier.get_outbox_stats(conn),
+            "profiles": telegram_notifier.get_profiles_overview(conn),
         }
 
     @app.get("/api/telegram/history")
     def api_telegram_history(
         status: str | None = None,
+        profile_id: int | None = None,
+        search_id: int | None = None,
+        event_type: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=25, ge=1, le=100),
         conn=Depends(get_conn),
     ):
-        if status not in (None, "pending", "sending", "sent", "failed"):
+        if status not in (
+            None,
+            "pending",
+            "held",
+            "sending",
+            "sent",
+            "failed",
+            "filtered",
+        ):
             raise HTTPException(status_code=422, detail="Unsupported status")
+        if event_type not in (
+            None,
+            "new_listing",
+            "price_drop",
+            "reservation",
+            "search_error",
+            "http_429",
+            "ai_score",
+        ):
+            raise HTTPException(status_code=422, detail="Unsupported event type")
         return localize(
             telegram_notifier.list_outbox(
-                conn, status=status, page=page, page_size=page_size
+                conn,
+                status=status,
+                page=page,
+                page_size=page_size,
+                profile_id=profile_id,
+                search_id=search_id,
+                event_type=event_type,
+                since=since,
+                until=until,
             ),
             conn,
+        )
+
+    @app.get("/api/telegram/outbox/{outbox_id}/history")
+    def api_telegram_outbox_history(
+        outbox_id: int, conn=Depends(get_conn)
+    ):
+        row = conn.execute(
+            "SELECT 1 FROM telegram_outbox WHERE id = ?", (int(outbox_id),)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Уведомление не найдено")
+        return localize(
+            telegram_notifier.list_outbox_attempts(conn, outbox_id), conn
         )
 
     @app.post("/api/telegram/check")
@@ -1680,12 +1725,15 @@ def create_app(
 
     @app.post("/api/telegram/outbox/{outbox_id}/retry")
     def api_telegram_retry(outbox_id: int, conn=Depends(get_conn)):
-        if not telegram_notifier.retry_outbox(conn, outbox_id):
-            raise HTTPException(
-                status_code=404,
-                detail="Уведомление не найдено или не в статусе failed",
+        result = telegram_notifier.retry_outbox_detailed(conn, outbox_id)
+        if not result["ok"]:
+            status_code = (
+                404 if result["reason"] == "not_found" else 409
             )
-        return {"status": "pending"}
+            raise HTTPException(
+                status_code=status_code, detail=result["message"]
+            )
+        return result
 
     # -- Telegram profiles (TG-MULTI-1) --------------------------------
     def _mask_chat_id(value: Any) -> str:
@@ -1696,8 +1744,14 @@ def create_app(
             return "•" * len(text)
         return "•" * (len(text) - 4) + text[-4:]
 
-    def _profile_payload(conn, profile: dict[str, Any]) -> dict[str, Any]:
+    def _profile_payload(
+        conn,
+        profile: dict[str, Any],
+        since: str | None = None,
+        until: str | None = None,
+    ) -> dict[str, Any]:
         item = dict(profile)
+        chat_id = item.pop("chat_id", "")
         try:
             token = avito_db.get_telegram_profile_token(
                 conn, int(profile["id"])
@@ -1706,27 +1760,56 @@ def create_app(
             token = None
         item["token_configured"] = bool(token)
         item["token_masked"] = "••••••••" if token else "Не настроено"
-        item["chat_id_masked"] = _mask_chat_id(item.get("chat_id"))
-        row = conn.execute(
-            "SELECT MAX(sent_at) AS last_sent_at FROM telegram_outbox "
-            "WHERE profile_id = ? AND status = 'sent'",
-            (int(profile["id"]),),
-        ).fetchone()
-        item["last_sent_at"] = row["last_sent_at"] if row else None
+        item["chat_id_masked"] = _mask_chat_id(chat_id)
+        stats = telegram_notifier.get_profile_stats(
+            conn, int(profile["id"]), since, until
+        )
+        if stats is not None:
+            item["stats"] = stats
+            item["state"] = stats["state"]
+            item["counts"] = stats["counts"]
+            item["suppressed"] = stats["suppressed"]
+            item["last_sent_at"] = stats["last_sent_at"]
+            item["last_error"] = stats["last_error"]
+            item["last_error_at"] = stats["last_error_at"]
+            item["last_error_type"] = stats["last_error_type"]
+            item["last_http_status"] = stats["last_http_status"]
+            item["last_route"] = stats["last_route"]
+            item["error_hint"] = stats["error_hint"]
+        else:
+            item["last_sent_at"] = None
         item["last_check"] = avito_db.get_telegram_profile_check(
             conn, int(profile["id"])
         )
         return item
 
     @app.get("/api/telegram/profiles")
-    def api_telegram_profiles(conn=Depends(get_conn)):
+    def api_telegram_profiles(
+        since: str | None = None,
+        until: str | None = None,
+        conn=Depends(get_conn),
+    ):
         return localize(
             [
-                _profile_payload(conn, profile)
+                _profile_payload(conn, profile, since, until)
                 for profile in avito_db.list_telegram_profiles(conn)
             ],
             conn,
         )
+
+    @app.get("/api/telegram/profiles/{profile_id}/stats")
+    def api_telegram_profile_stats(
+        profile_id: int,
+        since: str | None = None,
+        until: str | None = None,
+        conn=Depends(get_conn),
+    ):
+        stats = telegram_notifier.get_profile_stats(
+            conn, profile_id, since, until
+        )
+        if stats is None:
+            raise HTTPException(status_code=404, detail="Профиль не найден")
+        return localize(stats, conn)
 
     @app.get("/api/telegram/profiles/available")
     def api_telegram_profiles_available(conn=Depends(get_conn)):

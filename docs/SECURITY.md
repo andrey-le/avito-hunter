@@ -119,7 +119,10 @@ b"AHSE" | version(1) | nonce(12) | ciphertext + tag(16)
   «Очистить» или `DELETE /api/settings/telegram`; токены профилей при этом
   не удаляются;
 - токен профиля удаляется вместе с профилем
-  (`DELETE /api/telegram/profiles/{id}`).
+  (`DELETE /api/telegram/profiles/{id}`);
+- история доставки хранит `error_type`, `route` (`direct` или
+  `scheme://host:port`), HTTP-статус и безопасный текст ошибки, но не токены,
+  пароли и `user:password@`.
 
 ## Неподдерживаемый формат
 

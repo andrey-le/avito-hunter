@@ -451,7 +451,7 @@ def main() -> int:
     )
     check(
         "M: schema version",
-        conn.execute("PRAGMA user_version").fetchone()[0] == 4,
+        conn.execute("PRAGMA user_version").fetchone()[0] == 5,
     )
     conn.close()
 
