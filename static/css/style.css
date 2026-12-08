@@ -2124,6 +2124,11 @@ a.dashboard-stat:hover {
 /* Flex items default to min-width:auto, which lets a wide table stretch the
    page instead of scrolling inside .table-wrap. */
 .settings-section > * { min-width: 0; }
+.extensions-pane { margin-top: var(--space-3); }
+#extensions-tabs { flex-wrap: wrap; }
+.extensions-table { min-width: 900px; }
+.extensions-table td { vertical-align: top; }
+.extensions-table .actions { flex-wrap: wrap; }
 #maintenance-status,
 #maintenance-last-backup,
 .cleanup-result {

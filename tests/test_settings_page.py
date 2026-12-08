@@ -27,6 +27,7 @@ for stream in (sys.stdout, sys.stderr):
             pass
 
 import avito_db  # noqa: E402
+import public_search_probe  # noqa: E402
 import web_app  # noqa: E402
 
 DB_PATH = ROOT / "tests" / "_settings_page.db"
@@ -183,7 +184,7 @@ def test_a_sections() -> None:
         check(f"A: element {element}", f'id="{element}"' in html)
     check(
         "A: nav items",
-        html.count('class="settings-nav-item') == 9,
+        html.count('class="settings-nav-item') == 10,
         str(html.count('class="settings-nav-item')),
     )
     check("A: mobile select", 'id="settings-section-select"' in html)
@@ -225,14 +226,27 @@ def test_c_ui_sections(browser) -> None:
         page.inner_text("#settings-telegram-state"),
     )
     check(
-        "C: nine nav items",
-        page.locator(".settings-nav-item").count() == 9,
+        "C: ten nav items",
+        page.locator(".settings-nav-item").count() == 10,
         str(page.locator(".settings-nav-item").count()),
     )
     check(
-        "C: nine sections",
-        page.locator(".settings-section").count() == 9,
+        "C: ten sections",
+        page.locator(".settings-section").count() == 10,
         str(page.locator(".settings-section").count()),
+    )
+    check(
+        "C: extensions section",
+        page.locator("#settings-extensions").count() == 1,
+    )
+    check(
+        "C: extensions tabs",
+        page.locator("#extensions-tabs .segmented-btn").count() == 5,
+        str(page.locator("#extensions-tabs .segmented-btn").count()),
+    )
+    check(
+        "C: extensions settings form",
+        page.locator("#extensions-settings-form").count() == 1,
     )
     check(
         "C: AI status masked",
@@ -637,6 +651,10 @@ def test_p_no_js_errors(browser) -> None:
 def main() -> int:
     test_a_sections()
     test_b_secrets()
+
+    # Playwright creates its artifact directory in %TEMP%; on some Windows
+    # setups that directory is not writable for the Python process.
+    public_search_probe.ensure_writable_temp_dir()
 
     prepare_db()
     app = web_app.create_app(DB_PATH, start_scheduler=False)

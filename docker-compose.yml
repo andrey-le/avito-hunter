@@ -16,6 +16,8 @@ services:
       # Optional Chromium flags, e.g. "--no-sandbox" when user namespaces are
       # unavailable in the container.
       AVITO_BROWSER_ARGS: "${AVITO_BROWSER_ARGS:-}"
+      # Optional comma-separated Browser Extension IDs; empty disables all.
+      AVITO_BROWSER_EXTENSIONS: "${AVITO_BROWSER_EXTENSIONS:-}"
       TZ: "${TZ:-Europe/Moscow}"
     volumes:
       # All user data (SQLite, logs, results, backups, secrets) lives here.

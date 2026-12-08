@@ -28,7 +28,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
-DB_SCHEMA_VERSION = 5
+DB_SCHEMA_VERSION = 7
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -454,6 +454,100 @@ def _migrate_telegram_delivery_history(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 5")
 
 
+def _migrate_browser_extensions(conn: sqlite3.Connection) -> None:
+    """Create Browser Extension manager tables (BEXT-4)."""
+    if _schema_version(conn) >= 6:
+        return
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS browser_extension_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT,
+            updated_at DATETIME NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS browser_extension_repository_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            catalog_url TEXT NOT NULL DEFAULT '',
+            repository TEXT NOT NULL DEFAULT '',
+            check_interval_minutes INTEGER NOT NULL DEFAULT 360,
+            last_sync_at DATETIME,
+            last_sync_error TEXT,
+            updated_at DATETIME NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS browser_extension_installations (
+            extension_id TEXT NOT NULL,
+            version TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 0,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            installed_at DATETIME NOT NULL,
+            source TEXT,
+            signature_status TEXT,
+            sha256 TEXT,
+            manifest_json TEXT,
+            path TEXT NOT NULL,
+            last_error TEXT,
+            last_run_at DATETIME,
+            last_run_status TEXT,
+            last_run_error TEXT,
+            PRIMARY KEY (extension_id, version)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_extension_active "
+        "ON browser_extension_installations(extension_id) WHERE active = 1"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS browser_extension_operations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            extension_id TEXT,
+            operation TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at DATETIME NOT NULL,
+            finished_at DATETIME,
+            error TEXT,
+            details_json TEXT
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_browser_extension_operations_created "
+        "ON browser_extension_operations(created_at)"
+    )
+    conn.execute("PRAGMA user_version = 6")
+
+
+def _migrate_browser_extensions_v7(conn: sqlite3.Connection) -> None:
+    """Add operation history fields and integrity metadata (BEXT-4.1)."""
+    if _schema_version(conn) >= 7:
+        return
+    _ensure_table_columns(
+        conn,
+        "browser_extension_operations",
+        {
+            "source_version": "TEXT",
+            "target_version": "TEXT",
+            "source": "TEXT",
+            "duration_ms": "INTEGER",
+        },
+    )
+    _ensure_table_columns(
+        conn,
+        "browser_extension_installations",
+        {"files_json": "TEXT"},
+    )
+    conn.execute("PRAGMA user_version = 7")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Create or safely migrate the schema. Safe to call repeatedly."""
     version = _schema_version(conn)
@@ -706,6 +800,73 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS browser_extension_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS browser_extension_repository_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                catalog_url TEXT NOT NULL DEFAULT '',
+                repository TEXT NOT NULL DEFAULT '',
+                check_interval_minutes INTEGER NOT NULL DEFAULT 360,
+                last_sync_at DATETIME,
+                last_sync_error TEXT,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS browser_extension_installations (
+                extension_id TEXT NOT NULL,
+                version TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                installed_at DATETIME NOT NULL,
+                source TEXT,
+                signature_status TEXT,
+                sha256 TEXT,
+                manifest_json TEXT,
+                path TEXT NOT NULL,
+                last_error TEXT,
+                last_run_at DATETIME,
+                last_run_status TEXT,
+                last_run_error TEXT,
+                PRIMARY KEY (extension_id, version)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "idx_browser_extension_active "
+            "ON browser_extension_installations(extension_id) "
+            "WHERE active = 1"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS browser_extension_operations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                extension_id TEXT,
+                operation TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at DATETIME NOT NULL,
+                finished_at DATETIME,
+                error TEXT,
+                details_json TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_browser_extension_operations_created "
+            "ON browser_extension_operations(created_at)"
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS telegram_suppressed_events (
                 event_key TEXT NOT NULL,
                 profile_id INTEGER NOT NULL DEFAULT 0,
@@ -923,6 +1084,8 @@ def init_db(conn: sqlite3.Connection) -> None:
         _migrate_telegram_binding_filters(conn)
         _migrate_telegram_suppressed_events(conn)
         _migrate_telegram_delivery_history(conn)
+        _migrate_browser_extensions(conn)
+        _migrate_browser_extensions_v7(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -3845,6 +4008,378 @@ def set_browser_settings(
             now,
         )
     return get_browser_settings(conn)
+
+
+def get_browser_extension_repository_settings(
+    conn: sqlite3.Connection,
+) -> dict[str, Any]:
+    """Return repository/catalog settings with safe defaults."""
+    row = conn.execute(
+        "SELECT * FROM browser_extension_repository_settings WHERE id = 1"
+    ).fetchone()
+    if row is None:
+        now = utcnow()
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO browser_extension_repository_settings("
+                "id, catalog_url, repository, check_interval_minutes, "
+                "updated_at) VALUES(1, '', '', 360, ?)",
+                (now,),
+            )
+        row = conn.execute(
+            "SELECT * FROM browser_extension_repository_settings WHERE id = 1"
+        ).fetchone()
+    return dict(row) if row else {
+        "catalog_url": "",
+        "repository": "",
+        "check_interval_minutes": 360,
+        "last_sync_at": None,
+        "last_sync_error": None,
+        "updated_at": None,
+    }
+
+
+def set_browser_extension_repository_settings(
+    conn: sqlite3.Connection,
+    catalog_url: str | None = None,
+    repository: str | None = None,
+    check_interval_minutes: int | None = None,
+    last_sync_at: str | None = None,
+    last_sync_error: str | None = None,
+) -> dict[str, Any]:
+    current = get_browser_extension_repository_settings(conn)
+    if catalog_url is not None:
+        current["catalog_url"] = str(catalog_url).strip()[:2048]
+    if repository is not None:
+        current["repository"] = str(repository).strip()[:200]
+    if check_interval_minutes is not None:
+        number = int(check_interval_minutes)
+        if not 0 <= number <= 10080:
+            raise ValueError(
+                "check_interval_minutes must be between 0 and 10080"
+            )
+        current["check_interval_minutes"] = number
+    if last_sync_at is not None:
+        current["last_sync_at"] = last_sync_at
+    if last_sync_error is not None:
+        current["last_sync_error"] = str(last_sync_error)[:1000]
+    now = utcnow()
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO browser_extension_repository_settings(
+                id, catalog_url, repository, check_interval_minutes,
+                last_sync_at, last_sync_error, updated_at
+            ) VALUES(1, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                catalog_url = excluded.catalog_url,
+                repository = excluded.repository,
+                check_interval_minutes = excluded.check_interval_minutes,
+                last_sync_at = excluded.last_sync_at,
+                last_sync_error = excluded.last_sync_error,
+                updated_at = excluded.updated_at
+            """,
+            (
+                current["catalog_url"],
+                current["repository"],
+                current["check_interval_minutes"],
+                current["last_sync_at"],
+                current["last_sync_error"],
+                now,
+            ),
+        )
+    return get_browser_extension_repository_settings(conn)
+
+
+def get_browser_extension_setting(
+    conn: sqlite3.Connection, key: str, default: str | None = None
+) -> str | None:
+    row = conn.execute(
+        "SELECT value FROM browser_extension_settings WHERE key = ?",
+        (str(key),),
+    ).fetchone()
+    return row["value"] if row else default
+
+
+def set_browser_extension_setting(
+    conn: sqlite3.Connection, key: str, value: str
+) -> None:
+    now = utcnow()
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO browser_extension_settings(key, value, updated_at)
+            VALUES(?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (str(key), str(value), now),
+        )
+
+
+def list_browser_extension_installations(
+    conn: sqlite3.Connection,
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM browser_extension_installations "
+        "ORDER BY extension_id, version"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_browser_extension_installation(
+    conn: sqlite3.Connection,
+    extension_id: str,
+    version: str | None = None,
+) -> dict[str, Any] | None:
+    if version is None:
+        row = conn.execute(
+            "SELECT * FROM browser_extension_installations "
+            "WHERE extension_id = ? AND active = 1",
+            (str(extension_id),),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM browser_extension_installations "
+            "WHERE extension_id = ? AND version = ?",
+            (str(extension_id), str(version)),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def upsert_browser_extension_installation(
+    conn: sqlite3.Connection,
+    extension_id: str,
+    version: str,
+    path: str,
+    manifest_json: str,
+    sha256: str | None = None,
+    signature_status: str | None = None,
+    source: str | None = None,
+    active: bool = False,
+    enabled: bool = False,
+    files_json: str | None = None,
+) -> None:
+    now = utcnow()
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO browser_extension_installations(
+                extension_id, version, active, enabled, installed_at,
+                source, signature_status, sha256, manifest_json, path,
+                files_json
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(extension_id, version) DO UPDATE SET
+                active = excluded.active,
+                enabled = excluded.enabled,
+                installed_at = excluded.installed_at,
+                source = excluded.source,
+                signature_status = excluded.signature_status,
+                sha256 = excluded.sha256,
+                manifest_json = excluded.manifest_json,
+                path = excluded.path,
+                files_json = excluded.files_json,
+                last_error = NULL
+            """,
+            (
+                str(extension_id),
+                str(version),
+                1 if active else 0,
+                1 if enabled else 0,
+                now,
+                source,
+                signature_status,
+                sha256,
+                manifest_json,
+                str(path),
+                files_json,
+            ),
+        )
+
+
+def set_browser_extension_active(
+    conn: sqlite3.Connection, extension_id: str, version: str
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE browser_extension_installations SET active = 0 "
+            "WHERE extension_id = ?",
+            (str(extension_id),),
+        )
+        conn.execute(
+            "UPDATE browser_extension_installations SET active = 1 "
+            "WHERE extension_id = ? AND version = ?",
+            (str(extension_id), str(version)),
+        )
+
+
+def set_browser_extension_enabled(
+    conn: sqlite3.Connection, extension_id: str, enabled: bool
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE browser_extension_installations SET enabled = ? "
+            "WHERE extension_id = ? AND active = 1",
+            (1 if enabled else 0, str(extension_id)),
+        )
+
+
+def delete_browser_extension_installation(
+    conn: sqlite3.Connection, extension_id: str, version: str
+) -> None:
+    with conn:
+        conn.execute(
+            "DELETE FROM browser_extension_installations "
+            "WHERE extension_id = ? AND version = ?",
+            (str(extension_id), str(version)),
+        )
+
+
+def delete_browser_extension_all(
+    conn: sqlite3.Connection, extension_id: str
+) -> None:
+    with conn:
+        conn.execute(
+            "DELETE FROM browser_extension_installations "
+            "WHERE extension_id = ?",
+            (str(extension_id),),
+        )
+
+
+def record_browser_extension_operation(
+    conn: sqlite3.Connection,
+    extension_id: str | None,
+    operation: str,
+    status: str,
+    error: str | None = None,
+    details: dict[str, Any] | None = None,
+    source_version: str | None = None,
+    target_version: str | None = None,
+    source: str | None = None,
+) -> int:
+    now = utcnow()
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO browser_extension_operations(
+                extension_id, operation, status, created_at, finished_at,
+                error, details_json, source_version, target_version, source,
+                duration_ms
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                extension_id,
+                operation,
+                status,
+                now,
+                now if status in ("completed", "failed", "interrupted") else None,
+                error,
+                json.dumps(details or {}, ensure_ascii=False),
+                source_version,
+                target_version,
+                source,
+                0 if status in ("completed", "failed", "interrupted") else None,
+            ),
+        )
+    return int(cursor.lastrowid)
+
+
+def update_browser_extension_operation(
+    conn: sqlite3.Connection,
+    operation_id: int,
+    status: str,
+    error: str | None = None,
+    details: dict[str, Any] | None = None,
+    target_version: str | None = None,
+) -> None:
+    now = utcnow()
+    row = conn.execute(
+        "SELECT created_at FROM browser_extension_operations WHERE id = ?",
+        (int(operation_id),),
+    ).fetchone()
+    duration_ms: int | None = None
+    if row is not None and row["created_at"]:
+        try:
+            started = datetime.fromisoformat(str(row["created_at"]))
+            finished = datetime.fromisoformat(now)
+            duration_ms = max(
+                0, int((finished - started).total_seconds() * 1000)
+            )
+        except ValueError:
+            duration_ms = None
+    with conn:
+        conn.execute(
+            """
+            UPDATE browser_extension_operations
+            SET status = ?, finished_at = ?, error = ?, details_json = ?,
+                duration_ms = ?,
+                target_version = COALESCE(?, target_version)
+            WHERE id = ?
+            """,
+            (
+                status,
+                now if status in ("completed", "failed", "interrupted") else None,
+                error,
+                json.dumps(details or {}, ensure_ascii=False),
+                duration_ms,
+                target_version,
+                int(operation_id),
+            ),
+        )
+
+
+def interrupt_running_browser_extension_operations(
+    conn: sqlite3.Connection,
+    error: str = "Операция прервана перезапуском приложения",
+) -> int:
+    """Close operations left in ``running`` state by a previous process."""
+    rows = conn.execute(
+        "SELECT id FROM browser_extension_operations WHERE status = 'running'"
+    ).fetchall()
+    for row in rows:
+        update_browser_extension_operation(
+            conn, int(row["id"]), "interrupted", error=error
+        )
+    return len(rows)
+
+
+def list_browser_extension_operations(
+    conn: sqlite3.Connection, limit: int = 50
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM browser_extension_operations "
+        "ORDER BY id DESC LIMIT ?",
+        (max(1, min(int(limit), 200)),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_browser_extension_run_state(
+    conn: sqlite3.Connection,
+    extension_id: str,
+    status: str,
+    error: str | None = None,
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE browser_extension_installations "
+            "SET last_run_at = ?, last_run_status = ?, last_run_error = ? "
+            "WHERE extension_id = ? AND active = 1",
+            (utcnow(), status, error, str(extension_id)),
+        )
+
+
+def set_browser_extension_last_error(
+    conn: sqlite3.Connection,
+    extension_id: str,
+    error: str | None,
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE browser_extension_installations SET last_error = ? "
+            "WHERE extension_id = ? AND active = 1",
+            (error, str(extension_id)),
+        )
 
 
 def get_proxy_settings(conn: sqlite3.Connection) -> dict[str, Any]:

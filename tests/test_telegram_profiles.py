@@ -11,6 +11,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
 import avito_db  # noqa: E402
 import secret_store  # noqa: E402
 import telegram_notifier  # noqa: E402
@@ -166,7 +173,8 @@ def main() -> int:
     )
     check(
         "A: schema version",
-        conn.execute("PRAGMA user_version").fetchone()[0] == 5,
+        conn.execute("PRAGMA user_version").fetchone()[0]
+        == avito_db.DB_SCHEMA_VERSION,
     )
     backups = list(BACKUPS_DIR.glob("*.db"))
     check("A: backup created", len(backups) == 1, str(backups))
