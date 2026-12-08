@@ -39,8 +39,6 @@ from playwright.sync_api import sync_playwright
 import avito_db
 import app_time
 import browser_diagnostics
-import browser_extension_manager
-import browser_extensions
 import log_context
 import proxy_manager
 from block_detection import classify_block
@@ -2158,64 +2156,6 @@ def main() -> int:
                 page = context.new_page()
                 page.set_default_timeout(args.timeout_ms)
                 run_logger.info("stage=page_created")
-                extension_diagnostics = browser_extensions.empty_diagnostics()
-                try:
-                    installed_extensions = []
-                    extension_manager = None
-                    try:
-                        extension_manager = (
-                            browser_extension_manager.ExtensionManager(db_path)
-                        )
-                        installed_extensions = (
-                            extension_manager.load_enabled_extensions()
-                        )
-                    except Exception as exc:
-                        run_logger.warning(
-                            "browser extension manager load failed: %s", exc
-                        )
-                    extension_registry = (
-                        browser_extensions.build_registry_from_env(
-                            extensions=installed_extensions,
-                            enabled_ids=[
-                                extension.extension_id
-                                for extension in installed_extensions
-                            ],
-                        )
-                    )
-                    extension_diagnostics = extension_registry.initialize(
-                        browser_extensions.ExtensionRuntime(
-                            browser, context, page, run_logger
-                        )
-                    )
-                    load_errors = (
-                        list(extension_manager.last_load_errors)
-                        if extension_manager is not None
-                        else []
-                    )
-                    if load_errors:
-                        extension_diagnostics["load_errors"] = load_errors
-                        if extension_diagnostics.get("status") in (
-                            "ok",
-                            "empty",
-                            "disabled",
-                        ):
-                            extension_diagnostics["status"] = "partial"
-                    run_logger.info(
-                        "browser_extensions status=%s enabled=%s errors=%s "
-                        "load_errors=%s",
-                        extension_diagnostics.get("status"),
-                        ",".join(extension_diagnostics.get("enabled") or [])
-                        or "-",
-                        len(extension_diagnostics.get("errors") or []),
-                        len(load_errors),
-                    )
-                except Exception as exc:
-                    extension_diagnostics = (
-                        browser_extensions.error_diagnostics(exc)
-                    )
-                    run_logger.warning(
-                        "browser extensions initialization failed: %s", exc
-                    )
                 try:
                     actual_user_agent = page.evaluate(
                         "() => navigator.userAgent"
@@ -2224,9 +2164,6 @@ def main() -> int:
                     actual_user_agent = args.user_agent or ""
                 print(f"User-Agent: {actual_user_agent}", flush=True)
                 if super_debug_session is not None:
-                    super_debug_session.set_browser_extensions(
-                        extension_diagnostics
-                    )
                     super_debug_session.log_environment(
                         pw,
                         browser,

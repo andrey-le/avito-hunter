@@ -43,8 +43,6 @@ flowchart TD
 | AI-сервис | `ai_analysis_service.py` | Ручной анализ, выбор профиля, блокировки, сохранение |
 | Авто-AI | `ai_auto_analysis.py` | Фоновый поток автоматического анализа |
 | Telegram | `telegram_notifier.py` | Профили, привязки, outbox, фильтры, отправка, история, мониторинг |
-| Browser extensions | `browser_extensions.py` | Реестр компонентов Playwright, совместимость, изолированная инициализация, диагностика |
-| Extension manager | `browser_extension_manager.py` | Каталог GitHub, подпись, SHA-256, ZIP, установка, версии, откат |
 | Обслуживание | `maintenance.py` | Резервные копии, очистка, ротация |
 | Перенос | `backup_service.py` | Полный экспорт/импорт установки (ZIP, секреты, откат) |
 | Секреты | `secret_store.py` | AES-256-GCM, PBKDF2, конверт `AHSE` |
@@ -226,65 +224,6 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
 `scheduler.log`, `scan_history` и Telegram попадает только
 `scheme://host:port`.
 
-## Browser Extensions
-
-`browser_extensions.py` — типизированный реестр компонентов Playwright.
-`browser_extension_manager.py` — менеджер каталога, подписи, установки и
-версий. Компоненты не загружаются из конфигурации: менеджер загружает только
-установленные, проверенные и включённые модули из
-`<data-dir>/extensions/installed`.
-
-Жизненный цикл в `public_search_probe.main()`:
-
-1. настройки браузера;
-2. `browser_launch_kwargs()`;
-3. `pw.chromium.launch()`;
-4. `browser_context_kwargs()`;
-5. `browser.new_context()`;
-6. `context.new_page()`;
-7. `ExtensionManager.load_enabled_extensions()` → `BrowserExtensionRegistry.initialize(ExtensionRuntime(browser, context, page, logger))`;
-8. `SuperDebugSession.set_browser_extensions()` и `attach()`.
-
-Реестр не создаёт Browser/BrowserContext и не меняет `launch_kwargs` или
-`context_kwargs`. Компонент получает только уже созданные Browser,
-BrowserContext, Page и logger. Ошибки `is_available()`,
-`check_compatibility()` и `initialize()` изолированы: коллектор продолжает
-работу, а причина попадает в `browser_extensions.errors`.
-
-Менеджер:
-
-- получает `catalog/catalog.json` по HTTPS и кэширует последний успешный
-  каталог;
-- скачивает ZIP только из GitHub Release Asset;
-- проверяет Ed25519-подпись каталога и манифеста, SHA-256, структуру ZIP,
-  манифест и совместимость;
-- устанавливает версии в `<data-dir>/extensions/installed/<id>/<version>`;
-- хранит метаданные в `browser_extension_installations`,
-  `browser_extension_operations`, `browser_extension_repository_settings`,
-  `browser_extension_settings`;
-- поддерживает установку, включение/отключение, обновление, откат и удаление.
-
-`AVITO_BROWSER_EXTENSIONS` остаётся для встроенных/тестовых компонентов;
-установленные расширения включаются через UI/API. Super-Debug получает
-готовый раздел `browser_extensions` и не зависит от успешной инициализации
-компонентов.
-
-Перед загрузкой компонента менеджер проверяет подпись манифеста и SHA-256
-установленных файлов по `files_json`; изменённые, удалённые и добавленные
-файлы блокируют загрузку, ошибка попадает в `browser_extensions.load_errors`
-и не останавливает сбор. Фоновый `CatalogWatcher` обновляет каталог по
-`check_interval_minutes` под процессным lock; обновления не устанавливаются
-автоматически. Отдельная проверка совместимости запускает headless Chromium
-на локальной fixture и не влияет на параметры коллектора.
-
-Интеграционный тест BEXT-3 использует отдельный тестовый компонент
-`test.local_page_probe` и локальную HTML-страницу. Он не входит в
-production-регистрацию и проверяет реальные Browser/Context/Page, безопасное
-чтение DOM/JS, Super-Debug JSON и запуск коллектора без расширений.
-
-Подробности формата каталога, ZIP, ключей и публикации —
-в [EXTENSIONS.md](EXTENSIONS.md).
-
 ## Планировщик и Telegram
 
 После сбора и при пустой очереди планировщик вызывает
@@ -342,7 +281,6 @@ production-регистрацию и проверяет реальные Browser
 | Объявления | `/api/listings`, `/api/listings/{id}`, `/price-history`, `/status-history` |
 | AI | `/api/settings/ai`, `/api/settings/ai/auto`, `/api/ai/profiles`, `/api/listings/{id}/ai-analysis`, `/api/ai/stats` |
 | Telegram | `/api/settings/telegram`, `/api/telegram/profiles`, `/api/telegram/profiles/{id}`, `/stats`, `/check`, `/test`, `/api/telegram/status`, `/history`, `/outbox/{id}/history`, `/outbox/{id}/retry` |
-| Browser extensions | `/api/browser/extensions`, `/catalog`, `/catalog/refresh`, `/{id}/install`, `/{id}/enabled`, `/{id}/update`, `/{id}/rollback`, `/{id}/diagnostics`, `/operations`, `/settings` |
 | Планировщик | `/api/scheduler/status`, `/start`, `/stop`, `/queue`, `/log` |
 | Обслуживание | `/api/maintenance/status`, `/prune`, `/cleanup`, `/api/settings/storage` |
 | Перенос | `/api/backup/export`, `/inspect`, `/import`, `/events` |
@@ -381,7 +319,6 @@ YYYY-MM-DD HH:MM:SS+HHMM LEVEL [component] [run=...] [search=...] [source=...] m
 - [COLLECTOR.md](COLLECTOR.md) — сбор и разметка Avito.
 - [AI.md](AI.md) — AI-провайдер, профили, анализ.
 - [TELEGRAM.md](TELEGRAM.md) — профили, привязки, уведомления и outbox.
-- [EXTENSIONS.md](EXTENSIONS.md) — каталог, пакеты, подпись и публикация расширений.
 - [DATABASE.md](DATABASE.md) — схема SQLite.
 - [SECURITY.md](SECURITY.md) — секреты.
 - [MAINTENANCE.md](MAINTENANCE.md) — резервные копии и ротация.

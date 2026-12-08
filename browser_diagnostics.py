@@ -20,7 +20,6 @@ from collections import Counter
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-import browser_extensions
 import browser_fingerprint
 
 # Hard limits keep one run from flooding the log or the diagnostics file.
@@ -243,9 +242,6 @@ class SuperDebugSession:
         self._collector_result: dict[str, Any] = {}
         # DBG-2: environment, full network history, subframes, websockets, CDP.
         self.environment: dict[str, Any] = {}
-        self.browser_extensions: dict[str, Any] = (
-            browser_extensions.empty_diagnostics()
-        )
         self.network_events: list[dict[str, Any]] = []
         self._network_by_request: dict[int, dict[str, Any]] = {}
         self._network_seq = 0
@@ -268,16 +264,6 @@ class SuperDebugSession:
         self._launch_args: list[str] = []
 
     # -- environment ---------------------------------------------------
-    def set_browser_extensions(self, payload: dict[str, Any]) -> None:
-        """Store the extension registry diagnostics for the final JSON."""
-        if not self.enabled:
-            return
-        self.browser_extensions = (
-            payload
-            if isinstance(payload, dict)
-            else browser_extensions.empty_diagnostics()
-        )
-
     def log_environment(
         self,
         playwright: Any,
@@ -1386,7 +1372,6 @@ class SuperDebugSession:
             "search_name": self.search_name,
             "source": self.source,
             "environment": self.environment,
-            "browser_extensions": self.browser_extensions,
             "browser_fingerprint": self.browser_fingerprint,
             "summary": self.summary(),
             "navigation_summary": self.navigation_summary(),

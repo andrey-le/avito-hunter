@@ -105,7 +105,7 @@ python app.py --show-browser
 | Совместимость FastAPI (CP-4.1) | `test_fastapi_telemetry.py` |
 | Статусы и города | `test_listing_status.py`, `test_location.py`, `test_first_seen_display.py` |
 | Часовой пояс | `test_timezone.py`, `test_timezone_policy.py` |
-| Headless и браузер | `test_headless.py`, `test_browser_experimental.py`, `test_browser_extensions.py`, `test_browser_extensions_integration.py`, `test_browser_extension_manager.py`, `test_browser_extension_hardening.py` |
+| Headless и браузер | `test_headless.py`, `test_browser_experimental.py` |
 | XHR 429 | `test_xhr_429_classification.py` |
 | AI | `test_ai_provider.py`, `test_ai_analysis.py`, `test_ai_analysis_service.py`, `test_ai_profiles.py`, `test_ai_analyses.py`, `test_ai_auto.py` |
 | AI Web API | `test_ai_web.py`, `test_ai_profiles_web.py`, `test_ai_analyses_web.py` |
@@ -183,24 +183,11 @@ python app.py --show-browser
 - даты публикации: только поисковая выдача, `NULL` без даты, `~` в UI;
 - совместимость FastAPI/OpenTelemetry: отключение встроенного OTel-логирования;
 - часовой пояс, статусы, города, XHR 429;
-- headless и экспериментальные настройки браузера;
-- Browser Extensions: пустой реестр, несколько компонентов, недоступность,
-  несовместимость, ошибки, идемпотентность и редактирование секретов;
-- интеграция Browser Extensions с реальным Playwright: локальная HTML-страница,
-  Browser/Context/Page, безопасная операция, Super-Debug JSON и запуск
-  коллектора без расширений;
-- менеджер расширений: каталог, кэш, подпись, SHA-256, ZIP-валидация,
-  установка, включение, обновление, откат, удаление и API;
-- BEXT-4.1: полная история операций, проверка целостности (изменённые,
-  удалённые и добавленные файлы, изменённый манифест), автоматическая
-  проверка каталога и отсутствие автоустановки, runtime-совместимость на
-  локальной fixture, конкурентные установки/обновления, восстановление
-  после прерванной установки и аварийного переключения версии.
+- headless и экспериментальные настройки браузера.
 
 ## Связанные документы
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — компоненты.
-- [EXTENSIONS.md](EXTENSIONS.md) — каталог и пакеты расширений.
 - [DATABASE.md](DATABASE.md) — схема.
 - [SECURITY.md](SECURITY.md) — секреты.
 - [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md) — исторические счётчики

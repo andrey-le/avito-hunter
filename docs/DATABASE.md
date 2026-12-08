@@ -401,68 +401,6 @@ PK — `(event_key, profile_id)`. Записи с `profile_id = 0` — стар�
 
 Пароли архивов, токены и содержимое секретов в журнал не записываются.
 
-### `browser_extension_settings`
-
-Key/value настройки менеджера расширений (например, лимит версий).
-
-| Колонка | Назначение |
-|---|---|
-| `key` | PK |
-| `value` | значение |
-| `updated_at` | время обновления |
-
-### `browser_extension_repository_settings`
-
-Настройки каталога GitHub.
-
-| Колонка | Назначение |
-|---|---|
-| `id` | PK, всегда `1` |
-| `catalog_url` | HTTPS URL `catalog.json` |
-| `repository` | `owner/name` |
-| `check_interval_minutes` | интервал проверки обновлений |
-| `last_sync_at` | последняя успешная синхронизация |
-| `last_sync_error` | последняя ошибка без секретов |
-| `updated_at` | время изменения |
-
-### `browser_extension_installations`
-
-Установленные версии расширений.
-
-| Колонка | Назначение |
-|---|---|
-| `extension_id` | ID расширения, часть PK |
-| `version` | версия, часть PK |
-| `active` | активная версия расширения |
-| `enabled` | включено пользователем |
-| `installed_at` | время установки |
-| `source` | repository/источник |
-| `signature_status` | результат проверки подписи |
-| `sha256` | SHA-256 ZIP |
-| `manifest_json` | проверенный манифест |
-| `path` | каталог установленной версии |
-| `last_error` | последняя ошибка загрузки |
-| `last_run_at` | последний запуск коллектора |
-| `last_run_status` | статус последнего запуска |
-| `last_run_error` | ошибка последнего запуска |
-
-Уникальный частичный индекс гарантирует одну активную версию на расширение.
-
-### `browser_extension_operations`
-
-История операций менеджера: install, update, rollback, delete.
-
-| Колонка | Назначение |
-|---|---|
-| `id` | PK |
-| `extension_id` | ID расширения |
-| `operation` | тип операции |
-| `status` | `running`, `completed`, `failed` |
-| `created_at` | начало |
-| `finished_at` | завершение |
-| `error` | безопасный текст ошибки |
-| `details_json` | результат операции |
-
 ## Связи
 
 ```text
@@ -516,7 +454,7 @@ telegram_outbox 1 ── N telegram_delivery_history
   `search_telegram_profiles`;
 - безопасно вызывается повторно.
 
-Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 6`).
+Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 5`).
 Миграция TG-MULTI-1 при `user_version < 2`:
 
 1. проверяет `PRAGMA integrity_check`;
@@ -552,25 +490,6 @@ telegram_outbox 1 ── N telegram_delivery_history
    `error_type`, `route`, `elapsed_ms`, `attempt`;
 2. существующие записи истории сохраняются, новые поля остаются `NULL`;
 3. выставляет `user_version = 5`.
-
-Миграция BEXT-4 при `user_version < 6`:
-
-1. создаёт `browser_extension_settings`,
-   `browser_extension_repository_settings`,
-   `browser_extension_installations`, `browser_extension_operations`;
-2. создаёт уникальный частичный индекс активной версии;
-3. выставляет `user_version = 6`.
-
-Миграция BEXT-4.1 при `user_version < 7`:
-
-1. добавляет в `browser_extension_operations` колонки `source_version`,
-   `target_version`, `source`, `duration_ms`;
-2. добавляет в `browser_extension_installations` колонку `files_json`
-   (SHA-256 установленных файлов);
-3. выставляет `user_version = 7`.
-
-Существующие данные не изменяются. Перед миграцией создаётся резервная
-копия; при ошибке транзакция откатывается, `user_version` не меняется.
 
 Старые записи не удаляются и не трактуются как подавление для всех профилей.
 Перед миграцией создаётся резервная копия; при ошибке транзакция
@@ -692,6 +611,5 @@ python avito_db.py --db avito_hunter.db normalize-locations
 - [ARCHITECTURE.md](ARCHITECTURE.md) — место БД в процессе.
 - [COLLECTOR.md](COLLECTOR.md) — какие данные пишет сборщик.
 - [SECURITY.md](SECURITY.md) — таблицы секретов.
-- [EXTENSIONS.md](EXTENSIONS.md) — метаданные и установка расширений.
 - [MAINTENANCE.md](MAINTENANCE.md) — резервные копии и очистка.
 - [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md) — история миграций.

@@ -24,7 +24,7 @@ from typing import Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR_ENV = "AVITO_DATA_DIR"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.4.0"
 
 
 @dataclass(frozen=True)

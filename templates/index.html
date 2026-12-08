@@ -409,7 +409,6 @@
       <a class="settings-nav-item" href="#settings-ai-provider" data-section="ai-provider">AI-провайдер</a>
       <a class="settings-nav-item" href="#settings-ai-analysis" data-section="ai-analysis">AI-анализ</a>
       <a class="settings-nav-item" href="#settings-telegram" data-section="telegram">Telegram</a>
-      <a class="settings-nav-item" href="#settings-extensions" data-section="extensions">Расширения браузера</a>
       <a class="settings-nav-item" href="#settings-storage" data-section="storage">Хранение и ротация</a>
       <a class="settings-nav-item" href="#settings-maintenance" data-section="maintenance">Обслуживание базы</a>
       <a class="settings-nav-item" href="#settings-backup" data-section="backup">Резервное копирование и перенос</a>
@@ -421,7 +420,6 @@
       <option value="ai-provider">AI-провайдер</option>
       <option value="ai-analysis">AI-анализ</option>
       <option value="telegram">Telegram</option>
-      <option value="extensions">Расширения браузера</option>
       <option value="storage">Хранение и ротация</option>
       <option value="maintenance">Обслуживание базы</option>
       <option value="experimental">Экспериментальные</option>
@@ -704,43 +702,6 @@
             </button>
             <h2>Попытки доставки</h2>
             <div id="telegram-attempts-body" class="telegram-attempts-body"></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="settings-section" id="settings-extensions" data-section="extensions">
-        <div class="settings-section-head">
-          <h2>Расширения браузера</h2>
-          <p class="muted">
-            Каталог и установка подписанных Playwright-расширений из GitHub
-            Releases. Установка не включает расширение автоматически.
-          </p>
-        </div>
-        <div class="panel">
-          <div class="segmented" id="extensions-tabs">
-            <button type="button" class="segmented-btn active" data-extensions-tab="catalog">Каталог</button>
-            <button type="button" class="segmented-btn" data-extensions-tab="installed">Установленные</button>
-            <button type="button" class="segmented-btn" data-extensions-tab="updates">Обновления</button>
-            <button type="button" class="segmented-btn" data-extensions-tab="operations">История</button>
-            <button type="button" class="segmented-btn" data-extensions-tab="settings">Настройки</button>
-          </div>
-          <p class="muted" id="extensions-status">Загрузка…</p>
-          <div id="extensions-catalog" class="extensions-pane"></div>
-          <div id="extensions-installed" class="extensions-pane hidden"></div>
-          <div id="extensions-updates" class="extensions-pane hidden"></div>
-          <div id="extensions-operations" class="extensions-pane hidden"></div>
-          <div id="extensions-settings" class="extensions-pane hidden">
-            <form id="extensions-settings-form">
-              <label>URL каталога<input id="extensions-catalog-url" maxlength="2048"></label>
-              <label>GitHub repository<input id="extensions-repository" maxlength="200" placeholder="owner/name"></label>
-              <label>Интервал проверки, минут<input id="extensions-interval" type="number" min="0" max="10080" step="1"></label>
-              <p class="muted">Интервал сохраняется в настройках; в первой версии каталог обновляется вручную кнопкой «Обновить каталог».</p>
-              <p class="muted" id="extensions-last-sync"></p>
-              <div class="actions">
-                <button type="submit" class="btn">Сохранить</button>
-                <button type="button" class="btn secondary" id="extensions-refresh">Обновить каталог</button>
-              </div>
-            </form>
           </div>
         </div>
       </section>

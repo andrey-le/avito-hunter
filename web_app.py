@@ -29,7 +29,6 @@ from fastapi import (
     FastAPI,
     File,
     Form,
-    Header,
     HTTPException,
     Query,
     Request,
@@ -47,7 +46,6 @@ import ai_analysis_service
 import ai_provider
 import app_paths
 import backup_service
-import browser_extension_manager
 import maintenance
 import proxy_manager
 import scheduler as scheduler_module
@@ -254,24 +252,6 @@ class BrowserSettingsUpdate(BaseModel):
     super_debug_enabled: bool | None = None
 
 
-class BrowserExtensionSettingsUpdate(BaseModel):
-    catalog_url: str | None = Field(default=None, max_length=2048)
-    repository: str | None = Field(default=None, max_length=200)
-    check_interval_minutes: int | None = Field(default=None, ge=0, le=10080)
-
-
-class BrowserExtensionEnabledUpdate(BaseModel):
-    enabled: bool
-
-
-class BrowserExtensionInstallRequest(BaseModel):
-    version: str | None = Field(default=None, max_length=50)
-
-
-class BrowserExtensionRollbackRequest(BaseModel):
-    version: str | None = Field(default=None, max_length=50)
-
-
 class BackupExportRequest(BaseModel):
     password: str = Field(default="", max_length=1024)
 
@@ -453,7 +433,6 @@ def create_app(
     log_path: str | Path | None = None,
     headless: bool = True,
     paths: app_paths.PathConfig | None = None,
-    start_catalog_watcher: bool | None = None,
 ) -> FastAPI:
     resolved_db = Path(
         db_path
@@ -538,31 +517,11 @@ def create_app(
             logger=logger,
         )
         app.state.db_initialized = True
-        try:
-            _extension_manager().recover_interrupted_operations()
-        except Exception as exc:
-            if logger is not None:
-                logger.warning(
-                    "browser extension recovery failed: %s", exc
-                )
         if manager is not None:
             manager.start()
-        watcher = None
-        watcher_enabled = start_catalog_watcher
-        if watcher_enabled is None:
-            watcher_enabled = start_scheduler
-        if watcher_enabled:
-            watcher = browser_extension_manager.CatalogWatcher(
-                resolved_db,
-                paths.data_dir if paths is not None else resolved_db.parent,
-                logger=logger,
-            )
-            watcher.start()
         try:
             yield
         finally:
-            if watcher is not None:
-                watcher.stop()
             if manager is not None:
                 manager.stop()
 
@@ -2011,190 +1970,6 @@ def create_app(
                 manual_timeout_seconds=payload.manual_timeout_seconds,
                 captcha_pause_minutes=payload.captcha_pause_minutes,
                 super_debug_enabled=payload.super_debug_enabled,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    def _extension_manager() -> browser_extension_manager.ExtensionManager:
-        data_dir = paths.data_dir if paths is not None else resolved_db.parent
-        return browser_extension_manager.ExtensionManager(
-            resolved_db, data_dir=data_dir, logger=logger
-        )
-
-    def _extension_error(exc: Exception) -> HTTPException:
-        code = getattr(exc, "code", "")
-        if code in ("not_found", "not_installed"):
-            status = 404
-        elif code in (
-            "enabled",
-            "active",
-            "no_rollback",
-            "compatibility",
-            "signature",
-            "sha256",
-            "dependencies",
-            "integrity",
-            "busy",
-        ):
-            status = 409
-        else:
-            status = 400
-        return HTTPException(status_code=status, detail=str(exc))
-
-    def _operation_source(source: str | None) -> str:
-        value = str(source or "api").strip().lower()
-        return value if value in ("ui", "api", "background") else "api"
-
-    @app.get("/api/browser/extensions")
-    def api_browser_extensions():
-        manager = _extension_manager()
-        return {
-            "settings": manager.settings(),
-            "installed": manager.list_installed(),
-            "operations": manager.operations(20),
-        }
-
-    @app.get("/api/browser/extensions/catalog")
-    def api_browser_extensions_catalog(
-        refresh: bool = False,
-        source: str | None = Header(default=None, alias="X-Extension-Source"),
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.catalog_view(
-                refresh=refresh, source=_operation_source(source)
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.post("/api/browser/extensions/catalog/refresh")
-    def api_browser_extensions_catalog_refresh(
-        source: str | None = Header(default=None, alias="X-Extension-Source"),
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.catalog_view(
-                refresh=True, source=_operation_source(source)
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.post("/api/browser/extensions/{extension_id}/install")
-    def api_browser_extension_install(
-        extension_id: str,
-        payload: BrowserExtensionInstallRequest,
-        source: str | None = Header(default=None, alias="X-Extension-Source"),
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.install(
-                extension_id,
-                payload.version,
-                source=_operation_source(source),
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.put("/api/browser/extensions/{extension_id}/enabled")
-    def api_browser_extension_enabled(
-        extension_id: str,
-        payload: BrowserExtensionEnabledUpdate,
-        source: str | None = Header(default=None, alias="X-Extension-Source"),
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.set_enabled(
-                extension_id,
-                payload.enabled,
-                source=_operation_source(source),
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.post("/api/browser/extensions/{extension_id}/update")
-    def api_browser_extension_update(
-        extension_id: str,
-        source: str | None = Header(default=None, alias="X-Extension-Source"),
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.update(
-                extension_id, source=_operation_source(source)
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.post("/api/browser/extensions/{extension_id}/rollback")
-    def api_browser_extension_rollback(
-        extension_id: str,
-        payload: BrowserExtensionRollbackRequest,
-        source: str | None = Header(default=None, alias="X-Extension-Source"),
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.rollback(
-                extension_id,
-                payload.version,
-                source=_operation_source(source),
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.delete("/api/browser/extensions/{extension_id}")
-    def api_browser_extension_delete(
-        extension_id: str,
-        version: str | None = None,
-        source: str | None = Header(default=None, alias="X-Extension-Source"),
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.delete(
-                extension_id,
-                version,
-                source=_operation_source(source),
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.get("/api/browser/extensions/{extension_id}/diagnostics")
-    def api_browser_extension_diagnostics(extension_id: str):
-        manager = _extension_manager()
-        try:
-            return manager.diagnostics(extension_id)
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.post("/api/browser/extensions/{extension_id}/compatibility-check")
-    def api_browser_extension_compatibility(
-        extension_id: str, version: str | None = None
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.check_runtime_compatibility(
-                extension_id, version
-            )
-        except browser_extension_manager.ExtensionManagerError as exc:
-            raise _extension_error(exc) from exc
-
-    @app.get("/api/browser/extensions/operations")
-    def api_browser_extension_operations(limit: int = 50):
-        manager = _extension_manager()
-        return {"items": manager.operations(limit)}
-
-    @app.get("/api/browser/extensions/settings")
-    def api_browser_extension_settings():
-        return _extension_manager().settings()
-
-    @app.put("/api/browser/extensions/settings")
-    def api_browser_extension_settings_update(
-        payload: BrowserExtensionSettingsUpdate,
-    ):
-        manager = _extension_manager()
-        try:
-            return manager.update_settings(
-                catalog_url=payload.catalog_url,
-                repository=payload.repository,
-                check_interval_minutes=payload.check_interval_minutes,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

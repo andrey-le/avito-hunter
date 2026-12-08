@@ -125,17 +125,10 @@ export AVITO_BROWSER_ARGS="--disable-gpu,--lang=ru-RU"
 | `--debug-dom` | выключено | Печать инвентаря DOM |
 | `--print-limit` | `10` | Сколько объявлений печатать в консоль |
 | `--proxy-index` | — | Индекс прокси в `proxy_list_text` (NET-1) |
-| `--super-debug` | выключено | Включить Super-Debug для этого запуска |
 
 Параметр `--show-browser` передаётся по цепочке
 `app.py`/`scheduler.py` → `SchedulerManager` → `CollectorRunner` →
 `public_search_probe.py`.
-
-`AVITO_BROWSER_EXTENSIONS` — не CLI-аргумент, а переменная окружения
-дочернего процесса: список ID встроенных/тестовых Browser Extensions через
-запятую. Установленные расширения включаются через UI/API и хранятся в
-SQLite; для них переменная не требуется. Пустое значение выключает только
-встроенные компоненты.
 
 ## Извлечение данных
 
@@ -773,36 +766,6 @@ Super-Debug не меняет навигацию, User-Agent, прокси и и
 через `page.evaluate` в ключевых точках и с интервалом 500 мс во время
 ожидания (не более 40 снимков).
 
-## Browser extensions (BEXT-1/2/4)
-
-`browser_extensions.py` — единый реестр дополнительных компонентов Playwright.
-`browser_extension_manager.py` — каталог GitHub, подпись, SHA-256, ZIP,
-установка и версии. Коллектор не скачивает и не распаковывает пакеты: он
-загружает только уже установленные, проверенные и включённые модули из
-`<data-dir>/extensions/installed`.
-
-Точка подключения — `public_search_probe.main()` после `context.new_page()` и
-`page.set_default_timeout()`, до `SuperDebugSession.attach()`. Реестр получает
-уже созданные Browser, BrowserContext, Page и logger. Он не создаёт браузер
-заново и не меняет `browser_launch_kwargs()`/`browser_context_kwargs()`,
-User-Agent, прокси, headless/visible режим, таймауты и `storage_state`.
-
-Установка и включение выполняются через UI/API менеджера. Установка не
-включает расширение автоматически; включение применяется при следующем
-запуске коллектора. Ошибка загрузки одного расширения не останавливает сбор.
-
-При включённом Super-Debug раздел `browser_extensions` содержит `registry`,
-`installed`, `enabled`, `initialization`, `compatibility`, `errors`,
-`versions` и безопасные `details`. Токены, пароли, API-ключи и credentials
-прокси вырезаются. Если установленный компонент не прошёл проверку подписи
-или целостности файлов, он не загружается, а причина попадает в
-`browser_extensions.load_errors`; сбор при этом продолжается.
-
-Интеграционный тест BEXT-3 использует тестовый компонент
-`test.local_page_probe` и локальную HTML-страницу
-`tests/fixtures/browser_extension_page.html`. Компонент читает заголовок,
-DOM и JavaScript-маркер, не меняя навигацию и параметры браузера.
-
 ## Ограничения
 
 - Одна страница за запуск; пагинация не используется.
@@ -827,7 +790,6 @@ DOM и JavaScript-маркер, не меняя навигацию и парам
 ## Связанные документы
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — процессы и планировщик.
-- [EXTENSIONS.md](EXTENSIONS.md) — каталог, пакеты и публикация расширений.
 - [DATABASE.md](DATABASE.md) — таблицы и импорт.
 - [MAINTENANCE.md](MAINTENANCE.md) — очистка `results/`.
 - [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md) — история исследований
