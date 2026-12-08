@@ -48,10 +48,11 @@ DEFAULT_CATALOG_URL = (
 DEFAULT_REPOSITORY = "andrey-le/avito-hunter-extensions"
 DEFAULT_CHECK_INTERVAL_MINUTES = 360
 
-# Administrator's Ed25519 public key (generated 2026-12-08).  The matching
-# private key is stored outside the repository and must never be committed.
+# Demo trusted key for the first release.  Replace it with the administrator's
+# public key before publishing a real catalog.  The matching private key must
+# never be stored in this repository.
 TRUSTED_PUBLIC_KEYS = [
-    "6f1HhHjbHGGi6W79QoU0US4RRhWTuu/2yrSaGFA+954=",
+    "UkfdYkI7gfflbj7oZ+Y09J9P62iulh2tDaNqmZDXfmg=",
 ]
 
 MAX_CATALOG_BYTES = 2 * 1024 * 1024

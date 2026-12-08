@@ -20,5 +20,3 @@ scheduler.stop
 *.log
 *.log.*
 *.lock
-extension-signing-key.pem
-*.pem.key
