@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
+from playwright_stealth import Stealth
 
 import avito_db
 import app_time
@@ -2123,7 +2124,7 @@ def main() -> int:
 
     try:
         run_logger.info("stage=playwright_prepare")
-        with sync_playwright() as pw:
+        with Stealth().use_sync(sync_playwright()) as pw:
             launch_kwargs = browser_launch_kwargs(headless, browser_path)
 
             browser = None
