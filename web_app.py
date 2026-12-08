@@ -541,17 +541,57 @@ def create_app(
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-    def get_conn():
+    def open_db():
         conn = avito_db.connect(resolved_db)
-        if not app.state.db_initialized:
-            with app.state.db_init_lock:
-                if not app.state.db_initialized:
-                    avito_db.init_db(conn)
-                    app.state.db_initialized = True
+        try:
+            if not app.state.db_initialized:
+                with app.state.db_init_lock:
+                    if not app.state.db_initialized:
+                        avito_db.init_db(conn)
+                        app.state.db_initialized = True
+            return conn
+        except Exception:
+            conn.close()
+            raise
+
+    def get_conn():
+        conn = open_db()
         try:
             yield conn
         finally:
             conn.close()
+
+    def resolve_bot_identity(token: str) -> dict[str, Any]:
+        """Resolve a bot token through getMe without holding a DB connection."""
+        conn = open_db()
+        try:
+            transport = telegram_notifier.build_transport(conn, token=token)
+        finally:
+            conn.close()
+        try:
+            return telegram_notifier.check_connection(
+                token, transport=transport
+            )
+        finally:
+            transport.close()
+
+    def profile_conflict(
+        conn,
+        bot_id: int | None,
+        chat_id: str,
+        exclude_profile_id: int | None = None,
+    ):
+        return avito_db.find_telegram_profile_conflict(
+            conn, bot_id, chat_id, exclude_profile_id
+        )
+
+    def identity_error(result: dict[str, Any]) -> str:
+        detail = (
+            result.get("error")
+            or result.get("error_type")
+            or "неизвестная ошибка"
+        )
+        return f"Не удалось определить бота по токену: {detail}"
 
     def localize(value: Any, conn) -> Any:
         """Convert UTC/ISO timestamps to the configured display timezone.
@@ -1818,47 +1858,122 @@ def create_app(
                 "id": profile["id"],
                 "name": profile["name"],
                 "chat_id_masked": _mask_chat_id(profile["chat_id"]),
+                "bot_id": profile.get("bot_id"),
+                "bot_username": profile.get("bot_username"),
+                "bot_name": profile.get("bot_name"),
             }
             for profile in avito_db.list_telegram_profiles(conn)
             if profile["enabled"]
         ]
 
     @app.post("/api/telegram/profiles", status_code=201)
-    def api_create_telegram_profile(
-        payload: TelegramProfileCreate, conn=Depends(get_conn)
-    ):
+    def api_create_telegram_profile(payload: TelegramProfileCreate):
+        identity = None
+        if payload.bot_token:
+            identity = resolve_bot_identity(payload.bot_token)
+            if not identity.get("ok"):
+                raise HTTPException(
+                    status_code=422, detail=identity_error(identity)
+                )
+        conn = open_db()
         try:
-            profile = avito_db.create_telegram_profile(
-                conn,
-                payload.name,
-                payload.chat_id,
-                payload.bot_token,
-                payload.enabled,
-            )
-        except (ValueError, secret_store.SecretStoreError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return _profile_payload(conn, profile)
+            if identity:
+                conflict = profile_conflict(
+                    conn, identity.get("bot_id"), payload.chat_id
+                )
+                if conflict:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "Этот бот уже используется для Chat ID "
+                            f"{payload.chat_id.strip()} в профиле "
+                            f"«{conflict['name']}»"
+                        ),
+                    )
+            try:
+                profile = avito_db.create_telegram_profile(
+                    conn,
+                    payload.name,
+                    payload.chat_id,
+                    payload.bot_token,
+                    payload.enabled,
+                    bot_id=identity.get("bot_id") if identity else None,
+                    bot_username=identity.get("username") if identity else None,
+                    bot_name=identity.get("bot_name") if identity else None,
+                )
+            except (ValueError, secret_store.SecretStoreError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return _profile_payload(conn, profile)
+        finally:
+            conn.close()
 
     @app.put("/api/telegram/profiles/{profile_id}")
     def api_update_telegram_profile(
         profile_id: int,
         payload: TelegramProfileUpdate,
-        conn=Depends(get_conn),
     ):
+        conn = open_db()
         try:
-            profile = avito_db.update_telegram_profile(
-                conn,
-                profile_id,
-                name=payload.name,
-                chat_id=payload.chat_id,
-                token=payload.bot_token,
-                enabled=payload.enabled,
-            )
-        except (ValueError, secret_store.SecretStoreError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if profile is None:
+            existing = avito_db.get_telegram_profile(conn, profile_id)
+        finally:
+            conn.close()
+        if existing is None:
             raise HTTPException(status_code=404, detail="Профиль не найден")
-        return _profile_payload(conn, profile)
+        identity = None
+        if payload.bot_token:
+            identity = resolve_bot_identity(payload.bot_token)
+            if not identity.get("ok"):
+                raise HTTPException(
+                    status_code=422, detail=identity_error(identity)
+                )
+        conn = open_db()
+        try:
+            target_chat_id = (
+                payload.chat_id
+                if payload.chat_id is not None
+                else existing["chat_id"]
+            )
+            target_bot_id = (
+                identity.get("bot_id")
+                if identity
+                else existing.get("bot_id")
+            )
+            conflict = profile_conflict(
+                conn,
+                target_bot_id,
+                target_chat_id,
+                exclude_profile_id=profile_id,
+            )
+            if conflict:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Этот бот уже используется для Chat ID "
+                        f"{target_chat_id.strip()} в профиле "
+                        f"«{conflict['name']}»"
+                    ),
+                )
+            try:
+                profile = avito_db.update_telegram_profile(
+                    conn,
+                    profile_id,
+                    name=payload.name,
+                    chat_id=payload.chat_id,
+                    token=payload.bot_token,
+                    enabled=payload.enabled,
+                    bot_id=identity.get("bot_id") if identity else None,
+                    bot_username=identity.get("username") if identity else None,
+                    bot_name=identity.get("bot_name") if identity else None,
+                )
+            except (ValueError, secret_store.SecretStoreError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if profile is None:
+                raise HTTPException(
+                    status_code=404, detail="Профиль не найден"
+                )
+            return _profile_payload(conn, profile)
+        finally:
+            conn.close()
 
     @app.delete("/api/telegram/profiles/{profile_id}")
     def api_delete_telegram_profile(
@@ -1869,36 +1984,59 @@ def create_app(
         return {"deleted": True}
 
     @app.post("/api/telegram/profiles/{profile_id}/check")
-    def api_check_telegram_profile(
-        profile_id: int, conn=Depends(get_conn)
-    ):
-        profile = avito_db.get_telegram_profile(conn, profile_id)
-        if profile is None:
-            raise HTTPException(status_code=404, detail="Профиль не найден")
+    def api_check_telegram_profile(profile_id: int):
+        conn = open_db()
         try:
-            token = avito_db.get_telegram_profile_token(conn, profile_id)
-        except secret_store.SecretStoreError as exc:
-            raise secret_error(exc) from exc
+            profile = avito_db.get_telegram_profile(conn, profile_id)
+            if profile is None:
+                raise HTTPException(
+                    status_code=404, detail="Профиль не найден"
+                )
+            try:
+                token = avito_db.get_telegram_profile_token(
+                    conn, profile_id
+                )
+            except secret_store.SecretStoreError as exc:
+                raise secret_error(exc) from exc
+        finally:
+            conn.close()
         if not token:
             raise HTTPException(status_code=400, detail="Bot Token не настроен")
-        transport = telegram_notifier.build_transport(conn, token=token)
+        result = resolve_bot_identity(token)
+        conn = open_db()
         try:
-            result = telegram_notifier.check_connection(
-                token, transport=transport
+            avito_db.set_telegram_profile_check_result(
+                conn,
+                profile_id,
+                ok=bool(result.get("ok")),
+                error=result.get("error"),
+                error_type=result.get("error_type"),
+                route=result.get("route"),
+                elapsed_ms=int(result.get("elapsed_ms") or 0),
             )
+            if result.get("ok") and result.get("bot_id") is not None:
+                avito_db.set_telegram_profile_bot_identity(
+                    conn,
+                    profile_id,
+                    result.get("bot_id"),
+                    result.get("username"),
+                    result.get("bot_name"),
+                )
+                conflict = profile_conflict(
+                    conn,
+                    result.get("bot_id"),
+                    profile["chat_id"],
+                    exclude_profile_id=profile_id,
+                )
+                if conflict:
+                    result["conflict"] = {
+                        "profile_id": conflict["id"],
+                        "name": conflict["name"],
+                    }
+            result["profile_id"] = profile_id
+            return result
         finally:
-            transport.close()
-        avito_db.set_telegram_profile_check_result(
-            conn,
-            profile_id,
-            ok=bool(result.get("ok")),
-            error=result.get("error"),
-            error_type=result.get("error_type"),
-            route=result.get("route"),
-            elapsed_ms=int(result.get("elapsed_ms") or 0),
-        )
-        result["profile_id"] = profile_id
-        return result
+            conn.close()
 
     @app.post("/api/telegram/profiles/{profile_id}/test")
     def api_test_telegram_profile(

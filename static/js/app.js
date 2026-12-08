@@ -912,7 +912,7 @@ function renderSearchTelegramProfiles(selectedBindings) {
         <div class="telegram-binding" data-profile-id="${profile.id}">
           <label class="checkbox">
             <input type="checkbox" class="search-telegram-profile" value="${profile.id}" ${checked ? "checked" : ""}>
-            ${escapeHtml(profile.name)} <span class="muted">(${escapeHtml(profile.chat_id_masked)})</span>
+            ${escapeHtml(profile.name)}${profile.bot_username ? ` <span class="muted">@${escapeHtml(profile.bot_username)}</span>` : ""} <span class="muted">(${escapeHtml(profile.chat_id_masked)})</span>
           </label>
           <details class="telegram-binding-details ${checked ? "" : "hidden"}">
             <summary>Настройки уведомлений</summary>
@@ -1774,10 +1774,14 @@ function renderTelegramProfiles(profiles) {
       const lastError = profile.last_error
         ? `${profile.last_error}${profile.last_error_type ? ` · ${profile.last_error_type}` : ""}`
         : "—";
+      const botLabel = profile.bot_username
+        ? `@${profile.bot_username}${profile.bot_name ? ` · ${profile.bot_name}` : ""}`
+        : (profile.bot_name || "бот не проверен");
       return `<article class="telegram-profile-card" data-profile-id="${profile.id}">
         <div class="telegram-profile-head">
           <div>
             <strong>${escapeHtml(profile.name)}</strong>
+            <div class="muted">${escapeHtml(botLabel)}</div>
             <div class="muted">${escapeHtml(profile.chat_id_masked || "—")}</div>
           </div>
           <span class="badge ${state.cls}">${state.label}</span>
@@ -1840,6 +1844,12 @@ function openTelegramProfileForm(profile = null) {
   $("#telegram-profile-token").placeholder = profile && profile.token_configured
     ? "Сохранён (••••••••)"
     : "Не настроено";
+  const botLabel = profile
+    ? (profile.bot_username
+        ? `@${profile.bot_username}${profile.bot_name ? ` · ${profile.bot_name}` : ""}`
+        : (profile.bot_name || "не проверен"))
+    : "";
+  $("#telegram-profile-bot").value = botLabel;
   $("#telegram-profile-enabled").checked = profile ? Boolean(profile.enabled) : true;
   $("#telegram-profile-status").textContent = "";
 }
@@ -1859,14 +1869,15 @@ async function saveTelegramProfile(event) {
   };
   if (token) payload.bot_token = token;
   try {
+    let result;
     if (id) {
-      await api(`/api/telegram/profiles/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+      result = await api(`/api/telegram/profiles/${id}`, { method: "PUT", body: JSON.stringify(payload) });
     } else {
-      await api("/api/telegram/profiles", { method: "POST", body: JSON.stringify(payload) });
+      result = await api("/api/telegram/profiles", { method: "POST", body: JSON.stringify(payload) });
     }
     closeTelegramProfileForm();
     await loadTelegramProfiles();
-    toast("Профиль сохранён");
+    toast(result?.bot_username ? `Профиль сохранён: @${result.bot_username}` : "Профиль сохранён");
   } catch (error) {
     $("#telegram-profile-status").textContent = `Ошибка: ${error.message}`;
   }
@@ -1892,6 +1903,9 @@ async function checkTelegramProfile(profileId) {
       status.textContent = result.ok
         ? `Подключение успешно: ${result.bot_name || ""} @${result.username || ""} · ${result.route || "direct"} · ${result.elapsed_ms ?? 0} мс`
         : `Ошибка (${result.error_type || "unknown"}): ${result.error || "неизвестная ошибка"}`;
+      if (result.conflict) {
+        status.textContent += ` · Внимание: этот бот и Chat ID уже используются в профиле «${result.conflict.name}»`;
+      }
     }
     await loadTelegramProfiles();
   } catch (error) {
@@ -1973,7 +1987,7 @@ function renderTelegramHistoryProfileOptions(profiles) {
     (profiles || [])
       .map(
         (profile) =>
-          `<option value="${profile.id}">${escapeHtml(profile.name)}</option>`
+          `<option value="${profile.id}">${escapeHtml(profile.name)}${profile.bot_username ? ` (@${escapeHtml(profile.bot_username)})` : ""}</option>`
       )
       .join("");
   if ([...select.options].some((option) => option.value === current)) {

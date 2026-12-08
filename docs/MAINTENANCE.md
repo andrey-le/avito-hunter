@@ -123,7 +123,8 @@ WAL и lock.
 - `search_queries` — URL, `enabled`, интервалы, `next_run_at`, `created_at`;
 - `app_settings` — настройки приложения, глобальные Telegram-настройки,
   часовой пояс и AI-провайдер;
-- `telegram_profiles` — профили Telegram (имя, Chat ID, активность);
+- `telegram_profiles` — профили Telegram (имя, Chat ID, активность,
+  `bot_id`/`bot_username`/`bot_name`);
 - `search_telegram_profiles` — привязки поисков к профилям и индивидуальные
   фильтры;
 - `telegram_secrets` — зашифрованные Bot Token профилей (и legacy-токен);

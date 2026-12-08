@@ -28,7 +28,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
-DB_SCHEMA_VERSION = 5
+DB_SCHEMA_VERSION = 6
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -454,6 +454,22 @@ def _migrate_telegram_delivery_history(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 5")
 
 
+def _migrate_telegram_profile_identity(conn: sqlite3.Connection) -> None:
+    """Store the bot identity resolved from each profile token (TG-MULTI-4)."""
+    if _schema_version(conn) >= 6:
+        return
+    _ensure_table_columns(
+        conn,
+        "telegram_profiles",
+        {
+            "bot_id": "INTEGER",
+            "bot_username": "TEXT",
+            "bot_name": "TEXT",
+        },
+    )
+    conn.execute("PRAGMA user_version = 6")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Create or safely migrate the schema. Safe to call repeatedly."""
     version = _schema_version(conn)
@@ -871,6 +887,9 @@ def init_db(conn: sqlite3.Connection) -> None:
                 name TEXT NOT NULL,
                 chat_id TEXT NOT NULL DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1,
+                bot_id INTEGER,
+                bot_username TEXT,
+                bot_name TEXT,
                 created_at DATETIME NOT NULL,
                 updated_at DATETIME NOT NULL
             )
@@ -923,6 +942,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         _migrate_telegram_binding_filters(conn)
         _migrate_telegram_suppressed_events(conn)
         _migrate_telegram_delivery_history(conn)
+        _migrate_telegram_profile_identity(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -3077,12 +3097,25 @@ def get_telegram_profile_token(
     )
 
 
+def _normalize_bot_username(value: str | None) -> str | None:
+    text = (value or "").strip().lstrip("@")
+    return text or None
+
+
+def _normalize_bot_name(value: str | None) -> str | None:
+    text = (value or "").strip()
+    return text or None
+
+
 def create_telegram_profile(
     conn: sqlite3.Connection,
     name: str,
     chat_id: str,
     token: str | None = None,
     enabled: bool = True,
+    bot_id: int | None = None,
+    bot_username: str | None = None,
+    bot_name: str | None = None,
 ) -> dict[str, Any]:
     value = (name or "").strip()
     if not value:
@@ -3091,12 +3124,16 @@ def create_telegram_profile(
     with conn:
         cursor = conn.execute(
             "INSERT INTO telegram_profiles("
-            "name, chat_id, enabled, created_at, updated_at"
-            ") VALUES(?, ?, ?, ?, ?)",
+            "name, chat_id, enabled, bot_id, bot_username, bot_name, "
+            "created_at, updated_at"
+            ") VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 value,
                 (chat_id or "").strip(),
                 1 if enabled else 0,
+                int(bot_id) if bot_id is not None else None,
+                _normalize_bot_username(bot_username),
+                _normalize_bot_name(bot_name),
                 now,
                 now,
             ),
@@ -3118,6 +3155,9 @@ def update_telegram_profile(
     chat_id: str | None = None,
     token: str | None = None,
     enabled: bool | None = None,
+    bot_id: int | None = None,
+    bot_username: str | None = None,
+    bot_name: str | None = None,
 ) -> dict[str, Any] | None:
     profile = get_telegram_profile(conn, profile_id)
     if profile is None:
@@ -3136,6 +3176,15 @@ def update_telegram_profile(
     if enabled is not None:
         fields.append("enabled = ?")
         params.append(1 if enabled else 0)
+    if bot_id is not None:
+        fields.append("bot_id = ?")
+        params.append(int(bot_id))
+    if bot_username is not None:
+        fields.append("bot_username = ?")
+        params.append(_normalize_bot_username(bot_username))
+    if bot_name is not None:
+        fields.append("bot_name = ?")
+        params.append(_normalize_bot_name(bot_name))
     fields.append("updated_at = ?")
     params.append(utcnow())
     params.append(int(profile_id))
@@ -3151,6 +3200,52 @@ def update_telegram_profile(
                 token,
             )
     return get_telegram_profile(conn, profile_id)
+
+
+def set_telegram_profile_bot_identity(
+    conn: sqlite3.Connection,
+    profile_id: int,
+    bot_id: int | None,
+    bot_username: str | None,
+    bot_name: str | None,
+) -> dict[str, Any] | None:
+    """Persist the bot identity resolved from a profile token."""
+    if get_telegram_profile(conn, profile_id) is None:
+        return None
+    with conn:
+        conn.execute(
+            "UPDATE telegram_profiles SET bot_id = ?, bot_username = ?, "
+            "bot_name = ?, updated_at = ? WHERE id = ?",
+            (
+                int(bot_id) if bot_id is not None else None,
+                _normalize_bot_username(bot_username),
+                _normalize_bot_name(bot_name),
+                utcnow(),
+                int(profile_id),
+            ),
+        )
+    return get_telegram_profile(conn, profile_id)
+
+
+def find_telegram_profile_conflict(
+    conn: sqlite3.Connection,
+    bot_id: int | None,
+    chat_id: str,
+    exclude_profile_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Return another profile with the same bot and recipient, if any."""
+    if bot_id is None or not (chat_id or "").strip():
+        return None
+    query = (
+        "SELECT * FROM telegram_profiles "
+        "WHERE bot_id = ? AND chat_id = ?"
+    )
+    params: list[Any] = [int(bot_id), chat_id.strip()]
+    if exclude_profile_id is not None:
+        query += " AND id != ?"
+        params.append(int(exclude_profile_id))
+    row = conn.execute(query, params).fetchone()
+    return dict(row) if row else None
 
 
 def delete_telegram_profile(

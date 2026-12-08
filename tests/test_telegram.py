@@ -403,12 +403,23 @@ def main() -> int:
         [
             FakeResponse(
                 200,
-                {"ok": True, "result": {"first_name": "Bot", "username": "bot"}},
+                {
+                    "ok": True,
+                    "result": {
+                        "id": 123,
+                        "first_name": "Bot",
+                        "username": "bot",
+                    },
+                },
             )
         ]
     )
     me = telegram_notifier.check_connection(TOKEN, http_client=fake)
-    check("Extra: getMe ok", me["ok"] and me["username"] == "bot")
+    check(
+        "Extra: getMe ok",
+        me["ok"] and me["username"] == "bot" and me["bot_id"] == 123,
+        str(me),
+    )
     fake = FakeClient(
         [FakeResponse(200, {"ok": True, "result": {"message_id": 7}})]
     )

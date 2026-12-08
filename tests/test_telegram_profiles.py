@@ -166,7 +166,16 @@ def main() -> int:
     )
     check(
         "A: schema version",
-        conn.execute("PRAGMA user_version").fetchone()[0] == 5,
+        conn.execute("PRAGMA user_version").fetchone()[0] == 6,
+    )
+    profile_columns = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(telegram_profiles)")
+    }
+    check(
+        "A: bot identity columns",
+        {"bot_id", "bot_username", "bot_name"} <= profile_columns,
+        str(profile_columns),
     )
     backups = list(BACKUPS_DIR.glob("*.db"))
     check("A: backup created", len(backups) == 1, str(backups))
@@ -221,6 +230,45 @@ def main() -> int:
         conn, "Второй", "222", "222:token"
     )
     check("C: two profiles", len(avito_db.list_telegram_profiles(conn)) == 2)
+    identified = avito_db.create_telegram_profile(
+        conn,
+        "С ботом",
+        "333",
+        "333:token",
+        bot_id=333,
+        bot_username="@identified_bot",
+        bot_name="Identified Bot",
+    )
+    check(
+        "C: bot identity stored",
+        identified["bot_id"] == 333
+        and identified["bot_username"] == "identified_bot"
+        and identified["bot_name"] == "Identified Bot",
+        str(identified),
+    )
+    conflict = avito_db.find_telegram_profile_conflict(conn, 333, "333")
+    check(
+        "C: duplicate bot/chat conflict",
+        conflict is not None and conflict["id"] == identified["id"],
+        str(conflict),
+    )
+    check(
+        "C: conflict excludes self",
+        avito_db.find_telegram_profile_conflict(
+            conn, 333, "333", exclude_profile_id=identified["id"]
+        )
+        is None,
+    )
+    updated_identity = avito_db.set_telegram_profile_bot_identity(
+        conn, identified["id"], 444, "other_bot", "Other Bot"
+    )
+    check(
+        "C: bot identity updated",
+        updated_identity["bot_id"] == 444
+        and updated_identity["bot_username"] == "other_bot"
+        and updated_identity["bot_name"] == "Other Bot",
+        str(updated_identity),
+    )
     check(
         "C: token stored encrypted",
         avito_db.get_telegram_profile_token(conn, first["id"]) == "111:token",

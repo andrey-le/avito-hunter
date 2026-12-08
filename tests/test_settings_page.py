@@ -176,6 +176,7 @@ def test_a_sections() -> None:
         "storage-prune",
         "cleanup-modal",
         "storage-prune-modal",
+        "telegram-profile-bot",
         "backup-export-button",
         "backup-inspect-button",
         "backup-import-button",

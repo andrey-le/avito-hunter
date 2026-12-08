@@ -736,8 +736,17 @@ def test_r_telegram_profiles() -> None:
             notify_new=True,
         )
         first = avito_db.list_telegram_profiles(conn)[0]
+        avito_db.set_telegram_profile_bot_identity(
+            conn, first["id"], 111, "legacy_bot", "Legacy Bot"
+        )
         second = avito_db.create_telegram_profile(
-            conn, "Роутеры", "222", "222:token"
+            conn,
+            "Роутеры",
+            "222",
+            "222:token",
+            bot_id=222,
+            bot_username="routers_bot",
+            bot_name="Routers Bot",
         )
         search_id = avito_db.create_search(
             conn, "Profiles", "https://example.test/p", 60
@@ -765,6 +774,11 @@ def test_r_telegram_profiles() -> None:
             str(preview),
         )
         check(
+            "R: preview schema version",
+            preview["database_schema_version"] == avito_db.DB_SCHEMA_VERSION,
+            str(preview),
+        )
+        check(
             "R: preview has telegram",
             preview["has_telegram_settings"] is True,
             str(preview),
@@ -789,6 +803,18 @@ def test_r_telegram_profiles() -> None:
                 "R: profiles restored",
                 [(p["name"], p["chat_id"]) for p in profiles]
                 == [("Основной", "111"), ("Роутеры", "222")],
+                str(profiles),
+            )
+            check(
+                "R: bot identities restored",
+                [
+                    (p["bot_id"], p["bot_username"], p["bot_name"])
+                    for p in profiles
+                ]
+                == [
+                    (111, "legacy_bot", "Legacy Bot"),
+                    (222, "routers_bot", "Routers Bot"),
+                ],
                 str(profiles),
             )
             bindings = avito_db.get_search_telegram_bindings(conn, 1)
