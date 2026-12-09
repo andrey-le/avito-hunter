@@ -35,7 +35,6 @@ from zoneinfo import ZoneInfo
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
-from playwright_stealth import Stealth
 
 import avito_db
 import app_time
@@ -43,6 +42,7 @@ import browser_diagnostics
 import log_context
 import proxy_manager
 import stealth_diagnostics
+import stealth_profile
 from block_detection import classify_block
 
 
@@ -2152,9 +2152,14 @@ def main() -> int:
 
     try:
         run_logger.info("stage=playwright_prepare")
-        stealth = Stealth()
+        # One static profile for manual and scheduler runs alike.
+        stealth, stealth_profile_info = stealth_profile.create_stealth()
         if stealth_probe is not None:
-            stealth_probe.attach(stealth)
+            stealth_probe.attach(
+                stealth,
+                constructor_kwargs=stealth_profile_info["constructor_kwargs"],
+                profile=stealth_profile_info,
+            )
             stealth_probe.mark("playwright_prepare")
         with stealth.use_sync(sync_playwright()) as pw:
             if stealth_probe is not None:

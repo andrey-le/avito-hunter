@@ -7,6 +7,43 @@ Stealth в этом запуске»: какая версия загружена
 Диагностика только наблюдает. Она не меняет поведение Stealth, не включает и не
 выключает компоненты, не подбирает параметры и не влияет на сбор объявлений.
 
+## Статический профиль
+
+С версии профиля `avito-hunter-static/1.0.0` коллектор не создаёт `Stealth()`
+без аргументов. Конфигурация зафиксирована в `stealth_profile.py`:
+
+- все 19 флагов и 9 параметров передаются явно, значения по умолчанию
+  библиотеки не используются;
+- `chrome_runtime` выключен;
+- `navigator_hardware_concurrency` выключен: в 2.0.3 его скрипт не попадает в
+  payload, поэтому включённый флаг создавал бы ложное впечатление применения;
+- языки заданы явно: `["en-US", "en"]`;
+- User-Agent не переопределяется — он приходит из настройки проекта
+  `--user-agent`.
+
+Платформенные отличия ограничены значениями, которые описывают реальную
+платформу:
+
+| Параметр | Windows | Linux |
+|---|---|---|
+| `navigator_platform` | включён, `Win32` | выключен, нативное значение |
+| `webgl_vendor` | включён, `Intel Inc.` / `Intel Iris OpenGL Engine` | выключен, нативные значения |
+| `navigator_user_agent_override` | `None` | `None` |
+| архитектура | не подменяется | не подменяется |
+
+Библиотека не умеет выразить «без WebGL-override»: `None` и `""` она заменяет
+на Intel-значения. Поэтому на Linux отключается сам скрипт `webgl_vendor`, и
+подставленные значения никогда не применяются.
+
+Валидация профиля проверяет:
+
+- установленную версию пакета (ожидается `2.0.3`);
+- что все параметры сигнатуры зафиксированы, а неизвестных нет;
+- что на Linux не заданы Windows-значения платформы, WebGL и User-Agent;
+- что у включённых компонентов скрипт действительно попал в payload.
+
+Результат валидации виден в Super-Debug: `stealth.profile.validation`.
+
 ## Как включить и запустить
 
 1. Включите Super-Debug: «Настройки» → «Экспериментальные» → «Super-Debug»
@@ -35,6 +72,7 @@ python public_search_probe.py --super-debug --db-path avito_hunter.db \
 |---|---|
 | `available` | пакет найден и импортирован |
 | `enabled` | диагностика включена в этом запуске |
+| `profile` | статический профиль: id, версия, платформа, архитектура, компоненты, параметры, валидация |
 | `package_name`, `package_version` | имя и версия установленного пакета |
 | `package_path`, `module_path` | каталог пакета и путь к `__init__.py` |
 | `distribution_name`, `distribution_version` | метаданные `importlib.metadata` |
@@ -66,13 +104,16 @@ python public_search_probe.py --super-debug --db-path avito_hunter.db \
   `library_derived`;
 - `script` — какой JS-файл отвечает за компонент;
 - `applied` — попал ли этот скрипт в итоговый payload;
+- `script_in_payload` — то же, что `applied`, но названо явно;
+- `registered` — init script с этим компонентом зарегистрирован на контексте;
+- `verified` — проверка компонента дала `matches`/`consistent`;
 - `initialization_status` — `applied`, `disabled`, `not_applied`,
   `not_applicable` или `unknown`;
 - `applied_via` — `init_script`, `cli_arg`, `context_kwarg`, `http_header`.
 
 Четыре состояния намеренно разделены: компонент **доступен** (есть в API),
-**включён** (`enabled`), **применён** (`applied`) и **завершился ошибкой**
-(`initialization_error`).
+**включён** (`enabled`), **применён** (`applied`/`script_in_payload`),
+**зарегистрирован** (`registered`) и **подтверждён** (`verified`).
 
 ### Lifecycle
 

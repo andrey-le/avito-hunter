@@ -203,6 +203,7 @@ class StealthProbe:
         self.context_kwargs: dict[str, Any] | None = None
         self.payload: dict[str, Any] = {}
         self.constructor_kwargs: dict[str, Any] = {}
+        self.profile: dict[str, Any] = {}
         self.status = STATUS_UNKNOWN
         self.initialization_error: str | None = None
         self._hooks_installed = False
@@ -274,11 +275,15 @@ class StealthProbe:
 
     # -- instance ------------------------------------------------------
     def attach(
-        self, stealth: Any, constructor_kwargs: dict[str, Any] | None = None
+        self,
+        stealth: Any,
+        constructor_kwargs: dict[str, Any] | None = None,
+        profile: dict[str, Any] | None = None,
     ) -> None:
         """Introspect the live Stealth instance and install observation hooks."""
         self.instance = stealth
         self.constructor_kwargs = dict(constructor_kwargs or {})
+        self.profile = dict(profile or {})
         try:
             self.scripts = self._scripts(stealth)
             self.components = self._components(stealth)
@@ -603,9 +608,37 @@ class StealthProbe:
             component["applied_via"] = self._applied_via(
                 component["name"], component.get("applied")
             )
+        # Four distinct states: enabled, applied, registered, verified.
+        verification = self.verification()
+        verified_map = {
+            item["component"]: item["result"]
+            for item in verification.get("checks") or []
+        }
+        for component in self.components:
+            applied = component.get("applied")
+            component["script_in_payload"] = applied
+            if applied is True:
+                component["registered"] = bool(self.registered)
+            elif applied is False:
+                component["registered"] = False
+            else:
+                component["registered"] = None
+            result = verified_map.get(component["name"])
+            if result in ("matches", "consistent"):
+                component["verified"] = True
+            elif result in ("inconsistent", "not_applied"):
+                component["verified"] = False
+            else:
+                component["verified"] = None
+        integration_mode = "context_manager:Stealth().use_sync(sync_playwright())"
+        if self.profile.get("id"):
+            integration_mode = (
+                f"static_profile:{self.profile['id']}/{self.profile.get('version')}"
+            )
         return {
             "available": bool(self.package.get("available")),
             "enabled": True,
+            "profile": self.profile,
             "package_name": self.package.get("package_name"),
             "package_version": self.package.get("package_version"),
             "package_path": self.package.get("package_path"),
@@ -616,7 +649,7 @@ class StealthProbe:
             "python_executable": self.package.get("python_executable"),
             "package_hash": self.package.get("package_hash"),
             "package_files": self.package.get("package_files") or [],
-            "integration_mode": "context_manager:Stealth().use_sync(sync_playwright())",
+            "integration_mode": integration_mode,
             "initialization_status": status,
             "initialization_error": self.initialization_error,
             "payload": self.payload,

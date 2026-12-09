@@ -6,6 +6,15 @@
 
 ### Добавлено
 
+- **Статический профиль Stealth `avito-hunter-static/1.0.0`.** Коллектор больше
+  не создаёт `Stealth()` без аргументов: все 19 флагов и 9 параметров заданы
+  явно в `stealth_profile.py`, поэтому обновление библиотеки не меняет профиль
+  незаметно. `chrome_runtime` выключен, `navigator_hardware_concurrency`
+  выключен (в 2.0.3 его скрипт не попадает в payload), языки заданы явно.
+  Платформенные отличия ограничены реальной платформой: на Linux не
+  подставляются Windows-значения `navigator.platform`, WebGL и User-Agent.
+  Профиль валидируется перед запуском, результат виден в Super-Debug
+  (`stealth.profile`). Подробности — `docs/STEALTH.md`.
 - **Super-Debug 2: диагностика Playwright Stealth.** В Super-Debug JSON появились
   разделы `stealth` и `stealth_verification`: версия и хеш установленного
   пакета, все параметры конструктора с фактическими значениями и источниками,
