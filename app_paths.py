@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Central path configuration for Avito Hunter (CP-3).
 
 All mutable application data can live in one ``--data-dir`` / ``AVITO_DATA_DIR``
@@ -24,7 +24,7 @@ from typing import Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR_ENV = "AVITO_DATA_DIR"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 
 
 @dataclass(frozen=True)

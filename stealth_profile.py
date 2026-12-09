@@ -62,14 +62,17 @@ COMMON_PARAMETERS: dict[str, Any] = {
 #: Platform-specific values.  ``None`` means "leave the native value alone".
 PLATFORM_OVERRIDES: dict[str, dict[str, Any]] = {
     "windows": {
-        "navigator_platform_override": None,
+        "navigator_platform_override": "Win32",
         "webgl_vendor_override": "Intel Inc.",
         "webgl_renderer_override": "Intel Iris OpenGL Engine",
     },
     "linux": {
-        # Never present Linux as Windows.
-        #"navigator_platform_override": "Win32",
-        # Native WebGL: the reference Intel pair belongs to the Windows host.
+        # The platform is reported honestly: no Win32 on Linux.
+        "navigator_platform_override": None,
+        # WebGL keeps the Intel pair on purpose.  With native headless WebGL
+        # (SwiftShader) OpenWrt gets a CAPTCHA even when polling once per two
+        # hours; the override is a deliberate, measured choice, not a copy of
+        # the Windows host.
         "webgl_vendor_override": "Intel Inc.",
         "webgl_renderer_override": "Intel Iris OpenGL Engine",
     },
@@ -78,7 +81,7 @@ PLATFORM_OVERRIDES: dict[str, dict[str, Any]] = {
 #: Components that only make sense when the platform override is set.
 PLATFORM_COMPONENTS: dict[str, dict[str, bool]] = {
     "windows": {"navigator_platform": True, "webgl_vendor": True},
-    "linux": {"navigator_platform": True, "webgl_vendor": True},
+    "linux": {"navigator_platform": False, "webgl_vendor": True},
 }
 
 #: What the Windows reference run actually measured.  Reference data, not
@@ -198,12 +201,15 @@ def validate(
     if platform == "linux":
         if kwargs.get("navigator_platform_override") is not None:
             errors.append("linux profile must not override navigator.platform")
-        if kwargs.get("webgl_vendor_override") is not None:
-            errors.append("linux profile must not override the WebGL vendor")
-        if kwargs.get("webgl_renderer_override") is not None:
-            errors.append("linux profile must not override the WebGL renderer")
         if kwargs.get("navigator_user_agent_override"):
             errors.append("linux profile must not pin a User-Agent")
+        # The Intel WebGL pair is intentional on Linux: native headless WebGL
+        # (SwiftShader) triggers a CAPTCHA on OpenWrt even at a two-hour poll.
+        if not kwargs.get("webgl_vendor_override"):
+            warnings.append(
+                "linux profile has no WebGL vendor override; native headless "
+                "WebGL is a known CAPTCHA trigger on OpenWrt"
+            )
 
     if kwargs.get("navigator_hardware_concurrency"):
         warnings.append(
@@ -269,12 +275,17 @@ def _notes(platform: str) -> list[str]:
     notes = [
         "every constructor parameter is pinned; library defaults are never used",
         "navigator_hardware_concurrency is disabled: 2.0.3 never adds its script",
+        "navigator_languages_override is ru-RU/ru on both platforms",
     ]
     if platform == "linux":
         notes.append(
-            "playwright-stealth substitutes Intel WebGL defaults when the "
-            "override is None; the webgl_vendor script is disabled on Linux, "
-            "so those values are never applied"
+            "navigator.platform is native on Linux: the platform is reported "
+            "honestly, no Win32 override"
+        )
+        notes.append(
+            "WebGL keeps the Intel pair on Linux on purpose: native headless "
+            "WebGL (SwiftShader) triggers a CAPTCHA on OpenWrt even at a "
+            "two-hour poll"
         )
     return notes
 

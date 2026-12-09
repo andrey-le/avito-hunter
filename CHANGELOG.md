@@ -1,8 +1,8 @@
-# Changelog
+﻿# Changelog
 
 Все заметные изменения Avito Hunter. Формат — по версиям, новые сверху.
 
-## Unreleased
+## 1.4.2 — 2026-12-09
 
 ### Добавлено
 
@@ -10,9 +10,11 @@
   не создаёт `Stealth()` без аргументов: все 19 флагов и 9 параметров заданы
   явно в `stealth_profile.py`, поэтому обновление библиотеки не меняет профиль
   незаметно. `chrome_runtime` выключен, `navigator_hardware_concurrency`
-  выключен (в 2.0.3 его скрипт не попадает в payload), языки заданы явно.
-  Платформенные отличия ограничены реальной платформой: на Linux не
-  подставляются Windows-значения `navigator.platform`, WebGL и User-Agent.
+  выключен (в 2.0.3 его скрипт не попадает в payload), языки заданы явно
+  (`ru-RU`, `ru`). На Linux не подставляются Windows-значения
+  `navigator.platform` и User-Agent: платформа показывается честно. WebGL
+  закреплён на обеих платформах парой Intel — с нативным headless-WebGL
+  OpenWrt получает CAPTCHA даже при опросе раз в два часа.
   Профиль валидируется перед запуском, результат виден в Super-Debug
   (`stealth.profile`). Подробности — `docs/STEALTH.md`.
 - **Super-Debug 2: диагностика Playwright Stealth.** В Super-Debug JSON появились

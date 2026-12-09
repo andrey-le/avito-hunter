@@ -83,42 +83,50 @@ def test_c_languages() -> None:
         params = stealth_profile.parameters_for(platform)
         check(
             f"C: {platform} languages",
-            params["navigator_languages_override"] == ("en-US", "en"),
+            params["navigator_languages_override"] == ("ru-RU", "ru"),
             str(params["navigator_languages_override"]),
         )
         stealth, _info = stealth_profile.create_stealth(platform)
         check(
             f"C: {platform} languages in payload",
-            '"navigator_languages_override": ["en-US", "en"]' in stealth.script_payload,
+            '"navigator_languages_override": ["ru-RU", "ru"]' in stealth.script_payload,
         )
 
 
 # ----------------------------------------------------------------------
-# D — no Windows values in the Linux profile
+# D — Linux reports its own platform; WebGL is pinned on both platforms
 # ----------------------------------------------------------------------
 def test_d_no_windows_on_linux() -> None:
     params = stealth_profile.parameters_for("linux")
     components = stealth_profile.components_for("linux")
     check("D: linux platform override none", params["navigator_platform_override"] is None)
     check("D: linux platform component off", components["navigator_platform"] is False)
-    check("D: linux webgl vendor none", params["webgl_vendor_override"] is None)
-    check("D: linux webgl renderer none", params["webgl_renderer_override"] is None)
-    check("D: linux webgl component off", components["webgl_vendor"] is False)
     check("D: linux ua override none", params["navigator_user_agent_override"] is None)
     stealth, _info = stealth_profile.create_stealth("linux")
     check("D: no Win32 in linux payload", "Win32" not in stealth.script_payload)
     from playwright_stealth.stealth import SCRIPTS
 
     check(
-        "D: no webgl script in linux payload",
-        SCRIPTS["webgl_vendor"] not in stealth.script_payload,
-    )
-    check(
         "D: no platform script in linux payload",
         SCRIPTS["navigator_platform"] not in stealth.script_payload,
     )
+    # WebGL is deliberately pinned on Linux too (OpenWrt CAPTCHA).
+    check(
+        "D: linux webgl vendor pinned",
+        params["webgl_vendor_override"] == "Intel Inc.",
+        str(params["webgl_vendor_override"]),
+    )
+    check("D: linux webgl component on", components["webgl_vendor"] is True)
+    check(
+        "D: webgl script in linux payload",
+        SCRIPTS["webgl_vendor"] in stealth.script_payload,
+    )
     stealth_win, _info = stealth_profile.create_stealth("windows")
     check("D: Win32 in windows payload", "Win32" in stealth_win.script_payload)
+    check(
+        "D: windows platform override",
+        stealth_profile.parameters_for("windows")["navigator_platform_override"] == "Win32",
+    )
 
     forced = stealth_profile.constructor_kwargs("linux")
     forced["navigator_platform_override"] = "Win32"
@@ -229,7 +237,7 @@ def test_h_diagnostics() -> None:
     linux_payload = linux_probe.build()
     linux_components = {item["name"]: item for item in linux_payload["components"]}
     check("H: linux platform off", linux_components["navigator_platform"]["enabled"] is False)
-    check("H: linux webgl off", linux_components["webgl_vendor"]["enabled"] is False)
+    check("H: linux webgl on", linux_components["webgl_vendor"]["enabled"] is True)
 
 
 # ----------------------------------------------------------------------
@@ -305,9 +313,9 @@ def test_j_browser() -> None:
             str(sorted(checks)),
         )
         check(
-            "J: linux webgl not overridden",
-            "webgl_vendor" not in checks,
-            str(sorted(checks)),
+            "J: linux webgl matches",
+            checks["webgl_vendor"]["result"] == "matches",
+            str(checks.get("webgl_vendor")),
         )
     check("J: json valid", isinstance(json.dumps(payload, ensure_ascii=False), str))
 
