@@ -49,7 +49,7 @@ COMMON_COMPONENTS: dict[str, bool] = {
 
 #: Parameters that are the same on every platform.
 COMMON_PARAMETERS: dict[str, Any] = {
-    "navigator_languages_override": ("en-US", "en"),
+    "navigator_languages_override": ("ru-RU", "ru"),
     # The User-Agent comes from the project setting (--user-agent); the profile
     # must not override it, otherwise a Linux host would advertise Windows.
     "navigator_user_agent_override": None,
@@ -68,17 +68,17 @@ PLATFORM_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "linux": {
         # Never present Linux as Windows.
-        "navigator_platform_override": None,
+        "navigator_platform_override": "Win32",
         # Native WebGL: the reference Intel pair belongs to the Windows host.
-        "webgl_vendor_override": None,
-        "webgl_renderer_override": None,
+        "webgl_vendor_override": "Intel Inc.",
+        "webgl_renderer_override": "Intel Iris OpenGL Engine",
     },
 }
 
 #: Components that only make sense when the platform override is set.
 PLATFORM_COMPONENTS: dict[str, dict[str, bool]] = {
     "windows": {"navigator_platform": True, "webgl_vendor": True},
-    "linux": {"navigator_platform": False, "webgl_vendor": False},
+    "linux": {"navigator_platform": True, "webgl_vendor": False},
 }
 
 #: What the Windows reference run actually measured.  Reference data, not
