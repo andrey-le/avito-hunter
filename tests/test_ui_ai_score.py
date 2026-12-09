@@ -191,7 +191,7 @@ def test_a_events() -> None:
 # B — /api/stats returns the same AI fields
 # ----------------------------------------------------------------------
 def test_b_api() -> None:
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response = client.get("/api/stats")
     check("B: stats 200", response.status_code == 200, response.text)
     events = response.json()["events"]
@@ -294,7 +294,7 @@ def test_d_dashboard_js() -> None:
 # ----------------------------------------------------------------------
 def test_e_no_side_effects() -> None:
     before = ai_rows()
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     with patch.object(
         ai_provider, "chat_completion", side_effect=AssertionError("AI called")
     ) as chat_mock, patch.object(
@@ -318,7 +318,7 @@ def test_e_no_side_effects() -> None:
 # F — browser: dashboard shows score, verdict and neutral placeholder
 # ----------------------------------------------------------------------
 def test_f_browser() -> None:
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)

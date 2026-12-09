@@ -241,6 +241,14 @@ def _collect_secrets(conn: sqlite3.Connection) -> dict[str, str]:
             value = None
         if value:
             payload[name] = value
+    # The login password hash travels with the other secrets so the same
+    # password keeps working after a restore.  It is never stored in clear.
+    try:
+        auth_hash = secret_store.get_auth_hash(conn)
+    except secret_store.SecretStoreError:
+        auth_hash = None
+    if auth_hash:
+        payload[secret_store.AUTH_PASSWORD_HASH] = auth_hash
     proxy = avito_db.get_app_setting(conn, "proxy_list_text") or ""
     if proxy.strip():
         payload[PROXY_SECRET] = proxy
@@ -264,6 +272,9 @@ def _strip_secrets(
         conn.execute("DELETE FROM secret_settings")
         conn.execute("DELETE FROM telegram_secrets")
         conn.execute("DELETE FROM ai_secrets")
+        # Sessions are host-bound: they must never travel inside an archive.
+        conn.execute("DELETE FROM auth_sessions")
+        conn.execute("DELETE FROM auth_attempts")
         conn.execute(
             "UPDATE app_settings SET value = '' "
             "WHERE key IN ('proxy_list_text', 'proxy_selected')"
@@ -604,6 +615,9 @@ def _preview(
             or counts["telegram_profiles"]
         ),
         "has_proxy_settings": bool(config.get("proxy_configured")),
+        "has_auth_password": bool(
+            secrets_payload.get(secret_store.AUTH_PASSWORD_HASH)
+        ),
         "secrets": sorted(secrets_payload),
     }
 
@@ -654,12 +668,22 @@ def _restore_secrets(
         for name, value in payload.items():
             if name in (PROXY_SECRET, PROXY_SELECTED_SECRET):
                 continue
+            if name == secret_store.AUTH_PASSWORD_HASH:
+                continue
             if name in known or not value:
                 continue
             try:
                 secret_store.set_secret(conn, name, value)
             except ValueError:
                 continue
+        # Restore the login password hash, or clear it for an archive that
+        # predates authorization (the user then goes through first-time setup).
+        auth_hash = payload.get(secret_store.AUTH_PASSWORD_HASH)
+        if auth_hash:
+            secret_store.set_auth_hash(conn, auth_hash)
+        else:
+            secret_store.clear_auth_hash(conn)
+        avito_db.delete_all_auth_sessions(conn)
         avito_db.set_app_setting(
             conn, "proxy_list_text", payload.get(PROXY_SECRET, "")
         )

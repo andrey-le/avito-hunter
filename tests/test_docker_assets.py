@@ -159,7 +159,7 @@ def test_e_health() -> None:
         conn = avito_db.connect(db_path)
         avito_db.init_db(conn)
         conn.close()
-        app = web_app.create_app(db_path, start_scheduler=False)
+        app = web_app.create_app(db_path, start_scheduler=False, auth_required=False)
         client = TestClient(app, raise_server_exceptions=False)
         response = client.get("/health")
         check("E: health 200", response.status_code == 200, response.text)

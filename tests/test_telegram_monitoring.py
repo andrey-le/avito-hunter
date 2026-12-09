@@ -185,7 +185,7 @@ def test_g_parallel_retry() -> None:
     )
     conn.close()
 
-    app = web_app.create_app(db_path, start_scheduler=False)
+    app = web_app.create_app(db_path, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(
         app, host="127.0.0.1", port=8792, log_level="warning"
     )
@@ -523,7 +523,7 @@ def main() -> int:
     )
 
     # E — API.
-    client = TestClient(web_app.create_app(db_path, start_scheduler=False))
+    client = TestClient(web_app.create_app(db_path, start_scheduler=False, auth_required=False))
     profiles = client.get("/api/telegram/profiles").json()
     check(
         "E: profiles stats",

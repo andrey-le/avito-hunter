@@ -137,7 +137,7 @@ def test_a_source() -> None:
 # ----------------------------------------------------------------------
 def test_b_listings() -> None:
     db_path = prepare_db()
-    app = web_app.create_app(db_path)
+    app = web_app.create_app(db_path, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
@@ -285,7 +285,7 @@ def test_c_api() -> None:
     db_path = prepare_db()
     from fastapi.testclient import TestClient
 
-    app = web_app.create_app(db_path)
+    app = web_app.create_app(db_path, auth_required=False)
     with TestClient(app) as client:
         data = client.get("/api/listings").json()
         by_id = {item["avito_id"]: item for item in data["items"]}

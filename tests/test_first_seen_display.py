@@ -132,7 +132,7 @@ def test_a_storage() -> None:
 
 def test_b_api() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/listings", params={"page_size": 100})
     check("B: listings 200", response.status_code == 200, response.text[:200])
     items = {item["avito_id"]: item for item in response.json()["items"]}
@@ -239,7 +239,7 @@ def test_e_timezone() -> None:
         avito_db.set_display_timezone(conn, "Asia/Yekaterinburg")
     finally:
         conn.close()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     items = {
         item["avito_id"]: item
         for item in client.get("/api/listings", params={"page_size": 100}).json()[
@@ -255,7 +255,7 @@ def test_e_timezone() -> None:
 
 def test_f_no_artificial_midnight() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     items = {
         item["avito_id"]: item
         for item in client.get("/api/listings", params={"page_size": 100}).json()[
@@ -304,7 +304,7 @@ def test_g_js_helpers() -> None:
 
 def test_h_no_regression() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/listings", params={"page_size": 100})
     check("H: listings 200", response.status_code == 200, response.text[:200])
     items = response.json()["items"]
@@ -325,7 +325,7 @@ def main() -> int:
     test_h_no_regression()
 
     prepare_db()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)

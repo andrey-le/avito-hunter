@@ -114,7 +114,7 @@ def ordered(values: dict[str, float], keys: list[str]) -> bool:
 
 def main() -> int:
     prepare_db()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     )

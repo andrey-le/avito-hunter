@@ -353,7 +353,7 @@ def main() -> int:
 
     # R — token not in API/logs.
     enable(conn, notify_new=True)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response = client.get("/api/settings/telegram")
     check("R: token not in settings API", TOKEN not in response.text)
     status_response = client.get("/api/telegram/status")
@@ -370,7 +370,7 @@ def main() -> int:
             )
 
     # S — settings persist after restart.
-    client2 = TestClient(web_app.create_app(DB_PATH))
+    client2 = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     settings2 = client2.get("/api/settings/telegram").json()
     check("S: settings persist", settings2["enabled"] is True and settings2["notify_new"] is True)
 

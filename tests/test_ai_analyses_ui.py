@@ -131,7 +131,7 @@ def main() -> int:
         )
 
     with patch.object(ai_analysis, "analyze_listing", side_effect=fake_analyze):
-        app = web_app.create_app(DB_PATH, start_scheduler=False)
+        app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
         config = uvicorn.Config(
             app, host="127.0.0.1", port=PORT, log_level="warning"
         )

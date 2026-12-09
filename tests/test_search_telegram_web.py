@@ -40,7 +40,7 @@ def main() -> int:
     conn = avito_db.connect(DB_PATH)
     avito_db.init_db(conn)
     conn.close()
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # A — defaults.
     response = client.post(
@@ -116,7 +116,7 @@ def main() -> int:
     check("D: policy send", updated["ai_unanalyzed_policy"] == "send")
 
     # E — persistence after restart.
-    client2 = TestClient(web_app.create_app(DB_PATH))
+    client2 = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     persisted = client2.get(f"/api/searches/{configured_id}").json()
     check("E: telegram persists", persisted["telegram_enabled"] is True)
     check("E: policy persists", persisted["ai_unanalyzed_policy"] == "send")

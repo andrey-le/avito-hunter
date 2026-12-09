@@ -57,7 +57,7 @@ def main() -> int:
     )
 
     # A — the page still renders and keeps the long URL in the API.
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response = client.get("/searches")
     check("A: searches page 200", response.status_code == 200, response.text)
     html = response.text

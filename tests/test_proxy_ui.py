@@ -98,7 +98,7 @@ def main() -> int:
     SHOTS.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         db_path = prepare_db(Path(tmp))
-        app = web_app.create_app(db_path, start_scheduler=False)
+        app = web_app.create_app(db_path, start_scheduler=False, auth_required=False)
         config = uvicorn.Config(
             app, host="127.0.0.1", port=PORT, log_level="warning"
         )

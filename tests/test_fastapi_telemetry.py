@@ -40,7 +40,7 @@ def make_app(directory: Path):
     conn = avito_db.connect(db_path)
     avito_db.init_db(conn)
     conn.close()
-    return web_app.create_app(db_path, start_scheduler=False)
+    return web_app.create_app(db_path, start_scheduler=False, auth_required=False)
 
 
 def main() -> int:

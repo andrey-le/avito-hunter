@@ -127,7 +127,7 @@ def main() -> int:
     )
 
     # B — the dashboard API returns the same URL fields.
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response = client.get("/api/stats")
     check("B: stats 200", response.status_code == 200, response.text)
     data = response.json()["events"]

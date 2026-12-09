@@ -34,7 +34,12 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
@@ -45,6 +50,7 @@ import ai_analysis
 import ai_analysis_service
 import ai_provider
 import app_paths
+import auth
 import backup_service
 import maintenance
 import proxy_manager
@@ -277,6 +283,20 @@ class ScheduleJitterUpdate(BaseModel):
     jitter_seconds: int = Field(ge=0, le=3600)
 
 
+class AuthSetupRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+    confirm: str = Field(default="", max_length=1024)
+
+
+class AuthLoginRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class AuthChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
+
+
 class BrowserManualAction(BaseModel):
     action: str = Field(pattern="^(continue|cancel)$")
 
@@ -433,6 +453,8 @@ def create_app(
     log_path: str | Path | None = None,
     headless: bool = True,
     paths: app_paths.PathConfig | None = None,
+    *,
+    auth_required: bool = True,
 ) -> FastAPI:
     resolved_db = Path(
         db_path
@@ -540,6 +562,8 @@ def create_app(
     app.state.backup_lock = threading.Lock()
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    if auth_required:
+        app.add_middleware(auth.AuthMiddleware, db_path=resolved_db)
 
     def open_db():
         conn = avito_db.connect(resolved_db)
@@ -718,6 +742,147 @@ def create_app(
                 "static_version": _static_version(),
             },
         )
+
+    def render_auth_page(request: Request, name: str) -> HTMLResponse:
+        """Render a login/setup page and issue a double-submit CSRF cookie."""
+        response = templates.TemplateResponse(
+            request=request,
+            name=name,
+            context={"static_version": _static_version()},
+        )
+        response.set_cookie(
+            auth.CSRF_COOKIE,
+            auth.new_csrf_token(),
+            httponly=False,
+            samesite="lax",
+            secure=auth.is_secure_request(request),
+            path="/",
+        )
+        return response
+
+    def require_csrf(request: Request) -> None:
+        """Double-submit check for routes that run before a session exists."""
+        if not auth.csrf_ok(
+            request.headers.get(auth.CSRF_HEADER),
+            request.cookies.get(auth.CSRF_COOKIE),
+        ):
+            raise HTTPException(status_code=403, detail="csrf_failed")
+
+    @app.get("/setup", response_class=HTMLResponse)
+    def page_setup(request: Request):
+        conn = open_db()
+        try:
+            if auth.password_is_set(conn):
+                return RedirectResponse("/login", status_code=302)
+        finally:
+            conn.close()
+        return render_auth_page(request, "setup.html")
+
+    @app.get("/login", response_class=HTMLResponse)
+    def page_login(request: Request):
+        conn = open_db()
+        try:
+            if not auth.password_is_set(conn):
+                return RedirectResponse("/setup", status_code=302)
+            if auth.resolve_session(
+                conn, request.cookies.get(auth.SESSION_COOKIE)
+            ) is not None:
+                return RedirectResponse("/", status_code=302)
+        finally:
+            conn.close()
+        return render_auth_page(request, "login.html")
+
+    @app.get("/api/auth/status")
+    def api_auth_status(request: Request, conn=Depends(get_conn)):
+        session = auth.resolve_session(
+            conn, request.cookies.get(auth.SESSION_COOKIE)
+        )
+        return {
+            "password_set": auth.password_is_set(conn),
+            "authenticated": session is not None,
+            "csrf_token": session["csrf_token"] if session else None,
+        }
+
+    @app.post("/api/auth/setup")
+    def api_auth_setup(
+        payload: AuthSetupRequest, request: Request, conn=Depends(get_conn)
+    ):
+        if auth.password_is_set(conn):
+            raise HTTPException(status_code=409, detail="Пароль уже установлен")
+        require_csrf(request)
+        if payload.password != payload.confirm:
+            raise HTTPException(status_code=422, detail="Пароли не совпадают")
+        try:
+            auth.set_password(conn, payload.password)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        token, csrf, _expires = auth.create_session(
+            conn, auth.client_ip(request), request.headers.get("user-agent")
+        )
+        response = JSONResponse({"ok": True})
+        auth.set_session_cookies(response, request, token, csrf)
+        return response
+
+    @app.post("/api/auth/login")
+    def api_auth_login(
+        payload: AuthLoginRequest, request: Request, conn=Depends(get_conn)
+    ):
+        require_csrf(request)
+        ip = auth.client_ip(request)
+        allowed, retry_after = auth.rate_limit_status(conn, ip)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Слишком много попыток входа. Попробуйте позже.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        phc = secret_store.get_auth_hash(conn)
+        if phc is None:
+            raise HTTPException(status_code=409, detail="Пароль не установлен")
+        if not auth.verify_password(phc, payload.password):
+            auth.record_attempt(conn, ip, False)
+            raise HTTPException(status_code=401, detail="Неверный пароль")
+        auth.record_attempt(conn, ip, True)
+        token, csrf, _expires = auth.create_session(
+            conn, ip, request.headers.get("user-agent")
+        )
+        response = JSONResponse({"ok": True})
+        auth.set_session_cookies(response, request, token, csrf)
+        return response
+
+    @app.post("/api/auth/logout")
+    def api_auth_logout(request: Request, conn=Depends(get_conn)):
+        auth.revoke_session(conn, request.cookies.get(auth.SESSION_COOKIE))
+        response = JSONResponse({"ok": True})
+        auth.clear_session_cookies(response)
+        return response
+
+    @app.post("/api/auth/logout-all")
+    def api_auth_logout_all(request: Request, conn=Depends(get_conn)):
+        revoked = auth.revoke_all_sessions(conn)
+        response = JSONResponse({"ok": True, "revoked": revoked})
+        auth.clear_session_cookies(response)
+        return response
+
+    @app.post("/api/auth/change-password")
+    def api_auth_change_password(
+        payload: AuthChangePasswordRequest,
+        request: Request,
+        conn=Depends(get_conn),
+    ):
+        try:
+            auth.change_password(
+                conn, payload.current_password, payload.new_password
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # change_password revoked every session; issue a fresh one for this client.
+        token, csrf, _expires = auth.create_session(
+            conn, auth.client_ip(request), request.headers.get("user-agent")
+        )
+        response = JSONResponse({"ok": True})
+        auth.set_session_cookies(response, request, token, csrf)
+        return response
 
     @app.get("/health")
     def health():
@@ -1313,6 +1478,42 @@ def create_app(
             "lines": localize_log_lines(
                 read_log_tail(scheduler_log_path, lines), tz
             )
+        }
+
+    @app.get("/api/stealth/latest")
+    def api_stealth_latest():
+        """Return the newest Super-Debug Stealth sections, if any."""
+        try:
+            candidates = sorted(
+                diagnostics_dir.glob("super_debug_*.json"),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            candidates = []
+        if not candidates:
+            return {"available": False}
+        target = candidates[0]
+        try:
+            payload = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return {"available": False, "error": str(exc)}
+        stealth = payload.get("stealth") or {}
+        verification = payload.get("stealth_verification") or {}
+        try:
+            mtime = datetime.fromtimestamp(
+                target.stat().st_mtime
+            ).astimezone().isoformat(timespec="seconds")
+        except OSError:
+            mtime = None
+        return {
+            "available": bool(stealth),
+            "run_id": payload.get("run_id"),
+            "file": target.name,
+            "mtime": mtime,
+            "stealth": stealth,
+            "stealth_verification": verification,
+            "environment": payload.get("environment") or {},
         }
 
     @app.get("/api/settings/telegram")

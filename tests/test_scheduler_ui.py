@@ -41,7 +41,7 @@ def main() -> int:
     avito_db.init_db(conn)
     conn.close()
 
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # A — the scheduler page uses the compact stats grid.
     response = client.get("/scheduler")

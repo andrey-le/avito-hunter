@@ -33,6 +33,7 @@ ciphertext cannot be moved from ``telegram:bot_token`` to ``ai:api_key``.
 
 from __future__ import annotations
 
+import base64
 import os
 import secrets
 import sqlite3
@@ -422,4 +423,69 @@ def delete_secret(conn: sqlite3.Connection, name: str) -> bool:
         f"DELETE FROM {table} WHERE key = ?", (key_name,)
     )
     return cursor.rowcount > 0
+
+
+# ----------------------------------------------------------------------
+# Authorization password hash
+# ----------------------------------------------------------------------
+#: Logical name of the login password hash.  It is not a user secret in the
+#: Telegram/AI sense: it is the Argon2id PHC string used to verify the login
+#: password.  It lives in ``secret_settings`` next to the encryption key and is
+#: encrypted with the same envelope, so it travels in ``secrets.enc``.
+AUTH_PASSWORD_HASH = "auth:password_hash"
+
+
+def _auth_hash_blob(conn: sqlite3.Connection) -> bytes | None:
+    row = conn.execute(
+        "SELECT auth_hash FROM secret_settings WHERE id = 1"
+    ).fetchone()
+    if row is None:
+        return None
+    value = row["auth_hash"] if isinstance(row, sqlite3.Row) else row[0]
+    if not value:
+        return None
+    if isinstance(value, str):
+        try:
+            return base64.b64decode(value.encode("ascii"))
+        except (ValueError, UnicodeEncodeError):
+            return value.encode("utf-8")
+    return bytes(value)
+
+
+def has_auth_hash(conn: sqlite3.Connection) -> bool:
+    """Return True when a login password has been set."""
+    return _auth_hash_blob(conn) is not None
+
+
+def get_auth_hash(conn: sqlite3.Connection) -> str | None:
+    """Return the decrypted Argon2id PHC string, or ``None`` when unset."""
+    blob = _auth_hash_blob(conn)
+    if blob is None:
+        return None
+    if not blob.startswith(ENVELOPE_MAGIC):
+        raise SecretFormatError(
+            "Хеш пароля авторизации имеет неподдерживаемый формат."
+        )
+    return _decrypt(_current_key(conn), AUTH_PASSWORD_HASH, blob)
+
+
+def set_auth_hash(conn: sqlite3.Connection, phc: str) -> None:
+    """Encrypt and store the Argon2id PHC string.  Caller owns the transaction."""
+    ensure_initialized(conn)
+    key = _current_key(conn)
+    blob = base64.b64encode(_encrypt(key, AUTH_PASSWORD_HASH, phc)).decode("ascii")
+    now = _utcnow()
+    conn.execute(
+        "UPDATE secret_settings SET auth_hash = ?, auth_updated_at = ? "
+        "WHERE id = 1",
+        (blob, now),
+    )
+
+
+def clear_auth_hash(conn: sqlite3.Connection) -> None:
+    """Remove the login password.  Caller owns the transaction."""
+    conn.execute(
+        "UPDATE secret_settings SET auth_hash = NULL, auth_updated_at = NULL "
+        "WHERE id = 1"
+    )
 

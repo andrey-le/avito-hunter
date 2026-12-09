@@ -141,7 +141,7 @@ def test_api() -> None:
         conn = avito_db.connect(db_path)
         avito_db.init_db(conn)
         conn.close()
-        client = TestClient(web_app.create_app(db_path, start_scheduler=False))
+        client = TestClient(web_app.create_app(db_path, start_scheduler=False, auth_required=False))
         response = client.get("/api/settings/schedule")
         check("D: get default", response.status_code == 200, response.text)
         check(

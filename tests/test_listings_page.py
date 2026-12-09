@@ -192,7 +192,7 @@ def prepare_db(count: int = 6) -> None:
 
 
 def api_listings(**params) -> dict:
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/listings", params=params)
     check(
         f"API: listings {params}",
@@ -363,7 +363,7 @@ def test_e_empty() -> None:
 
 def test_f_no_fake_filters() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     for params in (
         {"sort": "unknown"},
         {"ai_verdict": "unknown"},
@@ -711,7 +711,7 @@ def main() -> int:
     test_f_no_fake_filters()
 
     prepare_db()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)

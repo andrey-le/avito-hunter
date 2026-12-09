@@ -69,7 +69,7 @@ def payload(**overrides) -> dict:
 
 def main() -> int:
     fresh_db()
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # A — defaults.
     response = client.get("/api/settings/ai")
@@ -112,7 +112,7 @@ def main() -> int:
     conn.close()
 
     # C — persistence after restart.
-    client2 = TestClient(web_app.create_app(DB_PATH))
+    client2 = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     persisted = client2.get("/api/settings/ai").json()
     check("C: provider persists", persisted["provider_name"] == "Local AI")
     check("C: model persists", persisted["model"] == "llama-3.1")

@@ -107,7 +107,7 @@ def main() -> int:
     web_app.STOP_FILE = STOP_PATH
     scheduler_module.DEFAULT_STOP_FILE = STOP_PATH
     first, second = fresh_db()
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # 1-3: double run, different searches, deduplication.
     with patch.object(web_app, "scheduler_is_running", return_value=True), patch.object(
@@ -176,7 +176,7 @@ def main() -> int:
 
     # 6: FastAPI restart while scheduler is running.
     with patch.object(web_app, "scheduler_is_running", return_value=True):
-        client2 = TestClient(web_app.create_app(DB_PATH))
+        client2 = TestClient(web_app.create_app(DB_PATH, auth_required=False))
         status1 = client.get("/api/scheduler/status").json()
         status2 = client2.get("/api/scheduler/status").json()
         check("6: both apps see running", status1["running"] and status2["running"])
@@ -268,8 +268,8 @@ def main() -> int:
     with patch.object(web_app, "scheduler_is_running", side_effect=fake_running), patch.object(
         web_app, "start_scheduler_process", side_effect=fake_start
     ) as start_mock:
-        client_a = TestClient(web_app.create_app(DB_PATH))
-        client_b = TestClient(web_app.create_app(DB_PATH))
+        client_a = TestClient(web_app.create_app(DB_PATH, auth_required=False))
+        client_b = TestClient(web_app.create_app(DB_PATH, auth_required=False))
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [
                 pool.submit(client_a.post, "/api/scheduler/start"),

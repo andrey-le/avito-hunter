@@ -332,6 +332,15 @@
     </div>
     <pre id="scheduler-log" class="log"></pre>
   </div>
+  <div class="panel" id="stealth-block">
+    <div class="panel-head">
+      <h2>Изменения браузерного окружения Stealth</h2>
+      <button type="button" class="btn secondary small" id="stealth-refresh">Обновить</button>
+    </div>
+    <div id="stealth-content">
+      <p class="muted">Загрузка…</p>
+    </div>
+  </div>
 </section>
 {% endif %}
 
@@ -413,6 +422,7 @@
       <a class="settings-nav-item" href="#settings-maintenance" data-section="maintenance">Обслуживание базы</a>
       <a class="settings-nav-item" href="#settings-backup" data-section="backup">Резервное копирование и перенос</a>
       <a class="settings-nav-item" href="#settings-experimental" data-section="experimental">Экспериментальные</a>
+      <a class="settings-nav-item" href="#settings-security" data-section="security">Безопасность</a>
     </nav>
     <select class="settings-nav-select" id="settings-section-select" aria-label="Раздел настроек">
       <option value="general">Общие</option>
@@ -933,6 +943,42 @@
           <div id="proxy-check-results"></div>
           <h4>Журнал прокси</h4>
           <div id="proxy-events" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settings-security" data-section="security">
+        <div class="settings-section-head">
+          <h2>Безопасность</h2>
+          <p class="muted">Пароль входа и активные сессии.</p>
+        </div>
+        <div class="panel narrow">
+          <h3>Смена пароля</h3>
+          <form id="change-password-form">
+            <label>Текущий пароль
+              <input id="current-password" type="password" autocomplete="current-password" required>
+            </label>
+            <label>Новый пароль
+              <input id="new-password" type="password" autocomplete="new-password" minlength="8" required>
+            </label>
+            <label>Повторите новый пароль
+              <input id="confirm-password" type="password" autocomplete="new-password" minlength="8" required>
+            </label>
+            <p class="muted">
+              Минимум 8 символов, парольная фраза подойдёт. После смены все
+              остальные сессии отзываются.
+            </p>
+            <p class="muted" id="change-password-status"></p>
+            <div class="actions">
+              <button type="submit" class="btn">Сменить пароль</button>
+            </div>
+          </form>
+        </div>
+        <div class="panel narrow">
+          <h3>Сессии</h3>
+          <p class="muted">Выйти на всех устройствах, включая текущее.</p>
+          <div class="actions">
+            <button type="button" class="btn danger" id="logout-all-button">Выйти на всех устройствах</button>
+          </div>
         </div>
       </section>
     </div>

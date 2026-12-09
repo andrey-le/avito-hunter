@@ -368,7 +368,7 @@ def test_e_dashboard_api() -> None:
         )
     finally:
         conn.close()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/stats")
     check("E: stats 200", response.status_code == 200, response.text[:200])
     events = response.json()["events"]["scan_events"]
@@ -445,7 +445,7 @@ def test_h_old_records() -> None:
         add_scan(conn, "success", [XHR_MESSAGE])
     finally:
         conn.close()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     events = client.get("/api/stats").json()["events"]["scan_events"]
     check(
         "H: old raw XHR 429 is warning",
@@ -466,7 +466,7 @@ def test_i_real_errors(browser) -> None:
         add_scan(conn, "failed", ["boom"])
     finally:
         conn.close()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     events = client.get("/api/stats").json()["events"]["scan_events"]
     check(
         "I: failed scan is error",
@@ -490,7 +490,7 @@ def test_j_no_regression(browser) -> None:
         add_scan(conn, "success", [])
     finally:
         conn.close()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     events = client.get("/api/stats").json()["events"]["scan_events"]
     check(
         "J: clean success stays success",
@@ -516,7 +516,7 @@ def main() -> int:
     test_h_old_records()
 
     prepare_db()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)

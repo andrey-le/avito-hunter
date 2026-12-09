@@ -137,7 +137,7 @@ def setup_db() -> tuple[int, int]:
 
 def main() -> int:
     p1, p2 = setup_db()
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # A — no analysis yet.
     response = client.get("/api/listings/w-1/ai-analysis")

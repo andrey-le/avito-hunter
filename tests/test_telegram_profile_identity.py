@@ -89,7 +89,7 @@ def identity_patches(result: dict):
 
 def main() -> int:
     fresh_db()
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # A — create a profile and resolve its bot identity.
     with identity_patches(identity_result()):

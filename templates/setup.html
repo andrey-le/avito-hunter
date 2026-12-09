@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Первоначальная настройка — Avito Hunter</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("avito-theme");
+        var theme = saved === "light" || saved === "dark"
+          ? saved
+          : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (error) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/css/style.css?v={{ static_version }}">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <h1>Первоначальная настройка</h1>
+    <p class="muted">
+      Задайте пароль для входа в Avito Hunter. Он хранится только в виде
+      хеша и переносится вместе с резервной копией.
+    </p>
+    <form id="setup-form" autocomplete="on">
+      <label class="auth-field">
+        Новый пароль
+        <input id="setup-password" type="password" name="password"
+               autocomplete="new-password" minlength="8" required autofocus>
+      </label>
+      <label class="auth-field">
+        Повторите пароль
+        <input id="setup-confirm" type="password" name="confirm"
+               autocomplete="new-password" minlength="8" required>
+      </label>
+      <p class="muted auth-hint">Минимум 8 символов. Парольная фраза подойдёт.</p>
+      <p id="setup-error" class="auth-error hidden"></p>
+      <button type="submit" class="btn auth-submit" id="setup-submit">Установить пароль</button>
+    </form>
+  </main>
+  <script>
+    (function () {
+      function cookie(name) {
+        var match = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+        return match ? decodeURIComponent(match[1]) : "";
+      }
+      var form = document.getElementById("setup-form");
+      var error = document.getElementById("setup-error");
+      var button = document.getElementById("setup-submit");
+      var password = document.getElementById("setup-password");
+      var confirm = document.getElementById("setup-confirm");
+
+      function showError(text) {
+        error.textContent = text;
+        error.classList.remove("hidden");
+      }
+
+      form.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        error.classList.add("hidden");
+        if (password.value.length < 8) {
+          showError("Пароль должен быть не короче 8 символов.");
+          return;
+        }
+        if (password.value !== confirm.value) {
+          showError("Пароли не совпадают.");
+          confirm.select();
+          return;
+        }
+        button.disabled = true;
+        try {
+          var response = await fetch("/api/auth/setup", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": cookie("ah_csrf"),
+            },
+            body: JSON.stringify({
+              password: password.value,
+              confirm: confirm.value,
+            }),
+          });
+          if (!response.ok) {
+            var body = await response.json().catch(function () { return {}; });
+            showError(body.detail || "Не удалось установить пароль.");
+            return;
+          }
+          window.location.replace("/");
+        } catch (err) {
+          showError("Сеть недоступна. Попробуйте ещё раз.");
+        } finally {
+          button.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

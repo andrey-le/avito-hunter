@@ -819,7 +819,7 @@ def test_p_settings(stub: StubAIServer) -> None:
             except ValueError:
                 check(f"P: rejects timeout={bad}", True)
 
-        app = web_app.create_app(DB_PATH)
+        app = web_app.create_app(DB_PATH, auth_required=False)
         with TestClient(app) as client:
             response = client.get("/api/settings/ai/auto")
             check("P: GET 200", response.status_code == 200, response.text)
@@ -1008,7 +1008,7 @@ def test_s_scheduler_trigger(stub: StubAIServer) -> None:
 def test_t_ui_markup(stub: StubAIServer) -> None:
     conn = setup_db()
     try:
-        app = web_app.create_app(DB_PATH)
+        app = web_app.create_app(DB_PATH, auth_required=False)
         with TestClient(app) as client:
             response = client.get("/settings")
             check("T: settings 200", response.status_code == 200, response.text[:200])

@@ -504,7 +504,7 @@ def test_i_api_display() -> None:
     finally:
         conn.close()
 
-    client = TestClient(web_app.create_app(db_path, start_scheduler=False))
+    client = TestClient(web_app.create_app(db_path, start_scheduler=False, auth_required=False))
     listings = client.get("/api/listings", params={"page_size": 10}).json()
     check(
         "I: listings API shows nominative",

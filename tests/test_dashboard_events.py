@@ -155,7 +155,7 @@ def main() -> int:
     )
 
     # B — API returns the same order and localized event_at.
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response = client.get("/api/stats")
     check("B: stats 200", response.status_code == 200, response.text)
     api_events = response.json()["events"]["scan_events"]

@@ -236,7 +236,7 @@ def prepare_db(populated: bool = True, failed_scan: bool = False) -> None:
 
 
 def api_stats() -> dict:
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/stats")
     check("API: stats 200", response.status_code == 200, response.text[:200])
     return response.json()
@@ -715,7 +715,7 @@ def main() -> int:
     test_h_no_fake_values()
 
     prepare_db(populated=True)
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)

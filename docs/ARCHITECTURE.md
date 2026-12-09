@@ -269,6 +269,22 @@ Scheduler передаёт сборщику `--results-dir` и `--diagnostics-di
   значение по умолчанию, а в лог `avito_time` пишется одно предупреждение на
   каждое неверное значение.
 
+## Авторизация
+
+`auth.py` — пароль входа, сессии, CSRF и лимит попыток. `AuthMiddleware`
+(Starlette) стоит перед всеми маршрутами и пропускает только `/health`,
+`/static/*`, `/login`, `/setup` и `/api/auth/{status,login,setup}`.
+
+- пароль: Argon2id, хеш в `secret_settings.auth_hash`, зашифрован ключом
+  приложения;
+- сессии: таблица `auth_sessions`, в базе только SHA-256 токена;
+- cookie `ah_session`: HttpOnly, SameSite=Lax, Secure при HTTPS;
+- CSRF: заголовок `X-CSRF-Token` для небезопасных методов;
+- пока пароль не задан, приложение открывает только `/setup`.
+
+`create_app(..., auth_required=False)` используется тестами, которые не
+проверяют авторизацию; CLI этот флаг не передаёт.
+
 ## Web API (обзор)
 
 Полный список обработчиков — в `web_app.py`. Основные группы:

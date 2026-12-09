@@ -559,7 +559,7 @@ def test_m_aad() -> None:
 def test_n_no_leak() -> None:
     conn = setup_db()
     try:
-        app = web_app.create_app(DB_PATH)
+        app = web_app.create_app(DB_PATH, auth_required=False)
         with TestClient(app) as client:
             response = client.put(
                 "/api/settings/telegram",
@@ -813,7 +813,7 @@ def test_u_api_409() -> None:
                 "VALUES('api_key', ?, ?)",
                 (b"\x01\x00\x00\x00legacy-blob", avito_db.utcnow()),
             )
-        app = web_app.create_app(DB_PATH)
+        app = web_app.create_app(DB_PATH, auth_required=False)
         with TestClient(app) as client:
             response = client.post("/api/telegram/check")
             check(

@@ -244,7 +244,7 @@ def main() -> int:
 
     # H — settings API: default, save, validation.
     conn = fresh_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     defaults = client.get("/api/settings/browser").json()
     check("H: default pause is 0", defaults["captcha_pause_minutes"] == 0, str(defaults))
     response = client.put("/api/settings/browser", json={"captcha_pause_minutes": 120})
@@ -291,7 +291,7 @@ def main() -> int:
     conn = fresh_db()
     avito_db.set_browser_settings(conn, captcha_pause_minutes=45)
     conn.close()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     )

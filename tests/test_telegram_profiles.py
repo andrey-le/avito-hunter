@@ -166,7 +166,7 @@ def main() -> int:
     )
     check(
         "A: schema version",
-        conn.execute("PRAGMA user_version").fetchone()[0] == 6,
+        conn.execute("PRAGMA user_version").fetchone()[0] == 7,
     )
     profile_columns = {
         row[1]

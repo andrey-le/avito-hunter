@@ -163,7 +163,7 @@ def goto(page, path: str) -> None:
 
 def test_a_searches_api() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/searches")
     check("A: searches 200", response.status_code == 200, response.text[:200])
     searches = response.json()
@@ -182,7 +182,7 @@ def test_a_searches_api() -> None:
 
 def test_b_scans_api() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/scans")
     check("B: scans 200", response.status_code == 200, response.text[:200])
     data = response.json()
@@ -196,7 +196,7 @@ def test_b_scans_api() -> None:
 
 def test_c_ai_profiles_api() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/ai/profiles")
     check("C: profiles 200", response.status_code == 200, response.text[:200])
     profiles = response.json()
@@ -207,7 +207,7 @@ def test_c_ai_profiles_api() -> None:
 
 def test_d_secrets_api() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/api/settings/ai")
     check("D: settings 200", response.status_code == 200, response.text[:200])
     data = response.json()
@@ -585,7 +585,7 @@ def main() -> int:
     test_d_secrets_api()
 
     prepare_db()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)

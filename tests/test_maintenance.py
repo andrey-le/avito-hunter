@@ -176,7 +176,7 @@ def main() -> int:
     conn = fresh_db(API_DB)
     seed(conn)
     before = snapshot(conn)
-    client = TestClient(web_app.create_app(API_DB))
+    client = TestClient(web_app.create_app(API_DB, auth_required=False))
     response = client.get("/api/maintenance/status")
     check("A: status 200", response.status_code == 200, response.text)
     status = response.json()

@@ -1163,7 +1163,7 @@ def main() -> int:
         defaults["super_debug_enabled"] is False,
         str(defaults),
     )
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.put(
         "/api/settings/browser", json={"super_debug_enabled": True}
     )

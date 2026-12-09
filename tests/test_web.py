@@ -106,7 +106,7 @@ def main() -> int:
         if item.get("shipping_available") is True
     )
     active = total - reserved_true
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # A — dashboard stats match SQLite.
     response = client.get("/api/stats")
@@ -312,7 +312,7 @@ def main() -> int:
     )
     check("M: save 200", response.status_code == 200, response.text)
     check("M: token configured", response.json()["token_configured"] is True)
-    client2 = TestClient(web_app.create_app(DB_PATH))
+    client2 = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response2 = client2.get("/api/settings/telegram")
     check("M: bot name persisted", response2.json()["bot_name"] == "@TestBot")
     check("M: chat id persisted", response2.json()["chat_id"] == "12345")

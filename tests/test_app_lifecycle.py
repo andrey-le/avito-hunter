@@ -156,7 +156,7 @@ def main() -> int:
         logger=null_logger("test_app_lifecycle"),
         stop_file=STOP_PATH,
     )
-    app = web_app.create_app(DB_PATH, scheduler_manager=manager)
+    app = web_app.create_app(DB_PATH, scheduler_manager=manager, auth_required=False)
 
     init_calls: list[int] = []
     original_init = avito_db.init_db
@@ -309,7 +309,7 @@ def main() -> int:
         check("K: no --once subprocess after shutdown", start_mock.call_count == 0)
 
     # L — web-only mode does not start a scheduler.
-    web_only_app = web_app.create_app(WEB_ONLY_DB, start_scheduler=False)
+    web_only_app = web_app.create_app(WEB_ONLY_DB, start_scheduler=False, auth_required=False)
     with TestClient(web_only_app) as client:
         check("L: no manager", web_only_app.state.scheduler_manager is None)
         response = client.get("/api/scheduler/status")

@@ -247,7 +247,7 @@ def main() -> int:
     listing = avito_db.list_listings(conn, page_size=10)["items"][0]
     check("E: listing visible in list", listing["avito_id"] == "e-reserved")
     check("E: status is red", listing["status"]["color"] == "red")
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     api_items = client.get("/api/listings", params={"page_size": 10}).json()["items"]
     check("E: listing visible in API", api_items[0]["avito_id"] == "e-reserved")
     check("E: API status is red", api_items[0]["status"]["color"] == "red")
@@ -326,11 +326,11 @@ def main() -> int:
     # J — settings survive an application restart.
     conn, search_id = fresh_db()
     configure(conn, exclude_reserved=True, exclude_delivery=True)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     first = client.get("/api/settings/telegram").json()
     check("J: reserved filter saved", first["exclude_reserved"] is True)
     check("J: delivery filter saved", first["exclude_delivery"] is True)
-    client2 = TestClient(web_app.create_app(DB_PATH))
+    client2 = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     second = client2.get("/api/settings/telegram").json()
     check("J: reserved filter persists", second["exclude_reserved"] is True)
     check("J: delivery filter persists", second["exclude_delivery"] is True)
@@ -386,7 +386,7 @@ def main() -> int:
     conn, search_id = fresh_db()
     configure(conn, exclude_reserved=True, exclude_delivery=True)
     import_one(conn, search_id, "n-reserved", True, True)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     status = client.get("/api/telegram/status")
     check("N: status 200", status.status_code == 200)
     check("N: suppressed counter", status.json()["queue"]["suppressed"] == 1)

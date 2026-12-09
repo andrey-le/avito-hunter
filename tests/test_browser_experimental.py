@@ -48,7 +48,7 @@ def check(name: str, condition: bool, details: str = "") -> None:
 
 def make_app(directory: Path):
     db_path = directory / "avito_hunter.db"
-    return web_app.create_app(db_path), db_path
+    return web_app.create_app(db_path, auth_required=False), db_path
 
 
 class FakePopen:

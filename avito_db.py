@@ -14,6 +14,7 @@ import logging
 import math
 import random
 import re
+import secrets
 import sqlite3
 import sys
 from datetime import datetime, time, timedelta, timezone
@@ -28,7 +29,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
-DB_SCHEMA_VERSION = 6
+DB_SCHEMA_VERSION = 7
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -468,6 +469,53 @@ def _migrate_telegram_profile_identity(conn: sqlite3.Connection) -> None:
         },
     )
     conn.execute("PRAGMA user_version = 6")
+
+
+def _migrate_auth(conn: sqlite3.Connection) -> None:
+    """Add login-password storage, sessions and login attempts (AUTH-1)."""
+    if _schema_version(conn) >= 7:
+        return
+    _ensure_table_columns(
+        conn,
+        "secret_settings",
+        {
+            "auth_hash": "TEXT",
+            "auth_updated_at": "TEXT",
+        },
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            csrf_token TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            ip TEXT,
+            user_agent TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS auth_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            ip TEXT,
+            success INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires "
+        "ON auth_sessions(expires_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_attempts_at "
+        "ON auth_attempts(at)"
+    )
+    conn.execute("PRAGMA user_version = 7")
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -943,6 +991,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         _migrate_telegram_suppressed_events(conn)
         _migrate_telegram_delivery_history(conn)
         _migrate_telegram_profile_identity(conn)
+        _migrate_auth(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -4949,6 +4998,115 @@ def main() -> int:
     finally:
         conn.close()
     return 0
+
+
+# ----------------------------------------------------------------------
+# Authorization sessions and login attempts (AUTH-1)
+# ----------------------------------------------------------------------
+def create_auth_session(
+    conn: sqlite3.Connection,
+    token_hash: str,
+    csrf_token: str,
+    expires_at: str,
+    ip: str | None = None,
+    user_agent: str | None = None,
+) -> str:
+    """Insert a session row and return its id.  Caller owns the transaction."""
+    session_id = secrets.token_hex(16)
+    now = utcnow()
+    conn.execute(
+        "INSERT INTO auth_sessions("
+        "id, token_hash, csrf_token, created_at, last_seen_at, expires_at, "
+        "ip, user_agent"
+        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            session_id,
+            token_hash,
+            csrf_token,
+            now,
+            now,
+            expires_at,
+            ip,
+            user_agent,
+        ),
+    )
+    return session_id
+
+
+def get_auth_session(
+    conn: sqlite3.Connection, token_hash: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM auth_sessions WHERE token_hash = ?", (token_hash,)
+    ).fetchone()
+
+
+def touch_auth_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    last_seen_at: str,
+    expires_at: str,
+) -> None:
+    conn.execute(
+        "UPDATE auth_sessions SET last_seen_at = ?, expires_at = ? "
+        "WHERE id = ?",
+        (last_seen_at, expires_at, session_id),
+    )
+
+
+def delete_auth_session(conn: sqlite3.Connection, session_id: str) -> None:
+    conn.execute("DELETE FROM auth_sessions WHERE id = ?", (session_id,))
+
+
+def delete_all_auth_sessions(conn: sqlite3.Connection) -> int:
+    cursor = conn.execute("DELETE FROM auth_sessions")
+    return cursor.rowcount
+
+
+def delete_expired_auth_sessions(
+    conn: sqlite3.Connection, now: str
+) -> int:
+    cursor = conn.execute(
+        "DELETE FROM auth_sessions WHERE expires_at <= ?", (now,)
+    )
+    return cursor.rowcount
+
+
+def record_auth_attempt(
+    conn: sqlite3.Connection,
+    ip: str | None,
+    success: bool,
+    at: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO auth_attempts(at, ip, success) VALUES(?, ?, ?)",
+        (at or utcnow(), ip, 1 if success else 0),
+    )
+
+
+def count_auth_failures(
+    conn: sqlite3.Connection, since: str, ip: str | None = None
+) -> int:
+    if ip is None:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM auth_attempts "
+            "WHERE success = 0 AND at >= ?",
+            (since,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM auth_attempts "
+            "WHERE success = 0 AND at >= ? AND ip = ?",
+            (since, ip),
+        ).fetchone()
+    return int(row[0])
+
+
+def delete_old_auth_attempts(
+    conn: sqlite3.Connection, before: str
+) -> int:
+    cursor = conn.execute("DELETE FROM auth_attempts WHERE at < ?", (before,))
+    return cursor.rowcount
 
 
 if __name__ == "__main__":

@@ -120,7 +120,7 @@ def main() -> int:
         "usage": {"total_tokens": 10},
     }
     with patch.object(ai_analysis, "analyze_listing", return_value=fake):
-        app = web_app.create_app(DB_PATH, start_scheduler=False)
+        app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
         config = uvicorn.Config(
             app, host="127.0.0.1", port=PORT, log_level="warning"
         )

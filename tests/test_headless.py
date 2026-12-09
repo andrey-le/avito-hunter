@@ -329,7 +329,7 @@ def main() -> int:
             captured.update(kwargs)
 
     with patch.object(web_app.scheduler_manager_module, "SchedulerManager", FakeManager2):
-        web_app.create_app(DB_PATH, start_scheduler=True, headless=False)
+        web_app.create_app(DB_PATH, start_scheduler=True, headless=False, auth_required=False)
     check(
         "I: web_app forwards visible",
         captured.get("headless") is False,

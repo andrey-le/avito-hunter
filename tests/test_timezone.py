@@ -148,7 +148,7 @@ def test_q_scheduler_log() -> None:
             conn.close()
         app = web_app.create_app(
             db_path, start_scheduler=False, log_path=log_path
-        )
+        , auth_required=False)
         client = TestClient(app)
         lines = client.get("/api/scheduler/log").json()["lines"]
         parsed = datetime.strptime("2026-12-05 12:00:00", "%Y-%m-%d %H:%M:%S")
@@ -183,7 +183,7 @@ def main() -> int:
         "A: default ZoneInfo",
         avito_db.get_display_timezone(conn).key == "Europe/Moscow",
     )
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response = client.get("/api/settings/timezone")
     check("A: API 200", response.status_code == 200)
     data = response.json()
@@ -217,7 +217,7 @@ def main() -> int:
     )
 
     # C — persistence after an application restart.
-    client2 = TestClient(web_app.create_app(DB_PATH))
+    client2 = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     check(
         "C: persists after restart",
         client2.get("/api/settings/timezone").json()["timezone"]
@@ -235,7 +235,7 @@ def main() -> int:
             "UPDATE search_queries SET next_run_at = ? WHERE id = ?",
             (QUEUE_STAMP, search_id),
         )
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     listing = client.get("/api/listings", params={"page_size": 10}).json()["items"][0]
     check_localized(
@@ -499,7 +499,7 @@ def main() -> int:
         notify_new=True,
     )
     import_one(conn, search_id, "tz-tg", UTC_STAMP)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     history = client.get("/api/telegram/history").json()["items"][0]
     check_localized(
         "N: telegram created_at",
@@ -527,7 +527,7 @@ def main() -> int:
     conn, search_id = fresh_db()
     avito_db.set_display_timezone(conn, "Asia/Novosibirsk")
     import_one(conn, search_id, "tz-iso", UTC_STAMP)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     value = client.get("/api/listings", params={"page_size": 10}).json()["items"][0][
         "first_seen_at"
     ]

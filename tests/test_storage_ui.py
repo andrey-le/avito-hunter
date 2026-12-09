@@ -58,7 +58,7 @@ def write(path: Path, data: str = "x") -> Path:
 
 def make_app(directory: Path, logger=None):
     db_path = directory / "avito_hunter.db"
-    return web_app.create_app(db_path, logger=logger), db_path
+    return web_app.create_app(db_path, logger=logger, auth_required=False), db_path
 
 
 # ----------------------------------------------------------------------

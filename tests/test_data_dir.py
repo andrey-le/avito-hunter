@@ -217,7 +217,7 @@ def test_web_app_paths() -> None:
         finally:
             conn.close()
         client = TestClient(
-            web_app.create_app(paths=paths, start_scheduler=False)
+            web_app.create_app(paths=paths, start_scheduler=False, auth_required=False)
         )
         response = client.get("/api/scheduler/log?lines=10")
         check(

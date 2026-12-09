@@ -510,7 +510,7 @@ def main() -> int:
     conn = fresh_db()
     configure_telegram(conn, proxy_mode="direct")
     transport, clients = build_fake_transport(conn, ok_script)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     with patch.object(
         telegram_notifier,
         "build_transport",
@@ -543,7 +543,7 @@ def main() -> int:
                        proxy_selected="http://127.0.0.1:8080")
     configure_proxies(conn, "http://127.0.0.1:8080")
     transport, clients = build_fake_transport(conn, ok_script)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     with patch.object(
         telegram_notifier,
         "build_transport",
@@ -618,7 +618,7 @@ def main() -> int:
     # R — settings persist and are validated.
     conn = fresh_db()
     configure_telegram(conn)
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     response = client.put(
         "/api/settings/telegram",
         json={

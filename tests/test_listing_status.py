@@ -144,7 +144,7 @@ def main() -> int:
     )
 
     # C — API exposes the same status.
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
     stats = client.get("/api/stats").json()["events"]
     check(
         "C: API new status",

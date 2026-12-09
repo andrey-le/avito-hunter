@@ -30,7 +30,7 @@ def main() -> int:
         avito_db.init_db(conn)
         avito_db.set_display_timezone(conn, "Asia/Yekaterinburg")
         conn.close()
-        client = TestClient(web_app.create_app(db_path, start_scheduler=False))
+        client = TestClient(web_app.create_app(db_path, start_scheduler=False, auth_required=False))
 
         response = client.get("/api/settings/proxy")
         check("A: defaults", response.status_code == 200, response.text[:200])

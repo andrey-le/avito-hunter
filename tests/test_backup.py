@@ -468,7 +468,7 @@ def test_k_app_after_import() -> None:
         backup_service.import_backup(
             zip_path, PASSWORD, target, tmp / "backups"
         )
-        app = web_app.create_app(target, start_scheduler=False)
+        app = web_app.create_app(target, start_scheduler=False, auth_required=False)
         client = TestClient(app, raise_server_exceptions=False)
         check("K: health 200", client.get("/health").status_code == 200)
         searches = client.get("/api/searches")
@@ -592,7 +592,7 @@ def test_p_web_endpoints() -> None:
         conn = make_db(db_path)
         seed(conn)
         conn.close()
-        app = web_app.create_app(db_path, start_scheduler=False)
+        app = web_app.create_app(db_path, start_scheduler=False, auth_required=False)
         client = TestClient(app, raise_server_exceptions=False)
 
         exported = client.post(

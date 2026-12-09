@@ -554,7 +554,7 @@ def test_r_api_log_tail() -> None:
     original = web_app.SCHEDULER_LOG
     web_app.SCHEDULER_LOG = log_path
     try:
-        app = web_app.create_app(db_path)
+        app = web_app.create_app(db_path, auth_required=False)
         with TestClient(app) as client:
             response = client.get("/api/scheduler/log")
             check("R: default 200", response.status_code == 200, response.text)

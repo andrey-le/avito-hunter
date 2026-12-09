@@ -124,7 +124,7 @@ def prepare_db() -> None:
 
 def main() -> int:
     prepare_db()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(
         app, host="127.0.0.1", port=PORT, log_level="warning"
     )

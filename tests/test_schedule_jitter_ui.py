@@ -39,7 +39,7 @@ def main() -> int:
         conn = avito_db.connect(db_path)
         avito_db.init_db(conn)
         conn.close()
-        app = web_app.create_app(db_path, start_scheduler=False)
+        app = web_app.create_app(db_path, start_scheduler=False, auth_required=False)
         config = uvicorn.Config(
             app, host="127.0.0.1", port=PORT, log_level="warning"
         )

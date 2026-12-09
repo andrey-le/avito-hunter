@@ -149,7 +149,7 @@ def save_and_wait(page, selector: str, url_part: str) -> None:
 
 def test_a_sections() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/settings")
     check("A: settings 200", response.status_code == 200, response.text[:200])
     html = response.text
@@ -184,7 +184,7 @@ def test_a_sections() -> None:
         check(f"A: element {element}", f'id="{element}"' in html)
     check(
         "A: nav items",
-        html.count('class="settings-nav-item') == 9,
+        html.count('class="settings-nav-item') == 10,
         str(html.count('class="settings-nav-item')),
     )
     check("A: mobile select", 'id="settings-section-select"' in html)
@@ -192,7 +192,7 @@ def test_a_sections() -> None:
 
 def test_b_secrets() -> None:
     prepare_db()
-    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False))
+    client = TestClient(web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False))
     response = client.get("/settings")
     check("B: no AI key in HTML", AI_KEY not in response.text, "secret leaked")
     check("B: no Telegram token in HTML", TG_TOKEN not in response.text, "secret leaked")
@@ -226,13 +226,13 @@ def test_c_ui_sections(browser) -> None:
         page.inner_text("#settings-telegram-state"),
     )
     check(
-        "C: nine nav items",
-        page.locator(".settings-nav-item").count() == 9,
+        "C: ten nav items",
+        page.locator(".settings-nav-item").count() == 10,
         str(page.locator(".settings-nav-item").count()),
     )
     check(
-        "C: nine sections",
-        page.locator(".settings-section").count() == 9,
+        "C: ten sections",
+        page.locator(".settings-section").count() == 10,
         str(page.locator(".settings-section").count()),
     )
     check(
@@ -640,7 +640,7 @@ def main() -> int:
     test_b_secrets()
 
     prepare_db()
-    app = web_app.create_app(DB_PATH, start_scheduler=False)
+    app = web_app.create_app(DB_PATH, start_scheduler=False, auth_required=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)

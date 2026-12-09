@@ -411,11 +411,22 @@ function toast(message, isError = false) {
   el._timer = setTimeout(() => el.classList.add("hidden"), 4000);
 }
 
+function csrfToken() {
+  const match = document.cookie.match(/(?:^|; )ah_csrf=([^;]*)/);
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const method = (options.method || "GET").toUpperCase();
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (method !== "GET" && method !== "HEAD") {
+    headers["X-CSRF-Token"] = csrfToken();
+  }
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 401) {
+    window.location.replace("/login");
+    throw new Error("Требуется вход");
+  }
   if (!response.ok) {
     let detail = response.statusText;
     try {
@@ -3646,10 +3657,213 @@ function bindCommon() {
   });
 }
 
+function bindAuth() {
+  $("#logout-button")?.addEventListener("click", async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch (_) {}
+    window.location.replace("/login");
+  });
+  $("#logout-all-button")?.addEventListener("click", async () => {
+    if (!confirm("Выйти на всех устройствах? Текущая сессия тоже будет закрыта.")) {
+      return;
+    }
+    try {
+      await api("/api/auth/logout-all", { method: "POST" });
+    } catch (_) {}
+    window.location.replace("/login");
+  });
+  $("#change-password-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const status = $("#change-password-status");
+    const current = $("#current-password").value;
+    const next = $("#new-password").value;
+    const repeat = $("#confirm-password").value;
+    if (next.length < 8) {
+      status.textContent = "Пароль должен быть не короче 8 символов.";
+      return;
+    }
+    if (next !== repeat) {
+      status.textContent = "Пароли не совпадают.";
+      return;
+    }
+    try {
+      await api("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: current, new_password: next }),
+      });
+      status.textContent = "Пароль изменён. Остальные сессии отозваны.";
+      $("#change-password-form").reset();
+    } catch (error) {
+      status.textContent = `Ошибка: ${error.message}`;
+    }
+  });
+}
+
+const STEALTH_RESULT_LABELS = {
+  matches: "Применено",
+  consistent: "Применено",
+  inconsistent: "Ошибка",
+  not_applied: "Не применено",
+  not_verifiable: "Не удалось проверить",
+};
+
+function stealthResultBadge(result) {
+  const label = STEALTH_RESULT_LABELS[result] || "Нет данных";
+  const cls = result === "matches" || result === "consistent"
+    ? "ok"
+    : result === "inconsistent"
+      ? "danger"
+      : result === "not_applied"
+        ? "warn"
+        : "muted";
+  return `<span class="badge ${cls}">${escapeHtml(label)}</span>`;
+}
+
+function stealthValue(value) {
+  if (value === null || value === undefined) return "Не собрано";
+  if (typeof value === "object") return escapeHtml(JSON.stringify(value));
+  return escapeHtml(String(value));
+}
+
+function renderStealth(root, data) {
+  if (!data || !data.available) {
+    root.innerHTML = `<p class="muted">Нет данных: диагностический запуск ещё не выполнялся.</p>`;
+    return;
+  }
+  const stealth = data.stealth || {};
+  const profile = stealth.profile || {};
+  const verification = data.stealth_verification || {};
+  const checks = verification.checks || [];
+  const components = stealth.components || [];
+  const enabled = components.filter((item) => item.enabled === true);
+  const disabled = components.filter((item) => item.enabled === false);
+  const runAt = data.mtime ? fmtDate(data.mtime) : "—";
+  const validation = profile.validation || {};
+
+  const profileRows = [
+    ["Профиль", `${profile.id || "—"} / ${profile.version || "—"}`],
+    ["playwright-stealth", stealth.package_version || "—"],
+    ["Платформа", `${profile.platform || "—"} / ${profile.arch || "—"}`],
+    ["Диагностический запуск", runAt],
+    ["Валидация профиля", validation.status || "—"],
+  ]
+    .map(
+      ([label, value]) =>
+        `<div class="stealth-meta-item"><span class="label">${escapeHtml(label)}</span><span class="value">${escapeHtml(String(value))}</span></div>`
+    )
+    .join("");
+
+  const checkRows = checks.length
+    ? checks
+        .map(
+          (item) => `
+        <tr>
+          <td>${escapeHtml(item.component || "—")}</td>
+          <td>${escapeHtml(item.property || "—")}</td>
+          <td>Не собрано</td>
+          <td>${stealthValue(item.expected)}</td>
+          <td>${stealthValue(item.observed)}</td>
+          <td>${stealthResultBadge(item.result)}</td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" class="muted">Проверки не выполнялись.</td></tr>`;
+
+  const activeRows = enabled.length
+    ? enabled
+        .map(
+          (item) => `
+        <tr>
+          <td>${escapeHtml(item.name)}</td>
+          <td>${escapeHtml(item.script || "—")}</td>
+          <td>${item.applied ? "да" : "нет"}</td>
+          <td>${escapeHtml((item.applied_via || []).join(", ") || "—")}</td>
+          <td>${item.verified === true ? "подтверждено" : item.verified === false ? "не подтверждено" : "не проверено"}</td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="5" class="muted">Включённых компонентов нет.</td></tr>`;
+
+  const disabledRows = disabled.length
+    ? disabled
+        .map(
+          (item) => `
+        <tr>
+          <td>${escapeHtml(item.name)}</td>
+          <td>${escapeHtml(item.script || "—")}</td>
+          <td>${escapeHtml(item.initialization_status || "—")}</td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="3" class="muted">Отключённых компонентов нет.</td></tr>`;
+
+  root.innerHTML = `
+    <div class="stealth-meta">${profileRows}</div>
+    <h3>Изменённые значения</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Параметр</th>
+            <th>Свойство</th>
+            <th>Исходное</th>
+            <th>Задано Stealth</th>
+            <th>Фактическое</th>
+            <th>Результат</th>
+          </tr>
+        </thead>
+        <tbody>${checkRows}</tbody>
+      </table>
+    </div>
+    <h3>Активные компоненты</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Компонент</th>
+            <th>Скрипт</th>
+            <th>Применён</th>
+            <th>Способ</th>
+            <th>Проверка</th>
+          </tr>
+        </thead>
+        <tbody>${activeRows}</tbody>
+      </table>
+    </div>
+    <details class="stealth-disabled">
+      <summary>Отключённые компоненты (${disabled.length})</summary>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Компонент</th><th>Скрипт</th><th>Статус</th></tr></thead>
+          <tbody>${disabledRows}</tbody>
+        </table>
+      </div>
+    </details>
+    <p class="muted">
+      Исходное значение до Stealth не собирается: init script активен с первого
+      документа, поэтому baseline требует отдельного контекста.
+    </p>
+  `;
+}
+
+async function loadStealth() {
+  const root = $("#stealth-content");
+  if (!root) return;
+  try {
+    const data = await api("/api/stealth/latest");
+    renderStealth(root, data);
+  } catch (error) {
+    root.innerHTML = `<p class="muted">Не удалось загрузить диагностику: ${escapeHtml(error.message)}</p>`;
+  }
+}
+
 async function init() {
   initTheme();
   initSidebar();
   bindCommon();
+  bindAuth();
+  $("#stealth-refresh")?.addEventListener("click", () => loadStealth());
   loadSidebarStatus().catch(() => {});
   if (page !== "dashboard") {
     // On the dashboard the 20s refresh already updates the sidebar status
@@ -3662,7 +3876,7 @@ async function init() {
     if (page === "dashboard") await loadDashboard();
     if (page === "searches") { await loadAIProfiles(); await loadSearches(); }
     if (page === "listings") { await loadSearches(); await loadListings(1); }
-    if (page === "scheduler") { await loadScheduler(); await loadManualState(); }
+    if (page === "scheduler") { await loadScheduler(); await loadManualState(); await loadStealth(); }
     if (page === "history") { await loadSearches(); await loadScans(1); }
     if (page === "settings") { initSettingsNav(); await loadTelegram(); await loadTimezone(); await loadAI(); await loadAIAuto(); await loadStorageSettings(); await loadBrowserSettings(); await loadScheduleJitter(); await loadProxySettings(); await loadMaintenance(); await loadBackupEvents(); }
     if (page === "ai_profiles") { await loadAIProfiles(); await loadAIProviderState(); await loadAIStats(); }

@@ -106,7 +106,7 @@ def profile_payload(**overrides) -> dict:
 
 def main() -> int:
     fresh_db()
-    client = TestClient(web_app.create_app(DB_PATH))
+    client = TestClient(web_app.create_app(DB_PATH, auth_required=False))
 
     # A — profile CRUD.
     response = client.post("/api/ai/profiles", json=profile_payload())
