@@ -73,11 +73,18 @@ AI_LOGGER = logging.getLogger("avito_ai")
 
 
 def _static_version() -> str:
-    """Return a cache-busting version for the static assets."""
-    try:
-        return str(int((STATIC_DIR / "js" / "app.js").stat().st_mtime))
-    except OSError:
-        return "0"
+    """Return a cache-busting version for the static assets.
+
+    Both the script and the stylesheet are hashed by mtime: changing only the
+    CSS must invalidate the browser cache too.
+    """
+    latest = 0
+    for relative in ("js/app.js", "css/style.css"):
+        try:
+            latest = max(latest, int((STATIC_DIR / relative).stat().st_mtime))
+        except OSError:
+            continue
+    return str(latest)
 
 
 class SearchCreate(BaseModel):

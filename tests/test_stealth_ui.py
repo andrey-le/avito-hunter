@@ -142,7 +142,21 @@ def main() -> int:
                 check("A: profile version", "1.0.0" in text)
                 check("A: package version", "2.0.3" in text)
                 check("A: platform", "windows" in text and "x86_64" in text)
-                check("A: run time", "Диагностический запуск" in text)
+                check(
+                    "A: run time",
+                    "диагностический запуск" in text.lower(),
+                    text[:200],
+                )
+
+                item = page.locator(".stealth-meta-item").first
+                label_box = item.locator(".label").bounding_box()
+                value_box = item.locator(".value").bounding_box()
+                check(
+                    "A: label above value",
+                    bool(label_box and value_box)
+                    and value_box["y"] >= label_box["y"] + label_box["height"] - 1,
+                    f"{label_box} / {value_box}",
+                )
 
                 check(
                     "B: changed values table",

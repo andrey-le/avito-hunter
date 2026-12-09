@@ -2340,3 +2340,52 @@ a.dashboard-stat:hover {
   opacity: 0.6;
   cursor: progress;
 }
+
+/* ==========================================================================
+   Stealth changes block (scheduler page)
+   ========================================================================== */
+.stealth-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.stealth-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 160px;
+}
+
+.stealth-meta-item .label {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.stealth-meta-item .value {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+#stealth-content h3 {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-md);
+}
+
+.stealth-disabled {
+  margin-top: var(--space-3);
+}
+
+.stealth-disabled summary {
+  margin-bottom: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.stealth-disabled summary:hover {
+  color: var(--text-primary);
+}
