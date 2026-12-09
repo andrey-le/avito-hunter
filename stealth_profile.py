@@ -62,13 +62,13 @@ COMMON_PARAMETERS: dict[str, Any] = {
 #: Platform-specific values.  ``None`` means "leave the native value alone".
 PLATFORM_OVERRIDES: dict[str, dict[str, Any]] = {
     "windows": {
-        "navigator_platform_override": "Win32",
+        "navigator_platform_override": None,
         "webgl_vendor_override": "Intel Inc.",
         "webgl_renderer_override": "Intel Iris OpenGL Engine",
     },
     "linux": {
         # Never present Linux as Windows.
-        "navigator_platform_override": "Win32",
+        #"navigator_platform_override": "Win32",
         # Native WebGL: the reference Intel pair belongs to the Windows host.
         "webgl_vendor_override": "Intel Inc.",
         "webgl_renderer_override": "Intel Iris OpenGL Engine",
@@ -78,7 +78,7 @@ PLATFORM_OVERRIDES: dict[str, dict[str, Any]] = {
 #: Components that only make sense when the platform override is set.
 PLATFORM_COMPONENTS: dict[str, dict[str, bool]] = {
     "windows": {"navigator_platform": True, "webgl_vendor": True},
-    "linux": {"navigator_platform": True, "webgl_vendor": False},
+    "linux": {"navigator_platform": True, "webgl_vendor": True},
 }
 
 #: What the Windows reference run actually measured.  Reference data, not
