@@ -817,6 +817,21 @@ def visible_mode_supported() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
+def resolve_headless(requested_headless: bool) -> tuple[bool, bool]:
+    """Resolve the effective headless flag for this run.
+
+    Visible mode needs a graphical session on Linux.  When it is requested
+    without one, fall back to headless instead of failing the whole run: a
+    database moved from a headless host (router, container, server) must not
+    stop collection on a machine that cannot open a window.
+
+    Returns ``(headless, fell_back)``.
+    """
+    if requested_headless or visible_mode_supported():
+        return requested_headless, False
+    return True, True
+
+
 def wait_for_manual_action(action_file: Path, timeout_seconds: int) -> str:
     """Wait for ``continue`` or ``cancel`` from the Web UI.
 
@@ -1983,7 +1998,20 @@ def main() -> int:
     results_dir = Path(args.results_dir).resolve()
     diagnostics_dir = Path(args.diagnostics_dir).resolve()
     browser_path = args.browser_path or find_browser()
-    headless = not args.show_browser
+    headless, visible_fallback = resolve_headless(not args.show_browser)
+    if visible_fallback:
+        # Видимый режим запрошен, но графической сессии нет.  Раньше сбор
+        # падал с кодом 7 и мониторинг останавливался; теперь откатываемся
+        # в headless, чтобы перенос базы между машинами не ломал сбор.
+        print(
+            "Предупреждение: видимый режим недоступен без графического "
+            "дисплея (DISPLAY или WAYLAND_DISPLAY); сбор продолжится "
+            "в headless.",
+            file=sys.stderr,
+        )
+        run_logger.warning(
+            "stage=visible_fallback reason=no_display headless=True"
+        )
     run_logger.info(
         "stage=params search_id=%s url=%s max_pages=%s headless=%s "
         "timeout_ms=%s wait_ms=%s proxy_index=%s",
@@ -1995,15 +2023,6 @@ def main() -> int:
         args.wait_ms,
         args.proxy_index,
     )
-
-    if not headless and not visible_mode_supported():
-        print(
-            "Ошибка: видимый режим требует графический дисплей "
-            "(DISPLAY или WAYLAND_DISPLAY). Запустите с графической "
-            "сессией или отключите видимый режим.",
-            file=sys.stderr,
-        )
-        return 7
 
     db_path = Path(args.db_path).resolve()
     manual_action_file = (

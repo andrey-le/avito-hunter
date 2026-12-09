@@ -437,6 +437,32 @@ def test_k_visible_support() -> None:
 
 
 # ----------------------------------------------------------------------
+# K2 — visible mode without a display falls back to headless
+# ----------------------------------------------------------------------
+def test_k2_headless_fallback() -> None:
+    with patch.object(public_search_probe.sys, "platform", "linux"):
+        with patch.dict(os.environ, {}, clear=True):
+            check(
+                "K2: no display falls back",
+                public_search_probe.resolve_headless(False) == (True, True),
+            )
+            check(
+                "K2: headless stays headless",
+                public_search_probe.resolve_headless(True) == (True, False),
+            )
+        with patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True):
+            check(
+                "K2: display keeps visible",
+                public_search_probe.resolve_headless(False) == (False, False),
+            )
+    with patch.object(public_search_probe.sys, "platform", "win32"):
+        check(
+            "K2: windows keeps visible",
+            public_search_probe.resolve_headless(False) == (False, False),
+        )
+
+
+# ----------------------------------------------------------------------
 # L — UI markup
 # ----------------------------------------------------------------------
 def test_l_markup() -> None:
@@ -650,6 +676,7 @@ def main() -> int:
     test_i_classify()
     test_j_pause()
     test_k_visible_support()
+    test_k2_headless_fallback()
     test_l_markup()
     test_m_browser()
     test_n_old_settings()
