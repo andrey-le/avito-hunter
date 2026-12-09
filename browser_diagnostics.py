@@ -262,6 +262,8 @@ class SuperDebugSession:
         self._fingerprint_collected = False
         self._main_request_headers: dict[str, str] = {}
         self._launch_args: list[str] = []
+        # Super-Debug 2: Stealth diagnostics (optional, never required).
+        self.stealth_probe: Any | None = None
 
     # -- environment ---------------------------------------------------
     def log_environment(
@@ -1012,6 +1014,23 @@ class SuperDebugSession:
         )
 
     # -- snapshots -----------------------------------------------------
+    def set_stealth_probe(self, probe: Any) -> None:
+        """Attach the Super-Debug 2 Stealth probe (diagnostic only)."""
+        self.stealth_probe = probe
+
+    def collect_stealth_state(self, page: Any, stage: str) -> dict[str, Any]:
+        """Measure the browser state for the Stealth section; never raises."""
+        if self.stealth_probe is None:
+            return {}
+        try:
+            result = self.stealth_probe.collect_state(page, stage)
+            if stage == "after_goto":
+                self.stealth_probe.mark("first_navigation")
+            return result
+        except Exception as exc:  # diagnostics must not break collection
+            self.logger.warning("super_debug stealth state failed: %s", exc)
+            return {}
+
     def collect_fingerprint(
         self, page: Any, stage: str = "after_goto"
     ) -> dict[str, Any]:
@@ -1034,6 +1053,13 @@ class SuperDebugSession:
         self.environment = browser_fingerprint.merge_environment(
             self.environment, fingerprint, self._launch_args
         )
+        if self.stealth_probe is not None:
+            try:
+                self.stealth_probe.mark("fingerprint_collected")
+            except Exception as exc:
+                self.logger.warning(
+                    "super_debug stealth fingerprint mark failed: %s", exc
+                )
         self.logger.info(
             "super_debug fingerprint collected stage=%s errors=%s",
             stage,
@@ -1364,6 +1390,53 @@ class SuperDebugSession:
         )
         return summary
 
+    def _stealth_payload(self) -> dict[str, Any]:
+        """Return the ``stealth`` section; a probe failure is contained here."""
+        if self.stealth_probe is None:
+            return {
+                "available": False,
+                "enabled": False,
+                "initialization_status": "disabled",
+                "initialization_error": None,
+                "components": [],
+                "scripts": [],
+                "lifecycle": [],
+                "registered_scripts": [],
+                "errors": [],
+            }
+        try:
+            return self.stealth_probe.build()
+        except Exception as exc:
+            self.logger.warning("super_debug stealth payload failed: %s", exc)
+            return {
+                "available": False,
+                "enabled": False,
+                "initialization_status": "failed",
+                "initialization_error": str(exc),
+                "components": [],
+                "scripts": [],
+                "lifecycle": [],
+                "registered_scripts": [],
+                "errors": [],
+            }
+
+    def _stealth_verification(self) -> dict[str, Any]:
+        """Return the ``stealth_verification`` section; never raises."""
+        if self.stealth_probe is None:
+            return {"status": "disabled", "checks": [], "observations": {}}
+        try:
+            return self.stealth_probe.verification()
+        except Exception as exc:
+            self.logger.warning(
+                "super_debug stealth verification failed: %s", exc
+            )
+            return {
+                "status": "unknown",
+                "checks": [],
+                "observations": {},
+                "error": str(exc),
+            }
+
     def diagnostics_payload(self) -> dict[str, Any]:
         """Return a bounded JSON-serializable payload for the diagnostics dir."""
         return {
@@ -1372,6 +1445,8 @@ class SuperDebugSession:
             "search_name": self.search_name,
             "source": self.source,
             "environment": self.environment,
+            "stealth": self._stealth_payload(),
+            "stealth_verification": self._stealth_verification(),
             "browser_fingerprint": self.browser_fingerprint,
             "summary": self.summary(),
             "navigation_summary": self.navigation_summary(),

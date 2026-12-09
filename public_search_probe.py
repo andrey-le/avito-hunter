@@ -42,6 +42,7 @@ import app_time
 import browser_diagnostics
 import log_context
 import proxy_manager
+import stealth_diagnostics
 from block_detection import classify_block
 
 
@@ -1347,6 +1348,7 @@ def collect_page(
         )
         if session is not None:
             session.snapshot(page, "after_goto")
+            session.collect_stealth_state(page, "after_goto")
 
         try:
             page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 20000))
@@ -2141,9 +2143,22 @@ def main() -> int:
             "super_debug enabled search_id=%s source=%s", search_id, source
         )
 
+    stealth_probe = None
+    if super_debug_session is not None:
+        # Super-Debug 2: the probe only observes; it never changes Stealth.
+        stealth_probe = stealth_diagnostics.StealthProbe(run_logger, enabled=True)
+        stealth_probe.detect()
+        super_debug_session.set_stealth_probe(stealth_probe)
+
     try:
         run_logger.info("stage=playwright_prepare")
-        with Stealth().use_sync(sync_playwright()) as pw:
+        stealth = Stealth()
+        if stealth_probe is not None:
+            stealth_probe.attach(stealth)
+            stealth_probe.mark("playwright_prepare")
+        with stealth.use_sync(sync_playwright()) as pw:
+            if stealth_probe is not None:
+                stealth_probe.mark("playwright_started")
             launch_kwargs = browser_launch_kwargs(headless, browser_path)
 
             browser = None
@@ -2169,11 +2184,18 @@ def main() -> int:
                         return 7
                     raise
                 run_logger.info("stage=browser_launched")
+                if stealth_probe is not None:
+                    stealth_probe.mark("browser_launched")
                 context_kwargs = browser_context_kwargs(
                     args.user_agent, proxy_entry
                 )
                 context = browser.new_context(**context_kwargs)
+                if stealth_probe is not None:
+                    stealth_probe.mark("context_created")
                 page = context.new_page()
+                if stealth_probe is not None:
+                    stealth_probe.mark("page_created")
+                    stealth_probe.collect_state(page, "before_navigation")
                 page.set_default_timeout(args.timeout_ms)
                 run_logger.info("stage=page_created")
                 try:
