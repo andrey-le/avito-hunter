@@ -9,11 +9,14 @@ adapter and validates the fixed JSON result.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from typing import Any
 
 import ai_provider
+
+LOGGER = logging.getLogger("avito_ai")
 
 ANALYSIS_SCHEMA_VERSION = "1.0"
 
@@ -149,15 +152,19 @@ def _string_list(value: Any, field: str) -> list[str]:
 
 
 _SCORE_SUFFIX_RE = re.compile(
-    r"^\s*(\d{1,3})\s*(?:/\s*100|%|из\s*100|балл)", re.IGNORECASE
+    r"^\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:/\s*100|%|из\s*100|балл)",
+    re.IGNORECASE,
 )
+_SCORE_ANY_RE = re.compile(r"(\d{1,3}(?:[.,]\d+)?)")
 
 
 def _score_number(value: Any) -> float | None:
     """Parse a numeric score from an int, float or string.
 
-    A score written as "48/100", "48 %" or "48 баллов" is accepted too: the
-    model sometimes echoes the scale from the prompt.
+    The model is asked for an integer, but real answers vary: ``48.5``,
+    ``"48,5"``, ``"48.5/100"``, ``"48.5 %"``, ``"≈48"``.  All of them carry a
+    usable number, so the parser accepts them instead of rejecting the whole
+    analysis.
     """
     if isinstance(value, bool):
         return None
@@ -168,12 +175,16 @@ def _score_number(value: Any) -> float | None:
         if not text:
             return None
         try:
-            number = float(text)
+            number = float(text.replace(",", "."))
         except ValueError:
             match = _SCORE_SUFFIX_RE.match(text)
-            if match is None:
-                return None
-            return float(match.group(1))
+            if match is not None:
+                number = float(match.group(1).replace(",", "."))
+            else:
+                match = _SCORE_ANY_RE.search(text)
+                if match is None:
+                    return None
+                number = float(match.group(1).replace(",", "."))
     else:
         return None
     return number if math.isfinite(number) else None
@@ -199,6 +210,18 @@ def _truncate_score(value: Any) -> int | None:
     return int(number)
 
 
+def _score_from_verdict(verdict: str) -> int:
+    """Derive a score from the verdict when the model gave no usable number.
+
+    The score is used for sorting and filtering, so losing the whole analysis
+    because one field is missing is worse than deriving a consistent value.
+    """
+    if verdict == "insufficient_data":
+        return 0
+    low, high = SCORE_BANDS[verdict]
+    return int((low + high) // 2)
+
+
 def _short_repr(value: Any, limit: int = 40) -> str:
     """Return a short, log-safe representation of an invalid value."""
     text = repr(value)
@@ -211,20 +234,61 @@ def validate_analysis_result(data: Any) -> dict[str, Any]:
         raise AnalysisValidationError("Ответ AI должен быть JSON-объектом")
 
     raw_score = data.get("score")
-    score = _coerce_score(raw_score)
-    if score is None:
-        raise AnalysisValidationError(
-            "score должен быть целым числом 0–100 "
-            f"(получено: {_short_repr(raw_score)})"
-        )
-    if not 0 <= score <= 100:
-        raise AnalysisValidationError("score должен быть в диапазоне 0–100")
-
     verdict = data.get("verdict")
     if verdict not in VERDICTS:
         raise AnalysisValidationError(
             f"verdict должен быть одним из: {', '.join(VERDICTS)}"
         )
+
+    score = _coerce_score(raw_score)
+    if score is None:
+        # No usable number at all: keep the analysis and derive a score that
+        # matches the verdict instead of rejecting the whole response.
+        score = _score_from_verdict(verdict)
+        LOGGER.warning(
+            "ai score is not numeric (%s), derived from verdict %s: %s",
+            _short_repr(raw_score),
+            verdict,
+            score,
+        )
+    score = max(0, min(100, score))
+
+    if verdict != "insufficient_data":
+        low, high = SCORE_BANDS[verdict]
+        if not low <= score <= high:
+            # Rounding a fractional score can cross the verdict band edge
+            # (79.5 -> 80).  Keep the model's verdict and use the integer part
+            # when it stays inside the band.
+            truncated = _truncate_score(raw_score)
+            if truncated is not None and low <= truncated <= high:
+                score = truncated
+            else:
+                clamped = min(max(score, low), high)
+                if abs(score - clamped) <= 2:
+                    # A near miss: keep the verdict, nudge the score into it.
+                    LOGGER.warning(
+                        "ai score %s is outside verdict %s band %s-%s, "
+                        "clamped to %s",
+                        score,
+                        verdict,
+                        low,
+                        high,
+                        clamped,
+                    )
+                    score = clamped
+                else:
+                    # A gross mismatch: the number is the primary signal, so
+                    # keep it and relabel the verdict instead of losing either.
+                    derived = score_band(score)
+                    if derived is not None:
+                        LOGGER.warning(
+                            "ai score %s contradicts verdict %s, "
+                            "verdict changed to %s",
+                            score,
+                            verdict,
+                            derived,
+                        )
+                        verdict = derived
 
     summary = data.get("summary")
     if not isinstance(summary, str) or not summary.strip():
@@ -257,20 +321,6 @@ def validate_analysis_result(data: Any) -> dict[str, Any]:
             raise AnalysisValidationError(
                 "Для insufficient_data unknown_factors не должен быть пустым"
             )
-    else:
-        low, high = SCORE_BANDS[verdict]
-        if not low <= score <= high:
-            # Rounding a fractional score can cross the verdict band edge
-            # (79.5 -> 80).  Keep the model's verdict and use the integer part
-            # when it stays inside the band; a real mismatch is still rejected.
-            truncated = _truncate_score(raw_score)
-            if truncated is not None and low <= truncated <= high:
-                score = truncated
-            else:
-                raise AnalysisValidationError(
-                    f"score {score} не соответствует verdict {verdict} "
-                    f"(ожидается {low}–{high})"
-                )
 
     return {
         "schema_version": ANALYSIS_SCHEMA_VERSION,

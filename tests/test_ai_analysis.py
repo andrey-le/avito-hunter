@@ -47,14 +47,16 @@ def main() -> int:
     check("A: verdict", result["verdict"] == "priority")
     check("A: evidence", result["evidence"] == ["В описании указан MediaTek Filogic"])
 
-    # B — score/verdict mismatch.
-    try:
-        ai_analysis.validate_analysis_result(
-            valid_result(score=50, verdict="priority")
-        )
-        check("B: mismatch rejected", False)
-    except ai_analysis.AnalysisValidationError as exc:
-        check("B: mismatch rejected", "не соответствует" in str(exc), str(exc))
+    # B — score/verdict mismatch is resolved, not rejected: the number is kept
+    # and the verdict is relabelled from the score band.
+    result = ai_analysis.validate_analysis_result(
+        valid_result(score=50, verdict="priority")
+    )
+    check(
+        "B: mismatch resolved",
+        result["score"] == 50 and result["verdict"] == "questionable",
+        f"{result['score']} / {result['verdict']}",
+    )
 
     # C — insufficient_data with any score and low confidence.
     result = ai_analysis.validate_analysis_result(
@@ -101,13 +103,24 @@ def main() -> int:
     except ai_analysis.AnalysisValidationError:
         check("F: invalid verdict rejected", True)
 
-    # G — score range and numeric coercion.
-    for score in (-1, 101, True, "abc"):
-        try:
-            ai_analysis.validate_analysis_result(valid_result(score=score))
-            check(f"G: score {score!r} rejected", False)
-        except ai_analysis.AnalysisValidationError:
-            check(f"G: score {score!r} rejected", True)
+    # G — a score is never lost: out-of-range numbers are clamped, non-numeric
+    # values are derived from the verdict.
+    for score, expected_score, expected_verdict in (
+        (-1, 0, "uninteresting"),
+        (101, 100, "priority"),
+        (True, 90, "priority"),
+        ("abc", 90, "priority"),
+    ):
+        result = ai_analysis.validate_analysis_result(
+            valid_result(score=score)
+        )
+        check(
+            f"G: score {score!r} recovered",
+            result["score"] == expected_score
+            and result["verdict"] == expected_verdict
+            and isinstance(result["score"], int),
+            f"{result['score']} / {result['verdict']}",
+        )
     for score, verdict, expected in (
         (75.0, "interesting", 75),
         ("85", "priority", 85),
@@ -139,20 +152,50 @@ def main() -> int:
             str(result["score"]),
         )
 
-    # G3 — the validation error names the offending value.
-    try:
-        ai_analysis.validate_analysis_result(valid_result(score="нет данных"))
-        check("G3: invalid score rejected", False)
-    except ai_analysis.AnalysisValidationError as exc:
+    # G3 — comma decimal and a fractional value before the suffix.
+    for score, expected in (("48,5", 49), ("48.5/100", 49), ("48.5 %", 49)):
+        result = ai_analysis.validate_analysis_result(
+            valid_result(score=score, verdict="questionable")
+        )
         check(
-            "G3: error names the value",
-            "получено" in str(exc) and "нет данных" in str(exc),
-            str(exc),
+            f"G3: score {score!r} parsed",
+            result["score"] == expected,
+            str(result["score"]),
         )
 
-    # H — missing fields.
+    # G4 — a near miss is clamped into the verdict band.
+    result = ai_analysis.validate_analysis_result(
+        valid_result(score=60.4, verdict="questionable")
+    )
+    check(
+        "G4: near miss clamped",
+        result["score"] == 59 and result["verdict"] == "questionable",
+        f"{result['score']} / {result['verdict']}",
+    )
+
+    # G5 — a gross mismatch keeps the number and relabels the verdict.
+    result = ai_analysis.validate_analysis_result(
+        valid_result(score=20, verdict="priority")
+    )
+    check(
+        "G5: gross mismatch keeps score",
+        result["score"] == 20 and result["verdict"] == "uninteresting",
+        f"{result['score']} / {result['verdict']}",
+    )
+
+    # G6 — a missing score is derived from the verdict.
+    data = valid_result()
+    data.pop("score")
+    result = ai_analysis.validate_analysis_result(data)
+    check(
+        "G6: missing score derived",
+        result["score"] == 90 and result["verdict"] == "priority",
+        str(result["score"]),
+    )
+
+    # H — missing fields.  A missing score is derived from the verdict (G6),
+    # every other required field is still rejected.
     for field in (
-        "score",
         "verdict",
         "summary",
         "positive_factors",

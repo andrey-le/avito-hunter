@@ -316,6 +316,13 @@ def test_b_populated() -> None:
 
 def test_c_timezone() -> None:
     prepare_db(populated=False)
+    # A fixed calendar date would fall out of the 30-day window over time, so
+    # the boundary instant is derived from "yesterday".
+    stamp = (datetime.now(timezone.utc) - timedelta(days=1)).replace(
+        hour=19, minute=30, second=0, microsecond=0
+    )
+    moscow_day = stamp.date().isoformat()
+    yekaterinburg_day = (stamp + timedelta(hours=5)).date().isoformat()
     conn = avito_db.connect(DB_PATH)
     try:
         avito_db.set_display_timezone(conn, "Europe/Moscow")
@@ -323,7 +330,7 @@ def test_c_timezone() -> None:
             conn,
             "tz-1",
             "Пограничная дата",
-            "2026-12-02T19:30:00+00:00",
+            stamp.isoformat(),
         )
         moscow = avito_db.get_dashboard_chart(conn, 30)
         avito_db.set_display_timezone(conn, "Asia/Yekaterinburg")
@@ -336,13 +343,13 @@ def test_c_timezone() -> None:
     }
     check(
         "C: Moscow day",
-        moscow_points.get("2026-12-02") == 1,
-        str(moscow_points.get("2026-12-02")),
+        moscow_points.get(moscow_day) == 1,
+        str(moscow_points.get(moscow_day)),
     )
     check(
         "C: Yekaterinburg day",
-        yekaterinburg_points.get("2026-12-03") == 1,
-        str(yekaterinburg_points.get("2026-12-03")),
+        yekaterinburg_points.get(yekaterinburg_day) == 1,
+        str(yekaterinburg_points.get(yekaterinburg_day)),
     )
     check(
         "C: timezone name",
@@ -394,7 +401,14 @@ def test_f_chart_empty_days() -> None:
     prepare_db(populated=False)
     conn = avito_db.connect(DB_PATH)
     try:
-        add_listing(conn, "chart-1", "Один день", "2026-12-03T10:00:00+00:00")
+        add_listing(
+            conn,
+            "chart-1",
+            "Один день",
+            (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(
+                timespec="seconds"
+            ),
+        )
         chart = avito_db.get_dashboard_chart(conn, 7)
     finally:
         conn.close()
