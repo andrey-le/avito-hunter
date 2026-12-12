@@ -710,6 +710,29 @@ tbody tr:last-child td { border-bottom: 0; }
   .searches-table td.actions { display: flex; flex-wrap: wrap; }
   .searches-table td.actions::before { content: ""; min-width: 0; flex: 0 0 0; }
   .searches-table td.url-cell a { word-break: break-all; }
+  /* The desktop column widths (17%, 22%, ...) must not survive the card
+     layout: otherwise every cell shrinks to a few characters and the text
+     wraps one letter per line. */
+  .searches-table th:nth-child(n),
+  .searches-table td:nth-child(n) { width: 100%; }
+}
+
+@media (max-width: 480px) {
+  /* On narrow phones the 110px label column leaves too little room for the
+     value, so stack the label above the value instead. */
+  .searches-table td { display: block; }
+  .searches-table td::before {
+    display: block;
+    min-width: 0;
+    flex: none;
+    margin-bottom: 2px;
+  }
+  .searches-table td.actions::before { display: none; }
+  .searches-page .listings-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
 }
 
 .url-cell { overflow-wrap: anywhere; word-break: break-word; }
@@ -2025,6 +2048,9 @@ a.dashboard-stat:hover {
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
+  /* Desktop column percentages must not shrink the card cells. */
+  .history-table th:nth-child(n),
+  .history-table td:nth-child(n) { width: 100%; }
 }
 
 @media (max-width: 700px) {

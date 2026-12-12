@@ -172,6 +172,33 @@ def main() -> int:
                         str(metrics),
                     )
 
+                # B2 — mobile card cells use the full row width.
+                for width in (768, 390):
+                    page.set_viewport_size({"width": width, "height": 1000})
+                    page.reload(wait_until="networkidle")
+                    page.wait_for_selector("#searches-table tr")
+                    metrics = page.evaluate(
+                        """() => {
+                          const table = document.querySelector('.searches-table');
+                          const td = table.querySelector('tbody td');
+                          return {
+                            tableWidth: table.getBoundingClientRect().width,
+                            cellWidth: td.getBoundingClientRect().width,
+                            cellHeight: td.getBoundingClientRect().height,
+                          };
+                        }"""
+                    )
+                    check(
+                        f"B2: full-width cell at {width}",
+                        metrics["cellWidth"] >= metrics["tableWidth"] * 0.8,
+                        str(metrics),
+                    )
+                    check(
+                        f"B2: no vertical text at {width}",
+                        metrics["cellHeight"] < 200,
+                        str(metrics),
+                    )
+
                 # C — keyboard focus and activation.
                 page.set_viewport_size({"width": 1440, "height": 1000})
                 page.reload(wait_until="networkidle")
