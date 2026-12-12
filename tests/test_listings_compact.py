@@ -87,6 +87,20 @@ def prepare_db() -> Path:
             new_listings=2,
             errors=[],
         )
+        attempt_id = avito_db.record_ai_analysis_attempt(
+            conn,
+            "list-1",
+            profile_id,
+            1,
+            "m",
+            "ok",
+            prompt_tokens=1000,
+            completion_tokens=200,
+            total_tokens=1200,
+            reasoning_tokens=150,
+            finish_reason="stop",
+            duration_ms=300,
+        )
         avito_db.upsert_ai_analysis(
             conn,
             "list-1",
@@ -107,6 +121,7 @@ def prepare_db() -> Path:
                 "evidence": [],
                 "schema_version": "1.0",
             },
+            attempt_id=attempt_id,
         )
     finally:
         conn.close()
@@ -211,6 +226,19 @@ def test_b_listings() -> None:
                 "danger" in (badges.first.get_attribute("class") or ""),
                 str(badges.first.get_attribute("class")),
             )
+            check(
+                "B: ai tokens header",
+                page.locator("th.col-ai-tokens").count() == 1,
+            )
+            token_row = page.locator("#listings-table tr").filter(
+                has_text="Роутер зарезервированный"
+            )
+            token_cell = token_row.locator(".listing-ai-tokens-cell")
+            check(
+                "B: ai tokens value",
+                token_cell.inner_text().strip() == "1200",
+                token_cell.inner_text(),
+            )
             check("B: no analysis dash", "—" in text, text[:400])
 
             # Detail page: compact dot, no text label.
@@ -297,7 +325,9 @@ def test_c_api() -> None:
         )
         check("C: ai score", by_id["list-1"]["ai_score"] == 3)
         check("C: ai verdict", by_id["list-1"]["ai_verdict"] == "uninteresting")
+        check("C: ai tokens", by_id["list-1"]["ai_tokens"] == 1200)
         check("C: no analysis", by_id["list-2"]["ai_verdict"] is None)
+        check("C: no analysis tokens", by_id["list-2"]["ai_tokens"] is None)
 
 
 def main() -> int:

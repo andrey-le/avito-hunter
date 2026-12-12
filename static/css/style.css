@@ -1810,9 +1810,14 @@ a.dashboard-stat:hover {
 .listings-table .col-search { width: 15%; }
 .listings-table .col-date { width: 13%; }
 .listings-table .col-ai { width: 64px; text-align: right; }
+.listings-table .col-ai-tokens { width: 84px; text-align: right; }
 .listings-table .col-actions { width: 92px; text-align: right; }
 .listings-table .listing-status-cell { text-align: center; }
 .listings-table .listing-title-cell { overflow-wrap: anywhere; }
+.listings-table .listing-ai-tokens-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .listing-title-link { font-weight: 550; }
 .listing-sub {
   color: var(--text-secondary);
@@ -1897,6 +1902,7 @@ a.dashboard-stat:hover {
   }
   .listings-table .listing-ai-cell,
   .listings-table .listing-status-cell { text-align: left; }
+  .listings-table .listing-ai-tokens-cell { text-align: left; }
   .listings-table .listing-date-cell { white-space: normal; }
 }
 

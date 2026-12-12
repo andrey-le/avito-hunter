@@ -1244,6 +1244,7 @@ async function loadListings(pageNumber = 1) {
         <td data-label="Поиск" class="listing-search-cell">${fmt(x.search_names)}</td>
         <td data-label="Обнаружено" class="listing-date-cell">${fmtDateMinute(x.first_seen_at)}</td>
         <td data-label="AI" class="listing-ai-cell">${aiScoreBadge(x)}</td>
+        <td data-label="AI tokens" class="listing-ai-tokens-cell"${x.ai_reasoning_tokens != null ? ` title="reasoning: ${escapeHtml(x.ai_reasoning_tokens)}"` : ""}>${fmt(x.ai_tokens)}</td>
         <td data-label="Действия" class="listing-actions-cell">
           <div class="icon-actions">
             <a class="btn small secondary icon-btn" href="${detailUrl}"
@@ -1259,7 +1260,7 @@ async function loadListings(pageNumber = 1) {
 
   $("#listings-table").innerHTML = rows || `
     <tr class="listings-empty-row">
-      <td colspan="7">
+      <td colspan="8">
         <div class="listings-empty">
           <p>Ничего не найдено</p>
           <button type="button" class="btn secondary small" id="empty-reset-filters">Сбросить фильтры</button>

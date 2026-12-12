@@ -231,7 +231,7 @@ def test_c_column_removed() -> None:
         "triBadge(x.ready_to_ship)" not in js,
         "row cell still present",
     )
-    check("C: colspan is 7", 'colspan="7"' in js, "colspan not updated")
+    check("C: colspan is 8", 'colspan="8"' in js, "colspan not updated")
     check(
         "C: ready filter kept",
         'id="filter-ready"' in html,
@@ -243,8 +243,8 @@ def test_c_column_removed() -> None:
         "detail card must keep the value",
     )
     check(
-        "C: seven header cells",
-        header.count("<th class=") == 7,
+        "C: eight header cells",
+        header.count("<th class=") == 8,
         str(header.count("<th class=")),
     )
 
@@ -387,8 +387,8 @@ def test_f_browser() -> None:
                 str(headers),
             )
             check(
-                "F: seven columns in browser",
-                len(headers) == 7,
+                "F: eight columns in browser",
+                len(headers) == 8,
                 str(len(headers)),
             )
             check(

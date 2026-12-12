@@ -4780,12 +4780,15 @@ def list_listings(
                a.confidence AS ai_confidence, a.analyzed_at AS ai_analyzed_at,
                a.profile_id AS ai_profile_id,
                a.profile_version AS ai_profile_version,
-               ap.name AS ai_profile_name
+               ap.name AS ai_profile_name,
+               t.total_tokens AS ai_tokens,
+               t.reasoning_tokens AS ai_reasoning_tokens
         FROM listings l
         LEFT JOIN listing_searches ls ON ls.avito_id = l.avito_id
         LEFT JOIN search_queries sq ON sq.id = ls.search_id
         LEFT JOIN ai_analyses a ON a.listing_id = l.avito_id
         LEFT JOIN ai_profiles ap ON ap.id = a.profile_id
+        LEFT JOIN ai_analysis_attempts t ON t.id = a.attempt_id
         WHERE {where_sql}
         GROUP BY l.avito_id
         ORDER BY {order_by}

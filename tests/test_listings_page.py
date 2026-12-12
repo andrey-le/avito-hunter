@@ -398,10 +398,10 @@ def test_g_ui_layout(browser) -> None:
         page.inner_text("#summary-total"),
     )
     check(
-        "G: seven headers",
+        "G: eight headers",
         page.locator("#listings-table").locator(
             "xpath=ancestor::table"
-        ).locator("th").count() == 7,
+        ).locator("th").count() == 8,
         str(
             page.locator("#listings-table")
             .locator("xpath=ancestor::table")
