@@ -522,6 +522,13 @@ function renderDashboardStats(data) {
       href: "/ai-profiles",
       iconName: "activity",
     },
+    {
+      label: "Токенов за сегодня",
+      value: ai.tokens?.today ?? 0,
+      hint: `всего ${ai.tokens?.total ?? 0}`,
+      href: "/ai-profiles",
+      iconName: "activity",
+    },
   ];
   const root = $("#stats-grid");
   if (root) root.innerHTML = cards.map(dashboardStatCard).join("");
@@ -1309,7 +1316,7 @@ async function loadListingDetail() {
       </div>
       <div class="panel" id="ai-analysis-panel">
         <h2>AI-анализ</h2>
-        ${renderAIAnalysisPanel(data.ai_analysis, profiles, l.avito_id)}
+        ${renderAIAnalysisPanel(data.ai_analysis, profiles, l.avito_id, data.attempts)}
       </div>
       <div class="grid-2">
         <div class="panel"><h2>История цен</h2>${renderHistoryTable(data.price_history, ["observed_at", "price"])}</div>
@@ -1323,7 +1330,7 @@ async function loadListingDetail() {
   }
 }
 
-function renderAIAnalysisPanel(analysis, profiles, avitoId) {
+function renderAIAnalysisPanel(analysis, profiles, avitoId, attempts) {
   const activeProfiles = (profiles || []).filter((p) => p.enabled);
   const profileOptions = activeProfiles.map(
     (p) => `<option value="${p.id}">${escapeHtml(p.name)} (v${p.version})</option>`
@@ -1344,6 +1351,17 @@ function renderAIAnalysisPanel(analysis, profiles, avitoId) {
     return `${controls}<p class="muted">AI-анализ ещё не выполнялся.</p>`;
   }
   const result = analysis.result || {};
+  const tokenRows =
+    analysis.total_tokens != null
+      ? `
+      <div class="item"><div class="label">Токены (вход/выход)</div><div class="value">${fmt(analysis.prompt_tokens)} / ${fmt(analysis.completion_tokens)}</div></div>
+      <div class="item"><div class="label">Всего токенов</div><div class="value">${fmt(analysis.total_tokens)}</div></div>
+      <div class="item"><div class="label">Reasoning</div><div class="value">${fmt(analysis.reasoning_tokens)}</div></div>
+      <div class="item"><div class="label">Кэш</div><div class="value">${fmt(analysis.cached_tokens)}</div></div>
+      <div class="item"><div class="label">finish_reason</div><div class="value">${escapeHtml(analysis.finish_reason || "—")}</div></div>
+      <div class="item"><div class="label">Длительность</div><div class="value">${analysis.duration_ms != null ? `${analysis.duration_ms} мс` : "—"}</div></div>
+    `
+      : "";
   return `
     ${controls}
     <div class="ai-result-grid">
@@ -1353,6 +1371,7 @@ function renderAIAnalysisPanel(analysis, profiles, avitoId) {
       <div class="item"><div class="label">Профиль</div><div class="value">${escapeHtml(analysis.profile_name || "—")} v${escapeHtml(analysis.profile_version ?? "—")}</div></div>
       <div class="item"><div class="label">Модель</div><div class="value">${escapeHtml(analysis.model || "—")}</div></div>
       <div class="item"><div class="label">Проанализировано</div><div class="value">${fmtDate(analysis.analyzed_at)}</div></div>
+      ${tokenRows}
     </div>
     <div class="ai-result-section"><h3>Заключение</h3><p>${escapeHtml(result.summary || "—")}</p></div>
     ${renderAIList("Положительные факторы", result.positive_factors)}
@@ -1361,6 +1380,33 @@ function renderAIAnalysisPanel(analysis, profiles, avitoId) {
     ${renderAIList("Риски", result.risks)}
     ${renderAIList("Evidence", result.evidence)}
     <div class="ai-result-section"><h3>Рекомендация</h3><p>${escapeHtml(result.recommendation || "—")}</p></div>
+    ${renderAIAttempts(attempts)}
+  `;
+}
+
+function renderAIAttempts(attempts) {
+  if (!attempts || !attempts.length) return "";
+  return `
+    <div class="ai-result-section">
+      <h3>Попытки</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Время</th><th>Статус</th><th>Токены</th><th>Reasoning</th><th>finish_reason</th><th>Ошибка</th></tr></thead>
+          <tbody>${attempts
+            .map(
+              (item) => `<tr>
+                <td>${fmtDate(item.created_at)}</td>
+                <td>${escapeHtml(item.status || "—")}</td>
+                <td>${fmt(item.total_tokens)}</td>
+                <td>${fmt(item.reasoning_tokens)}</td>
+                <td>${escapeHtml(item.finish_reason || "—")}</td>
+                <td>${escapeHtml(item.error_code || "—")}</td>
+              </tr>`
+            )
+            .join("")}</tbody>
+        </table>
+      </div>
+    </div>
   `;
 }
 
@@ -2352,6 +2398,7 @@ function renderAIAutoStatus(data) {
     `за цикл: ${data.max_per_cycle ?? 5}`,
     `таймаут: ${data.timeout_seconds ?? 120} с`,
     `ожидает анализа: ${data.pending ?? 0}`,
+    `токенов: ${data.tokens_total ?? 0} (reasoning ${data.reasoning_tokens_total ?? 0})`,
   ];
   if (data.last_run_at) parts.push(`последний запуск: ${fmtDate(data.last_run_at)}`);
   el.textContent = parts.join(" · ");

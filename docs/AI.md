@@ -230,11 +230,36 @@ API**. Поддерживаются DeepSeek, OpenAI, Ollama, LM Studio, llama.c
 - при удалении профиля AI-запись сохраняется, `profile_id` становится `NULL`,
   `profile_version` остаётся для справки.
 
+### Учёт токенов
+
+Каждый запрос к AI-провайдеру, успешный или неудачный, пишется в
+`ai_analysis_attempts`:
+
+- `prompt_tokens`, `completion_tokens`, `total_tokens`;
+- `reasoning_tokens` (для reasoning-моделей);
+- `cached_tokens` (кэш входных токенов);
+- `finish_reason` (`stop`, `length`, `content_filter`);
+- `duration_ms`, `status`, `error_code`, `model`.
+
+Успешный анализ ссылается на попытку через `ai_analyses.attempt_id`.
+Неудачные попытки не создают `ai_analyses`, но их токены сохраняются.
+
+- `GET /api/listings/{avito_id}/ai-analysis` — текущий анализ с токенами и
+  последними 10 попытками;
+- `GET /api/ai/attempts?listing_id=&status=&since=&limit=` — история попыток;
+- `GET /api/ai/stats` — блок `tokens`: всего, за сегодня, reasoning, кэш,
+  среднее на анализ, токены и число неудачных попыток.
+
+В UI панель «AI-анализ» показывает токены, `finish_reason`, длительность и
+таблицу попыток; на дашборде есть карточка «Токенов за сегодня». Старые
+анализы, созданные до AI-TOKENS-1, не имеют токенов (`NULL`).
+
 ### API
 
 - `GET /api/listings/{avito_id}/ai-analysis` — текущий результат или `null`;
 - `POST /api/listings/{avito_id}/ai-analysis` — выполнить/повторить анализ;
-- `GET /api/ai/stats` — статистика (включая блок `auto`);
+- `GET /api/ai/stats` — статистика (включая блоки `tokens` и `auto`);
+- `GET /api/ai/attempts` — история попыток с токенами;
 - `GET /api/settings/ai/auto` — настройки автоматического анализа;
 - `PUT /api/settings/ai/auto` — сохранить настройки автоматического анализа;
 - `GET /api/listings` — фильтры `ai_verdict`, `ai_score_min`,

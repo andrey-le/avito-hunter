@@ -473,8 +473,8 @@ def test_i_ui_empty(browser) -> None:
         page.inner_text("#system-app-text"),
     )
     check(
-        "I: five stat cards",
-        page.locator("#stats-grid .dashboard-stat").count() == 5,
+        "I: six stat cards",
+        page.locator("#stats-grid .dashboard-stat").count() == 6,
         str(page.locator("#stats-grid .dashboard-stat").count()),
     )
     check("I: chart svg", page.locator("#dashboard-chart svg").count() == 1)
@@ -642,7 +642,7 @@ def test_m_ui_responsive(browser) -> None:
             metrics["pageScrollWidth"] <= metrics["viewportWidth"] + 1,
             str(metrics),
         )
-        check(f"M: {width}px cards", metrics["cards"] == 5, str(metrics))
+        check(f"M: {width}px cards", metrics["cards"] == 6, str(metrics))
         check(f"M: {width}px chart", metrics["chart"], str(metrics))
         context.close()
 

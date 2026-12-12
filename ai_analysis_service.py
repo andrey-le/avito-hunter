@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,44 @@ def resolve_auto_profile(conn, avito_id: str) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
+def _record_attempt(
+    db_path: str | Path,
+    avito_id: str,
+    profile: dict[str, Any] | None,
+    profile_version: int | None,
+    model: str | None,
+    status: str,
+    error_code: str | None = None,
+    finish_reason: str | None = None,
+    usage: Any = None,
+    duration_ms: int | None = None,
+) -> int | None:
+    """Persist one provider call; never fail the analysis because of it."""
+    tokens = ai_provider.usage_tokens(usage)
+    conn = avito_db.connect(db_path)
+    try:
+        return avito_db.record_ai_analysis_attempt(
+            conn,
+            avito_id,
+            profile["id"] if profile else None,
+            profile_version,
+            model,
+            status,
+            error_code=error_code,
+            finish_reason=finish_reason,
+            duration_ms=duration_ms,
+            usage_json=usage,
+            **tokens,
+        )
+    except Exception:
+        AI_ANALYSIS_LOGGER.exception(
+            "failed to record AI attempt listing=%s", avito_id
+        )
+        return None
+    finally:
+        conn.close()
+
+
 def analyze_listing_and_save(
     db_path: str | Path,
     avito_id: str,
@@ -194,12 +233,23 @@ def analyze_listing_and_save(
             config = replace(config, timeout_seconds=float(timeout_seconds))
         listing_payload = ai_analysis.build_listing_payload(listing)
 
+        started = time.monotonic()
         try:
             analysis = ai_analysis.analyze_listing(
                 config, profile, listing_payload, http_client=http_client
             )
         except ai_provider.AIProviderError as exc:
             safe_message = ai_provider.sanitize_text(exc.message, api_key)
+            _record_attempt(
+                db_path,
+                avito_id,
+                profile,
+                profile_version,
+                settings["model"],
+                "error",
+                error_code=exc.code,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
             AI_ANALYSIS_LOGGER.warning(
                 "AI analysis failed stage=provider listing=%s code=%s "
                 "status=%s error=%s",
@@ -215,6 +265,20 @@ def analyze_listing_and_save(
                 "status_code": exc.status_code,
             }
         except ai_analysis.AnalysisValidationError as exc:
+            usage = getattr(exc, "usage", None)
+            finish_reason = getattr(exc, "finish_reason", None)
+            _record_attempt(
+                db_path,
+                avito_id,
+                profile,
+                profile_version,
+                getattr(exc, "model", None) or settings["model"],
+                "error",
+                error_code="invalid_analysis",
+                finish_reason=finish_reason,
+                usage=usage,
+                duration_ms=getattr(exc, "duration_ms", None),
+            )
             AI_ANALYSIS_LOGGER.warning(
                 "AI analysis failed stage=validation listing=%s error=%s",
                 avito_id,
@@ -224,8 +288,20 @@ def analyze_listing_and_save(
                 "ok": False,
                 "error_code": "invalid_analysis",
                 "error": str(exc),
+                "usage": usage or {},
+                "finish_reason": finish_reason,
             }
         except Exception as exc:
+            _record_attempt(
+                db_path,
+                avito_id,
+                profile,
+                profile_version,
+                settings["model"],
+                "error",
+                error_code="unknown_error",
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
             AI_ANALYSIS_LOGGER.exception(
                 "AI analysis failed stage=unknown listing=%s error_type=%s",
                 avito_id,
@@ -236,6 +312,18 @@ def analyze_listing_and_save(
                 "error_code": "unknown_error",
                 "error": "Неизвестная ошибка AI-провайдера",
             }
+
+        attempt_id = _record_attempt(
+            db_path,
+            avito_id,
+            profile,
+            profile_version,
+            analysis.get("model") or settings["model"],
+            "ok",
+            finish_reason=analysis.get("finish_reason"),
+            usage=analysis.get("usage"),
+            duration_ms=analysis.get("duration_ms"),
+        )
 
         # Re-check the profile after the network call.  A changed or disabled
         # profile must not be saved under an outdated configuration.
@@ -277,6 +365,7 @@ def analyze_listing_and_save(
                 analysis.get("model") or settings["model"],
                 analysis["result"]["schema_version"],
                 analysis["result"],
+                attempt_id=attempt_id,
             )
         finally:
             conn.close()
@@ -289,6 +378,9 @@ def analyze_listing_and_save(
                 "avito_id": listing["avito_id"],
                 "title": listing["title"],
             },
+            "usage": analysis.get("usage") or {},
+            "finish_reason": analysis.get("finish_reason"),
+            "duration_ms": analysis.get("duration_ms"),
         }
     finally:
         lock.release()

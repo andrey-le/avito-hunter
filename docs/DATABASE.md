@@ -162,6 +162,27 @@
 | `confidence` | уверенность |
 | `result_json` | валидированный результат |
 | `analyzed_at` | время анализа |
+| `attempt_id` | FK на `ai_analysis_attempts` (успешная попытка) |
+
+### `ai_analysis_attempts`
+
+Одна строка на каждый запрос к AI-провайдеру, успешный или неудачный.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `listing_id` | объявление |
+| `profile_id`, `profile_version` | профиль на момент запроса |
+| `model` | модель |
+| `status` | `ok` или `error` |
+| `error_code` | код ошибки (`invalid_analysis`, `timeout`, …) |
+| `finish_reason` | `stop`, `length`, `content_filter` |
+| `prompt_tokens`, `completion_tokens`, `total_tokens` | токены |
+| `reasoning_tokens` | reasoning-токены |
+| `cached_tokens` | кэшированные входные токены |
+| `duration_ms` | длительность запроса |
+| `usage_json` | исходный `usage` провайдера |
+| `created_at` | время запроса |
 
 ### `listing_searches`
 
@@ -452,14 +473,15 @@ telegram_outbox 1 ── N telegram_delivery_history
 - создаёт отсутствующие таблицы и индексы;
 - добавляет недостающие столбцы в `listings`, `scan_history` и
   `search_queries`;
-- создаёт `search_queries`, `ai_profiles`, `ai_analyses`, `listing_searches`,
+- создаёт `search_queries`, `ai_profiles`, `ai_analyses`,
+  `ai_analysis_attempts`, `listing_searches`,
   `scheduler_state`, `app_settings`, `telegram_secrets`, `ai_secrets`,
   `telegram_outbox`, `telegram_delivery_history`,
   `telegram_suppressed_events`, `telegram_profiles`,
   `search_telegram_profiles`;
 - безопасно вызывается повторно.
 
-Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 6`).
+Версия схемы хранится в `PRAGMA user_version` (`DB_SCHEMA_VERSION = 8`).
 Миграция TG-MULTI-1 при `user_version < 2`:
 
 1. проверяет `PRAGMA integrity_check`;
@@ -503,6 +525,19 @@ telegram_outbox 1 ── N telegram_delivery_history
 2. существующие профили сохраняются, новые поля остаются `NULL` до следующей
    проверки или сохранения с токеном;
 3. выставляет `user_version = 6`.
+
+Миграция AUTH-1 при `user_version < 7`:
+
+1. добавляет в `secret_settings` колонки `auth_hash`, `auth_updated_at`;
+2. создаёт `auth_sessions` и `auth_attempts`;
+3. выставляет `user_version = 7`.
+
+Миграция AI-TOKENS-1 при `user_version < 8`:
+
+1. создаёт `ai_analysis_attempts` и индексы по `listing_id`/`created_at`;
+2. добавляет в `ai_analyses` колонку `attempt_id`;
+3. старые анализы остаются с `attempt_id = NULL` и без токенов;
+4. выставляет `user_version = 8`.
 
 Полный экспорт базы включает новые поля `bot_*`. Импорт архива со схемой 5
 выполняет миграцию TG-MULTI-4 при `init_db`; импорт архива со схемой 6

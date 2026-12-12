@@ -383,8 +383,9 @@ def main() -> int:
         conn.execute("PRAGMA user_version = 3")
     avito_db.init_db(conn)
     check(
-        "A5: schema version 6",
-        conn.execute("PRAGMA user_version").fetchone()[0] == 7,
+        "A5: schema version current",
+        conn.execute("PRAGMA user_version").fetchone()[0]
+        == avito_db.DB_SCHEMA_VERSION,
     )
     mapped = conn.execute(
         "SELECT profile_id FROM telegram_suppressed_events "

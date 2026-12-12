@@ -426,10 +426,23 @@ def analyze_listing(
     response = ai_provider.chat_completion(
         config, messages, http_client=http_client
     )
-    result = parse_analysis_response(response.get("content", ""))
+    try:
+        result = parse_analysis_response(response.get("content", ""))
+    except AnalysisValidationError as exc:
+        # Keep the provider metadata for the attempt log: a truncated or
+        # malformed answer still consumed tokens.
+        exc.usage = response.get("usage") or {}
+        exc.finish_reason = response.get("finish_reason")
+        exc.duration_ms = response.get("duration_ms")
+        exc.model = response.get("model")
+        exc.raw_content = response.get("content", "")
+        raise
     return {
         "result": result,
         "raw_content": response.get("content", ""),
         "model": response.get("model"),
         "usage": response.get("usage", {}),
+        "finish_reason": response.get("finish_reason"),
+        "duration_ms": response.get("duration_ms"),
+        "request_id": response.get("request_id"),
     }

@@ -13,6 +13,7 @@ llama.cpp, Ollama, LM Studio, vLLM and other compatible servers.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -322,6 +323,43 @@ def normalize_chat_response(
         "model": str(data.get("model") or config.model),
         "finish_reason": first.get("finish_reason"),
         "usage": usage,
+        "request_id": data.get("id"),
+    }
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def usage_tokens(usage: Any) -> dict[str, int | None]:
+    """Extract token counters from an OpenAI-compatible ``usage`` object."""
+    if not isinstance(usage, dict):
+        return {
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "total_tokens": None,
+            "reasoning_tokens": None,
+            "cached_tokens": None,
+        }
+    completion_details = usage.get("completion_tokens_details")
+    prompt_details = usage.get("prompt_tokens_details")
+    if not isinstance(completion_details, dict):
+        completion_details = {}
+    if not isinstance(prompt_details, dict):
+        prompt_details = {}
+    return {
+        "prompt_tokens": _int_or_none(usage.get("prompt_tokens")),
+        "completion_tokens": _int_or_none(usage.get("completion_tokens")),
+        "total_tokens": _int_or_none(usage.get("total_tokens")),
+        "reasoning_tokens": _int_or_none(
+            completion_details.get("reasoning_tokens")
+        ),
+        "cached_tokens": _int_or_none(prompt_details.get("cached_tokens")),
     }
 
 
@@ -339,6 +377,7 @@ def chat_completion(
         "temperature": config.temperature,
         "max_tokens": config.max_tokens,
     }
+    started = time.monotonic()
     response = _request(
         config,
         "POST",
@@ -348,7 +387,9 @@ def chat_completion(
     )
     _raise_for_status(response, config, "chat")
     data = _parse_json(response, config)
-    return normalize_chat_response(data, config)
+    result = normalize_chat_response(data, config)
+    result["duration_ms"] = int((time.monotonic() - started) * 1000)
+    return result
 
 
 def _extract_models(data: dict[str, Any]) -> list[str]:

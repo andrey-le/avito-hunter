@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import ai_analysis_service
+import ai_provider
 import avito_db
 
 # Result codes that mean "nothing to do right now" rather than an AI failure.
@@ -128,6 +129,9 @@ class AutoAnalysisRunner:
             "errors": 0,
             "skipped": 0,
             "pending": 0,
+            "tokens": 0,
+            "reasoning": 0,
+            "failed": 0,
             "reason": None,
         }
         summary.update(overrides)
@@ -154,30 +158,34 @@ class AutoAnalysisRunner:
             return summary
 
         candidates = self._list_candidates(since, settings["max_per_cycle"])
+        cycle = {"tokens": 0, "reasoning": 0, "failed": 0}
         for row in candidates:
             if self._stop.is_set():
                 summary["reason"] = "stopped"
                 break
             avito_id = str(row["avito_id"])
             try:
-                self._process_one(avito_id, settings, summary)
+                stats = self._process_one(avito_id, settings, summary)
+                for key in cycle:
+                    cycle[key] += int(stats.get(key, 0) or 0)
             except Exception:
                 summary["errors"] += 1
                 self.logger.exception(
                     "auto AI analysis crashed for listing=%s", avito_id
                 )
 
+        summary.update(cycle)
         self._mark_run()
         summary["pending"] = self._count_pending(since)
         return summary
 
     def _process_one(
         self, avito_id: str, settings: dict[str, Any], summary: dict[str, Any]
-    ) -> None:
+    ) -> dict[str, int]:
         profile = self._resolve_profile(avito_id)
         if profile is None:
             summary["skipped"] += 1
-            return
+            return {"tokens": 0, "reasoning": 0, "failed": 0}
         result = ai_analysis_service.analyze_listing_and_save(
             self.db_path,
             avito_id,
@@ -185,28 +193,34 @@ class AutoAnalysisRunner:
             http_client=self.http_client,
             timeout_seconds=settings["timeout_seconds"],
         )
+        tokens = ai_provider.usage_tokens(result.get("usage"))
+        total = int(tokens.get("total_tokens") or 0)
+        reasoning = int(tokens.get("reasoning_tokens") or 0)
         if result.get("ok"):
             summary["analyzed"] += 1
-            self._record(True, None)
+            self._record(True, None, total, reasoning)
             self.logger.info(
-                "auto AI analysis ok listing=%s profile=%s",
+                "auto AI analysis ok listing=%s profile=%s tokens=%s",
                 avito_id,
                 profile["id"],
+                total,
             )
-            return
+            return {"tokens": total, "reasoning": reasoning, "failed": 0}
         code = str(result.get("error_code") or "")
         if code in SKIP_ERROR_CODES:
             summary["skipped"] += 1
-            return
+            return {"tokens": total, "reasoning": reasoning, "failed": 0}
         summary["errors"] += 1
         message = str(result.get("error") or code or "unknown error")
-        self._record(False, message)
+        self._record(False, message, total, reasoning)
         self.logger.warning(
-            "auto AI analysis failed listing=%s code=%s error=%s",
+            "auto AI analysis failed listing=%s code=%s error=%s tokens=%s",
             avito_id,
             code or "unknown",
             message,
+            total,
         )
+        return {"tokens": total, "reasoning": reasoning, "failed": total}
 
     # ------------------------------------------------------------------
     # Short-lived database helpers
@@ -251,10 +265,22 @@ class AutoAnalysisRunner:
         finally:
             conn.close()
 
-    def _record(self, ok: bool, error: str | None) -> None:
+    def _record(
+        self,
+        ok: bool,
+        error: str | None,
+        tokens_total: int = 0,
+        reasoning_tokens: int = 0,
+    ) -> None:
         conn = avito_db.connect(self.db_path)
         try:
-            avito_db.record_ai_auto_result(conn, ok, error)
+            avito_db.record_ai_auto_result(
+                conn,
+                ok,
+                error,
+                tokens_total=tokens_total,
+                reasoning_tokens=reasoning_tokens,
+            )
         finally:
             conn.close()
 

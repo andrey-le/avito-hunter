@@ -23,6 +23,7 @@
 | AI-2 | AI-профили |
 | AI-3 | ручной AI-анализ и хранение результата |
 | AI-4 | автоматический AI-анализ |
+| AI-TOKENS-1 | учёт токенов на каждый запрос к AI-провайдеру |
 | SECRETS-1 | AES-256-GCM, PBKDF2, конверт `AHSE` |
 | CP-1 | кроссплатформенность |
 | CP-2 | хранение и ротация |
@@ -145,6 +146,18 @@
 - Профиль первого поиска по ID.
 - Ошибки не останавливают сбор.
 - Резервная копия: `backups/avito_hunter_20261203_111510_ai4_before.db`.
+
+## AI-TOKENS-1: учёт токенов
+
+- Таблица `ai_analysis_attempts`: одна строка на каждый запрос к провайдеру,
+  успешный или неудачный.
+- Поля: `prompt_tokens`, `completion_tokens`, `total_tokens`,
+  `reasoning_tokens`, `cached_tokens`, `finish_reason`, `duration_ms`,
+  `status`, `error_code`.
+- `ai_analyses.attempt_id` связывает успешный результат с попыткой.
+- `GET /api/ai/attempts`, блок `tokens` в `GET /api/ai/stats`, токены в
+  панели «AI-анализ» и карточка «Токенов за сегодня».
+- Схема БД — v8; старые анализы остаются без токенов (`NULL`).
 
 ## SECRETS-1
 

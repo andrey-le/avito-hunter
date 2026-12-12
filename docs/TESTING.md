@@ -107,7 +107,7 @@ python app.py --show-browser
 | Часовой пояс | `test_timezone.py`, `test_timezone_policy.py` |
 | Headless и браузер | `test_headless.py`, `test_browser_experimental.py` |
 | XHR 429 | `test_xhr_429_classification.py` |
-| AI | `test_ai_provider.py`, `test_ai_analysis.py`, `test_ai_analysis_service.py`, `test_ai_profiles.py`, `test_ai_analyses.py`, `test_ai_auto.py` |
+| AI | `test_ai_provider.py`, `test_ai_analysis.py`, `test_ai_analysis_service.py`, `test_ai_profiles.py`, `test_ai_analyses.py`, `test_ai_auto.py`, `test_ai_tokens.py` |
 | AI Web API | `test_ai_web.py`, `test_ai_profiles_web.py`, `test_ai_analyses_web.py` |
 | AI UI | `test_ai_ui.py`, `test_ai_profiles_ui.py`, `test_ai_analyses_ui.py`, `test_ui_ai_score.py` |
 | Секреты | `test_secret_store.py` |
@@ -183,7 +183,9 @@ python app.py --show-browser
 - даты публикации: только поисковая выдача, `NULL` без даты, `~` в UI;
 - совместимость FastAPI/OpenTelemetry: отключение встроенного OTel-логирования;
 - часовой пояс, статусы, города, XHR 429;
-- headless и экспериментальные настройки браузера.
+- headless и экспериментальные настройки браузера;
+- учёт токенов AI: `usage` с reasoning/cached, попытки при успехе и ошибках,
+  связь с анализом, агрегаты, API и миграция v8.
 
 ## Связанные документы
 

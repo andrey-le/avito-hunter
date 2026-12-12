@@ -1272,7 +1272,15 @@ def create_app(
     def api_get_listing_ai_analysis(avito_id: str, conn=Depends(get_conn)):
         if avito_db.get_listing(conn, avito_id) is None:
             raise HTTPException(status_code=404, detail="Объявление не найдено")
-        return {"analysis": avito_db.get_ai_analysis(conn, avito_id)}
+        return {
+            "analysis": avito_db.get_ai_analysis(conn, avito_id),
+            "attempts": localize(
+                avito_db.get_ai_analysis_attempts(
+                    conn, listing_id=avito_id, limit=10
+                ),
+                conn,
+            ),
+        }
 
     @app.post("/api/listings/{avito_id}/ai-analysis")
     def api_run_listing_ai_analysis(
@@ -1297,6 +1305,27 @@ def create_app(
     @app.get("/api/ai/stats")
     def api_ai_stats(conn=Depends(get_conn)):
         return avito_db.get_ai_analysis_stats(conn)
+
+    @app.get("/api/ai/attempts")
+    def api_ai_attempts(
+        listing_id: str | None = None,
+        status: str | None = None,
+        since: str | None = None,
+        limit: int = Query(default=50, ge=1, le=500),
+        conn=Depends(get_conn),
+    ):
+        return localize(
+            {
+                "items": avito_db.get_ai_analysis_attempts(
+                    conn,
+                    listing_id=listing_id,
+                    status=status,
+                    since=since,
+                    limit=limit,
+                )
+            },
+            conn,
+        )
 
     @app.get("/api/listings/{avito_id}/price-history")
     def api_price_history(avito_id: str, conn=Depends(get_conn)):

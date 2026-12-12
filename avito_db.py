@@ -29,7 +29,7 @@ import secret_store
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "avito_hunter.db"
 DEFAULT_TIMEZONE = app_time.DEFAULT_TIMEZONE
 TIMEZONE_SETTING_KEY = "display_timezone"
-DB_SCHEMA_VERSION = 7
+DB_SCHEMA_VERSION = 8
 
 # A curated IANA list for the settings dropdown.  The API accepts any valid
 # IANA name, so this list only controls the convenience of the UI.
@@ -518,6 +518,48 @@ def _migrate_auth(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 7")
 
 
+def _migrate_ai_analysis_attempts(conn: sqlite3.Connection) -> None:
+    """Store token usage for every AI provider call (AI-TOKENS-1)."""
+    if _schema_version(conn) >= 8:
+        return
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ai_analysis_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            listing_id TEXT NOT NULL,
+            profile_id INTEGER,
+            profile_version INTEGER,
+            model TEXT,
+            status TEXT NOT NULL,
+            error_code TEXT,
+            finish_reason TEXT,
+            prompt_tokens INTEGER,
+            completion_tokens INTEGER,
+            total_tokens INTEGER,
+            reasoning_tokens INTEGER,
+            cached_tokens INTEGER,
+            duration_ms INTEGER,
+            usage_json TEXT,
+            created_at DATETIME NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_attempts_listing "
+        "ON ai_analysis_attempts(listing_id, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_attempts_created "
+        "ON ai_analysis_attempts(created_at)"
+    )
+    _ensure_table_columns(
+        conn,
+        "ai_analyses",
+        {"attempt_id": "INTEGER"},
+    )
+    conn.execute("PRAGMA user_version = 8")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Create or safely migrate the schema. Safe to call repeatedly."""
     version = _schema_version(conn)
@@ -992,6 +1034,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         _migrate_telegram_delivery_history(conn)
         _migrate_telegram_profile_identity(conn)
         _migrate_auth(conn)
+        _migrate_ai_analysis_attempts(conn)
 
 
 def normalize_bool(value: Any) -> bool | None:
@@ -1742,14 +1785,159 @@ def set_search_ai_profile(
     return get_search(conn, search_id)
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def record_ai_analysis_attempt(
+    conn: sqlite3.Connection,
+    listing_id: str,
+    profile_id: int | None,
+    profile_version: int | None,
+    model: str | None,
+    status: str,
+    error_code: str | None = None,
+    finish_reason: str | None = None,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    total_tokens: int | None = None,
+    reasoning_tokens: int | None = None,
+    cached_tokens: int | None = None,
+    duration_ms: int | None = None,
+    usage_json: Any = None,
+    created_at: str | None = None,
+) -> int:
+    """Persist one AI provider call, successful or failed."""
+    now = created_at or utcnow()
+    if isinstance(usage_json, (dict, list)):
+        usage_json = json.dumps(usage_json, ensure_ascii=False)
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO ai_analysis_attempts(
+                listing_id, profile_id, profile_version, model, status,
+                error_code, finish_reason, prompt_tokens, completion_tokens,
+                total_tokens, reasoning_tokens, cached_tokens, duration_ms,
+                usage_json, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(listing_id),
+                profile_id,
+                profile_version,
+                model,
+                str(status),
+                error_code,
+                finish_reason,
+                _optional_int(prompt_tokens),
+                _optional_int(completion_tokens),
+                _optional_int(total_tokens),
+                _optional_int(reasoning_tokens),
+                _optional_int(cached_tokens),
+                _optional_int(duration_ms),
+                usage_json,
+                now,
+            ),
+        )
+    return int(cursor.lastrowid)
+
+
+def get_ai_analysis_attempts(
+    conn: sqlite3.Connection,
+    listing_id: str | None = None,
+    status: str | None = None,
+    since: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if listing_id:
+        clauses.append("listing_id = ?")
+        params.append(str(listing_id))
+    if status:
+        clauses.append("status = ?")
+        params.append(str(status))
+    if since:
+        clauses.append("created_at >= ?")
+        params.append(str(since))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(max(1, min(int(limit), 500)))
+    rows = conn.execute(
+        "SELECT * FROM ai_analysis_attempts"
+        f"{where} ORDER BY id DESC LIMIT ?",
+        params,
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_ai_analysis_attempt_stats(
+    conn: sqlite3.Connection, since: str | None = None
+) -> dict[str, Any]:
+    where = " WHERE created_at >= ?" if since else ""
+    params: tuple[Any, ...] = (since,) if since else ()
+    row = conn.execute(
+        f"""
+        SELECT
+            COUNT(*) AS attempts,
+            COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0)
+                AS ok_attempts,
+            COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0)
+                AS failed_attempts,
+            COALESCE(SUM(total_tokens), 0) AS tokens_total,
+            COALESCE(SUM(prompt_tokens), 0) AS tokens_prompt,
+            COALESCE(SUM(completion_tokens), 0) AS tokens_completion,
+            COALESCE(SUM(reasoning_tokens), 0) AS tokens_reasoning,
+            COALESCE(SUM(cached_tokens), 0) AS tokens_cached,
+            COALESCE(SUM(CASE WHEN status = 'error' THEN total_tokens ELSE 0 END), 0)
+                AS failed_tokens
+        FROM ai_analysis_attempts{where}
+        """,
+        params,
+    ).fetchone()
+    avg_where = " WHERE status = 'ok'"
+    avg_params: tuple[Any, ...] = ()
+    if since:
+        avg_where += " AND created_at >= ?"
+        avg_params = (since,)
+    average = conn.execute(
+        "SELECT AVG(total_tokens) FROM ai_analysis_attempts"
+        f"{avg_where}",
+        avg_params,
+    ).fetchone()[0]
+    return {
+        "attempts": int(row["attempts"] or 0),
+        "ok_attempts": int(row["ok_attempts"] or 0),
+        "failed_attempts": int(row["failed_attempts"] or 0),
+        "tokens_total": int(row["tokens_total"] or 0),
+        "tokens_prompt": int(row["tokens_prompt"] or 0),
+        "tokens_completion": int(row["tokens_completion"] or 0),
+        "tokens_reasoning": int(row["tokens_reasoning"] or 0),
+        "tokens_cached": int(row["tokens_cached"] or 0),
+        "failed_tokens": int(row["failed_tokens"] or 0),
+        "avg_tokens_per_analysis": (
+            round(float(average), 1) if average is not None else None
+        ),
+    }
+
+
 def get_ai_analysis(
     conn: sqlite3.Connection, avito_id: str
 ) -> dict[str, Any] | None:
     row = conn.execute(
         """
-        SELECT a.*, p.name AS profile_name
+        SELECT a.*, p.name AS profile_name,
+               t.prompt_tokens, t.completion_tokens, t.total_tokens,
+               t.reasoning_tokens, t.cached_tokens, t.finish_reason,
+               t.duration_ms, t.status AS attempt_status,
+               t.error_code AS attempt_error_code
         FROM ai_analyses a
         LEFT JOIN ai_profiles p ON p.id = a.profile_id
+        LEFT JOIN ai_analysis_attempts t ON t.id = a.attempt_id
         WHERE a.listing_id = ?
         """,
         (avito_id,),
@@ -1773,6 +1961,7 @@ def upsert_ai_analysis(
     schema_version: str,
     result: dict[str, Any],
     analyzed_at: str | None = None,
+    attempt_id: int | None = None,
 ) -> dict[str, Any]:
     """Insert or fully update the single current AI result for a listing."""
     analyzed_at = analyzed_at or utcnow()
@@ -1783,8 +1972,8 @@ def upsert_ai_analysis(
             INSERT INTO ai_analyses(
                 listing_id, profile_id, profile_version, model,
                 schema_version, score, verdict, confidence,
-                result_json, analyzed_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                result_json, analyzed_at, attempt_id
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(listing_id) DO UPDATE SET
                 profile_id = excluded.profile_id,
                 profile_version = excluded.profile_version,
@@ -1794,7 +1983,8 @@ def upsert_ai_analysis(
                 verdict = excluded.verdict,
                 confidence = excluded.confidence,
                 result_json = excluded.result_json,
-                analyzed_at = excluded.analyzed_at
+                analyzed_at = excluded.analyzed_at,
+                attempt_id = excluded.attempt_id
             """,
             (
                 avito_id,
@@ -1807,6 +1997,7 @@ def upsert_ai_analysis(
                 str(result["confidence"]),
                 result_json,
                 analyzed_at,
+                attempt_id,
             ),
         )
     analysis = get_ai_analysis(conn, avito_id)
@@ -1848,12 +2039,28 @@ def get_ai_analysis_stats(conn: sqlite3.Connection) -> dict[str, Any]:
             (_start_of_today_utc(conn),),
         ).fetchone()[0]
     )
+    tokens = get_ai_analysis_attempt_stats(conn)
+    tokens_today = get_ai_analysis_attempt_stats(
+        conn, since=_start_of_today_utc(conn)
+    )
     return {
         "total_analyzed": total_analyzed,
         "by_verdict": by_verdict,
         "average_score": round(float(average), 1) if average is not None else None,
         "unanalyzed": unanalyzed,
         "analyzed_today": analyzed_today,
+        "tokens": {
+            "total": tokens["tokens_total"],
+            "prompt": tokens["tokens_prompt"],
+            "completion": tokens["tokens_completion"],
+            "reasoning": tokens["tokens_reasoning"],
+            "cached": tokens["tokens_cached"],
+            "today": tokens_today["tokens_total"],
+            "today_reasoning": tokens_today["tokens_reasoning"],
+            "avg_per_analysis": tokens["avg_tokens_per_analysis"],
+            "failed_attempts": tokens["failed_attempts"],
+            "failed_tokens": tokens["failed_tokens"],
+        },
         "auto": _ai_auto_stats(conn),
     }
 
@@ -1871,6 +2078,9 @@ def _ai_auto_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "timeout_seconds": auto["timeout_seconds"],
         "last_error": auto["last_error"],
         "last_run_at": auto["last_run_at"],
+        "tokens_total": auto["tokens_total"],
+        "reasoning_tokens_total": auto["reasoning_tokens_total"],
+        "failed_tokens_total": auto["failed_tokens_total"],
     }
 
 
@@ -3752,6 +3962,13 @@ def get_ai_auto_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "errors_total": _setting_int(conn, "ai_auto_errors_total", 0),
         "last_error": get_app_setting(conn, "ai_auto_last_error") or "",
         "last_run_at": get_app_setting(conn, "ai_auto_last_run_at") or "",
+        "tokens_total": _setting_int(conn, "ai_auto_tokens_total", 0),
+        "reasoning_tokens_total": _setting_int(
+            conn, "ai_auto_reasoning_tokens_total", 0
+        ),
+        "failed_tokens_total": _setting_int(
+            conn, "ai_auto_failed_tokens_total", 0
+        ),
     }
 
 
@@ -3810,11 +4027,24 @@ def set_ai_auto_enabled_at(conn: sqlite3.Connection, value: str) -> None:
 
 
 def record_ai_auto_result(
-    conn: sqlite3.Connection, ok: bool, error: str | None = None
+    conn: sqlite3.Connection,
+    ok: bool,
+    error: str | None = None,
+    tokens_total: int = 0,
+    reasoning_tokens: int = 0,
 ) -> None:
     """Update the automatic analysis counters after one attempt."""
     now = utcnow()
     with conn:
+        _bump_app_setting(
+            conn, "ai_auto_tokens_total", int(tokens_total or 0), now
+        )
+        _bump_app_setting(
+            conn,
+            "ai_auto_reasoning_tokens_total",
+            int(reasoning_tokens or 0),
+            now,
+        )
         if ok:
             _bump_app_setting(conn, "ai_auto_analyzed_total", 1, now)
             # A successful analysis means the previous error is no longer
@@ -3822,6 +4052,12 @@ def record_ai_auto_result(
             _upsert_app_setting(conn, "ai_auto_last_error", "", now)
         else:
             _bump_app_setting(conn, "ai_auto_errors_total", 1, now)
+            _bump_app_setting(
+                conn,
+                "ai_auto_failed_tokens_total",
+                int(tokens_total or 0),
+                now,
+            )
             _upsert_app_setting(
                 conn, "ai_auto_last_error", (error or "")[:500], now
             )

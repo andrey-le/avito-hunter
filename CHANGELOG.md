@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+### Добавлено
+
+- **Учёт токенов AI-анализа.** Каждый запрос к провайдеру, включая неудачный,
+  пишется в `ai_analysis_attempts` с `prompt_tokens`, `completion_tokens`,
+  `total_tokens`, `reasoning_tokens`, `cached_tokens`, `finish_reason`,
+  `duration_ms` и `error_code`. Успешный анализ ссылается на попытку через
+  `ai_analyses.attempt_id`. Токены видны в панели «AI-анализ», на дашборде
+  («Токенов за сегодня») и через `GET /api/ai/attempts`; `GET /api/ai/stats`
+  отдаёт блок `tokens`. Схема БД — v8.
+
 ### Исправлено
 
 - AI-анализ больше не теряет балл из-за формата ответа. Запятая как разделитель
