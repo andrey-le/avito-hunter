@@ -71,6 +71,10 @@ def main() -> int:
     js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     check("C: scheduler uses statCard", 'statCard("Работает"' in js)
     check("C: scheduler status target", '$("#scheduler-status")' in js)
+    check(
+        "C: scheduler error timestamps",
+        "fmtDate(e.finished_at || e.started_at)" in js,
+    )
 
     remove_db(DB_PATH)
 

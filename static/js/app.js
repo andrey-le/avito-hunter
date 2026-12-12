@@ -1489,7 +1489,14 @@ async function loadScheduler() {
     ? data.queue.map((s) => eventItem(`${s.id} · ${fmt(s.name)}`, `next_run_at=${fmtDate(s.next_run_at)}`)).join("")
     : `<p class="muted">Очередь пуста</p>`;
   $("#scheduler-errors").innerHTML = data.last_errors.length
-    ? data.last_errors.map((e) => eventItem(`Запуск #${e.id}: ${fmt(e.status)}`, fmt(e.errors))).join("")
+    ? data.last_errors
+        .map((e) =>
+          eventItem(
+            `Запуск #${e.id}: ${fmt(e.status)} · ${fmtDate(e.finished_at || e.started_at)}`,
+            fmt(e.errors)
+          )
+        )
+        .join("")
     : `<p class="muted">Ошибок нет</p>`;
   const log = await api("/api/scheduler/log");
   const logEl = $("#scheduler-log");
