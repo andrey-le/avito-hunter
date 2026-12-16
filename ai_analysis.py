@@ -314,9 +314,16 @@ def validate_analysis_result(data: Any) -> dict[str, Any]:
 
     if verdict == "insufficient_data":
         if confidence != "low":
-            raise AnalysisValidationError(
-                "Для insufficient_data confidence должен быть low"
+            # The model often marks insufficient_data as medium/high even
+            # though the verdict itself means "not enough data".  The verdict
+            # is the primary signal, so normalize the confidence instead of
+            # rejecting an otherwise valid analysis.
+            LOGGER.warning(
+                "ai confidence %s is not low for insufficient_data, "
+                "coerced to low",
+                _short_repr(confidence),
             )
+            confidence = "low"
         if not unknown:
             raise AnalysisValidationError(
                 "Для insufficient_data unknown_factors не должен быть пустым"

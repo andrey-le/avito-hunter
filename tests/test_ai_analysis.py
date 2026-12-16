@@ -70,18 +70,31 @@ def main() -> int:
     check("C: insufficient accepted", result["verdict"] == "insufficient_data")
     check("C: insufficient score kept", result["score"] == 50)
 
-    # D — insufficient_data requires low confidence.
-    try:
-        ai_analysis.validate_analysis_result(
-            valid_result(
-                verdict="insufficient_data",
-                confidence="high",
-                unknown_factors=["Не указана модель"],
-            )
+    # D — insufficient_data confidence is normalized to low.
+    result = ai_analysis.validate_analysis_result(
+        valid_result(
+            verdict="insufficient_data",
+            confidence="high",
+            unknown_factors=["Не указана модель"],
         )
-        check("D: high confidence rejected", False)
-    except ai_analysis.AnalysisValidationError:
-        check("D: high confidence rejected", True)
+    )
+    check(
+        "D: high confidence coerced",
+        result["confidence"] == "low",
+        str(result["confidence"]),
+    )
+    result = ai_analysis.validate_analysis_result(
+        valid_result(
+            verdict="insufficient_data",
+            confidence="medium",
+            unknown_factors=["Не указана модель"],
+        )
+    )
+    check(
+        "D: medium confidence coerced",
+        result["confidence"] == "low",
+        str(result["confidence"]),
+    )
 
     # E — insufficient_data requires unknown factors.
     try:

@@ -171,7 +171,7 @@ API**. Поддерживаются DeepSeek, OpenAI, Ollama, LM Studio, llama.c
 | `interesting` | 60–79 |
 | `questionable` | 40–59 |
 | `uninteresting` | 0–39 |
-| `insufficient_data` | 0–100, `confidence=low`, `unknown_factors` непустой |
+| `insufficient_data` | 0–100, `confidence` нормализуется до `low`, `unknown_factors` непустой |
 
 `insufficient_data` — отдельный вердикт о нехватке данных, а не низкий балл;
 балл при нём не занижается искусственно.
@@ -182,7 +182,11 @@ API**. Поддерживаются DeepSeek, OpenAI, Ollama, LM Studio, llama.c
 - `summary` или `recommendation` пустые;
 - `confidence` неизвестен;
 - массивы содержат не строки;
-- для `insufficient_data` `confidence` не `low` или `unknown_factors` пуст.
+- для `insufficient_data` `unknown_factors` пуст.
+
+Если модель вернула `insufficient_data` с `confidence` `medium` или `high`,
+валидация не отклоняет ответ: `confidence` нормализуется до `low`, а в лог
+`avito_ai` пишется предупреждение. Вердикт важнее противоречивой уверенности.
 
 Балл не теряется никогда:
 
