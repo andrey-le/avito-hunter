@@ -2,7 +2,7 @@
 
 Все заметные изменения Avito Hunter. Формат — по версиям, новые сверху.
 
-## Unreleased
+## 1.6.1 — 2026-12-22
 
 ### Исправлено
 
@@ -12,6 +12,9 @@
 - `insufficient_data` с `confidence` `medium` или `high` больше не отклоняется:
   уверенность нормализуется до `low`, анализ сохраняется. Ошибка
   «Для insufficient_data confidence должен быть low» больше не возникает.
+- Docker/OpenWrt: контейнер переведён на `network_mode: bridge` (`docker0`).
+  Compose-бридж `br-*` не входит в зону `docker` fw4, и его исходящий трафик
+  отклонялся (`ERR_CONNECTION_REFUSED`); `docker0` зоной покрыт.
 
 ## 1.6.0 — 2026-12-13
 
