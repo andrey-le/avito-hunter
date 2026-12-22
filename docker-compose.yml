@@ -6,6 +6,10 @@ services:
     image: avito-hunter:latest
     container_name: avito-hunter
     restart: unless-stopped
+    # Use Docker's default bridge (docker0): on OpenWrt the fw4 "docker" zone
+    # covers docker0, while a Compose-created br-* bridge is not in any zone
+    # and its forwarded traffic is rejected.
+    network_mode: bridge
     ports:
       # Host port can be changed in .env: AVITO_PORT=8080
       - "${AVITO_PORT:-8000}:8000"
