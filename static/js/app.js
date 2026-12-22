@@ -2820,7 +2820,10 @@ async function exportBackup() {
   try {
     const response = await fetch("/api/backup/export", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrfToken(),
+      },
       body: JSON.stringify({ password }),
     });
     if (!response.ok) {
@@ -2886,6 +2889,7 @@ async function inspectBackup() {
   try {
     const response = await fetch("/api/backup/inspect", {
       method: "POST",
+      headers: { "X-CSRF-Token": csrfToken() },
       body: form,
     });
     const data = await response.json().catch(() => ({}));
@@ -2935,6 +2939,7 @@ async function importBackup() {
   try {
     const response = await fetch("/api/backup/import", {
       method: "POST",
+      headers: { "X-CSRF-Token": csrfToken() },
       body: form,
     });
     const data = await response.json().catch(() => ({}));

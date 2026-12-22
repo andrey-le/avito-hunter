@@ -611,6 +611,19 @@ def test_p_web_endpoints() -> None:
             ),
             exported.headers.get("content-disposition", ""),
         )
+        js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        for endpoint in (
+            "/api/backup/export",
+            "/api/backup/inspect",
+            "/api/backup/import",
+        ):
+            start = js.find(f'fetch("{endpoint}"')
+            block = js[start : start + 260] if start >= 0 else ""
+            check(
+                f"P: {endpoint} sends csrf",
+                start >= 0 and "X-CSRF-Token" in block,
+                block[:120],
+            )
 
         inspected = client.post(
             "/api/backup/inspect",
