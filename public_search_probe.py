@@ -1353,7 +1353,9 @@ def collect_page(
         try:
             page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 20000))
         except PlaywrightTimeoutError:
-            errors.append("networkidle timeout")
+            # A page with long-polling/analytics may never reach networkidle.
+            # Cards can still be present, so this is a warning, not an error.
+            warnings.append("networkidle timeout")
             logger.warning("stage=networkidle timeout url=%s", url)
 
         try:

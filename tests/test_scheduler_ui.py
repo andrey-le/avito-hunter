@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -74,6 +75,57 @@ def main() -> int:
     check(
         "C: scheduler error timestamps",
         "fmtDate(e.finished_at || e.started_at)" in js,
+    )
+
+    # D — warning-only scan rows are not shown as scheduler errors.
+    conn = avito_db.connect(DB_PATH)
+    try:
+        with conn:
+            conn.executemany(
+                "INSERT INTO scan_history("
+                "started_at, finished_at, status, errors"
+                ") VALUES(?, ?, ?, ?)",
+                [
+                    (
+                        "2026-12-23T08:00:00+00:00",
+                        "2026-12-23T08:01:00+00:00",
+                        "success",
+                        json.dumps(["networkidle timeout"]),
+                    ),
+                    (
+                        "2026-12-23T08:02:00+00:00",
+                        "2026-12-23T08:03:00+00:00",
+                        "success",
+                        json.dumps(["warning: networkidle timeout"]),
+                    ),
+                    (
+                        "2026-12-23T08:04:00+00:00",
+                        "2026-12-23T08:05:00+00:00",
+                        "failed",
+                        json.dumps(["networkidle timeout", "boom"]),
+                    ),
+                    (
+                        "2026-12-23T08:06:00+00:00",
+                        "2026-12-23T08:07:00+00:00",
+                        "failed",
+                        json.dumps(["boom"]),
+                    ),
+                ],
+            )
+    finally:
+        conn.close()
+    response = client.get("/api/scheduler/status")
+    errors = response.json()["last_errors"]
+    check("D: warning-only hidden", len(errors) == 2, str(errors))
+    check(
+        "D: real errors kept",
+        all("boom" in str(item.get("errors")) for item in errors),
+        str(errors),
+    )
+    check(
+        "D: warning stripped from mixed row",
+        all("networkidle" not in str(item.get("errors")) for item in errors),
+        str(errors),
     )
 
     remove_db(DB_PATH)

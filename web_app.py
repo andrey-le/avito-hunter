@@ -664,14 +664,31 @@ def create_app(
             current_id = str(manager.current_search_id)
         if running and current_id:
             current_search = avito_db.get_search(conn, int(current_id))
-        last_errors = [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id, started_at, finished_at, status, errors, search_id "
-                "FROM scan_history WHERE errors IS NOT NULL "
-                "AND errors NOT IN ('[]', '') ORDER BY id DESC LIMIT 5"
-            ).fetchall()
-        ]
+        last_errors = []
+        for row in conn.execute(
+            "SELECT id, started_at, finished_at, status, errors, search_id "
+            "FROM scan_history WHERE errors IS NOT NULL "
+            "AND errors NOT IN ('[]', '') ORDER BY id DESC LIMIT 20"
+        ).fetchall():
+            item = dict(row)
+            try:
+                entries = json.loads(item.get("errors") or "[]")
+            except (TypeError, ValueError):
+                entries = [str(item.get("errors") or "")]
+            if not isinstance(entries, list):
+                entries = [str(entries)]
+            real = [
+                str(entry)
+                for entry in entries
+                if not str(entry).startswith("warning:")
+                and str(entry) != "networkidle timeout"
+            ]
+            if not real:
+                continue
+            item["errors"] = json.dumps(real, ensure_ascii=False)
+            last_errors.append(item)
+            if len(last_errors) >= 5:
+                break
         queue = [
             dict(row)
             for row in conn.execute(
